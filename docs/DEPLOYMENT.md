@@ -15,6 +15,17 @@ git status
 git pull --ff-only  # Use after a cloud remote is configured.
 ```
 
+## PC time synchronization
+
+The PC task `RDK X5 Time Sync` runs every five minutes through `wscript.exe` and the local `run-rdkx5-time.vbs` launcher. The launcher waits for the PowerShell script in a hidden window, then writes results to `C:\Users\ZSY\Documents\RDKX5-TimeSync\time-sync.log`.
+
+Inspect the task without changing it:
+
+```powershell
+Get-ScheduledTaskInfo -TaskName 'RDK X5 Time Sync'
+Get-Content C:\Users\ZSY\Documents\RDKX5-TimeSync\time-sync.log -Tail 20
+```
+
 ## Back up current board source
 
 ```powershell

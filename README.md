@@ -35,6 +35,8 @@ Key:    C:\Users\ZSY\.ssh\s100_agv_ed25519
 
 仓库不保存密码、Wi-Fi 密钥或 SSH 私钥。
 
+PC 校时任务由 `C:\Users\ZSY\Documents\RDKX5-TimeSync\run-rdkx5-time.vbs` 静默运行，避免每五分钟创建控制台窗口。
+
 ## 常用操作
 
 查看改动：
