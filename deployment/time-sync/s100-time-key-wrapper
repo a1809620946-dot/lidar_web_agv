@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+command="${SSH_ORIGINAL_COMMAND:-}"
+if [[ "$command" =~ ^s100-set-time\ ([0-9]{10})$ ]]; then
+  exec sudo -n /usr/local/sbin/s100-set-time "${BASH_REMATCH[1]}"
+fi
+printf '%s\n' 'this key is restricted to S100 time synchronisation' >&2
+exit 2

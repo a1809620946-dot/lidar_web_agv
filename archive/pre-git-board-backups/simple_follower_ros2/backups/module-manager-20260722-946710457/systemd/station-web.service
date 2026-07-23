@@ -1,0 +1,18 @@
+[Unit]
+Description=S100 station web controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wheeltec
+WorkingDirectory=/home/wheeltec/wheeltec_ros2
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && exec ros2 run simple_follower_ros2 station_web'
+Restart=on-failure
+RestartSec=2
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

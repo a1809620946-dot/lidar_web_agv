@@ -1,0 +1,2 @@
+Cmnd_Alias S100_MODULE_CONTROL = /usr/bin/systemctl start s100-base.service, /usr/bin/systemctl stop s100-base.service, /usr/bin/systemctl restart s100-base.service, /usr/bin/systemctl start s100-lidar.service, /usr/bin/systemctl stop s100-lidar.service, /usr/bin/systemctl restart s100-lidar.service, /usr/bin/systemctl start s100-camera.service, /usr/bin/systemctl stop s100-camera.service, /usr/bin/systemctl restart s100-camera.service
+wheeltec ALL=(root) NOPASSWD: S100_MODULE_CONTROL

@@ -1,0 +1,3 @@
+server ntp.aliyun.com iburst prefer
+server ntp.tencent.com iburst
+server time1.cloud.tencent.com iburst

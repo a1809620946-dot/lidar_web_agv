@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# ROS / colcon
+build/
+install/
+log/
+
+# Runtime output
+*.log
+*.pid
+.board-sync-tmp-*/
+board/**/backups/
+board/**/*.bak.*
+
+# Credentials and local settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*private_key*
+rdkx5_time_sync_ed25519*
+s100_agv_ed25519*
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

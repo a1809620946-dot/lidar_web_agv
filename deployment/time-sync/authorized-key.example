@@ -1,0 +1,1 @@
+command="/usr/local/bin/s100-time-key-wrapper",restrict ssh-ed25519 <PUBLIC_KEY> rdkx5-time-sync

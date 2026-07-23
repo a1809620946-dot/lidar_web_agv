@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eef1ed">
+  <title>S100 控制台</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <div>
+          <h1>S100 控制台</h1>
+          <p>WHEELTEC · RDK X5</p>
+        </div>
+      </div>
+      <div id="connection" class="connection disconnected" role="status">
+        <span class="connection-dot" aria-hidden="true"></span>
+        <span id="connectionText">正在连接</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="status-band" aria-labelledby="statusTitle">
+        <div class="section-heading">
+          <span class="eyebrow">任务状态</span>
+          <h2 id="statusTitle">车辆待命</h2>
+        </div>
+        <div class="status-grid">
+          <div class="metric primary-metric">
+            <span class="metric-label">阶段</span>
+            <strong id="stateValue" class="state-value state-starting">STARTING</strong>
+          </div>
+          <div class="metric">
+            <span class="metric-label">目标站</span>
+            <strong id="targetValue">--</strong>
+          </div>
+          <div class="metric">
+            <span class="metric-label">标签距离</span>
+            <strong id="distanceValue">--</strong>
+          </div>
+          <div class="metric">
+            <span class="metric-label">视觉链路</span>
+            <strong id="markerValue">等待</strong>
+          </div>
+        </div>
+        <p id="statusMessage" class="status-message" aria-live="polite">服务启动中</p>
+      </section>
+
+      <section class="station-section" aria-labelledby="stationTitle">
+        <div class="section-heading horizontal">
+          <div>
+            <span class="eyebrow">目的地</span>
+            <h2 id="stationTitle">选择工作站</h2>
+          </div>
+          <span id="navStatus" class="nav-status">NAV2 检查中</span>
+        </div>
+
+        <div class="station-grid">
+          <button class="station-button station-a" data-station="a" type="button">
+            <span class="station-letter">A</span>
+            <span class="station-name">初始点</span>
+          </button>
+          <button class="station-button station-b" data-station="b" type="button">
+            <span class="station-letter">B</span>
+            <span class="station-name">工作站 B</span>
+          </button>
+          <button class="station-button station-c" data-station="c" type="button">
+            <span class="station-letter">C</span>
+            <span class="station-name">工作站 C</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="control-section" aria-labelledby="controlTitle">
+        <div class="section-heading">
+          <span class="eyebrow">任务控制</span>
+          <h2 id="controlTitle">运行操作</h2>
+        </div>
+        <div class="control-grid">
+          <button id="fineButton" class="command-button secondary" type="button">直接精停</button>
+          <button id="cancelButton" class="command-button secondary" type="button">取消任务</button>
+          <button id="resetButton" class="command-button reset" type="button" disabled>复位急停</button>
+          <button id="stopButton" class="command-button emergency" type="button">
+            <span class="stop-symbol" aria-hidden="true"></span>
+            急停
+          </button>
+        </div>
+      </section>
+
+      <section class="activity-section" aria-labelledby="activityTitle">
+        <div class="section-heading horizontal">
+          <div>
+            <span class="eyebrow">运行记录</span>
+            <h2 id="activityTitle">事件</h2>
+          </div>
+          <button id="clearLogButton" class="text-button" type="button">清空</button>
+        </div>
+        <ol id="activityLog" class="activity-log" aria-live="polite"></ol>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
