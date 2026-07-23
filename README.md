@@ -72,4 +72,4 @@ git diff
 /home/wheeltec/wheeltec_ros2/src/wheeltec_robot_nav2/
 ```
 
-详细流程见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 和 [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)。
+详细流程见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 和 [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)。下一阶段雷达与相机方案见 [传感器可视化交接](docs/HANDOFF_2026-07-23_SENSOR_VISUALIZATION.md)。

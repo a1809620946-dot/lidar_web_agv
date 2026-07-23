@@ -20,10 +20,11 @@ Updated: 2026-07-23
 
 ## Next priorities
 
-1. Stabilize process status and logs in the Web UI.
-2. Add radar visualization rendered in the browser with bounded board-side conversion.
-3. Add camera preview with hardware-assisted or low-overhead transport.
-4. Add a fixed-site initial-pose workflow before integrating NAV startup into the Web UI.
+1. Implement `/scan` radar visualization using a bounded WebSocket and browser Canvas.
+2. Add camera preview using compressed-frame forwarding or hardware-assisted video transport.
+3. Add a fixed-site initial-pose workflow before integrating NAV startup into the Web UI.
+
+The sensor-visualization handoff and acceptance criteria are in `docs/HANDOFF_2026-07-23_SENSOR_VISUALIZATION.md`.
 
 ## Known constraints
 
