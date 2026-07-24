@@ -163,6 +163,10 @@ section:nth-child(4) {
   animation-delay: 180ms;
 }
 
+section:nth-child(5) {
+  animation-delay: 240ms;
+}
+
 @keyframes section-in {
   from {
     opacity: 0;
@@ -386,6 +390,102 @@ h2 {
 
 .module-row[data-state="failed"] .module-state::before {
   background: var(--red);
+}
+
+.visual-heading {
+  align-items: center !important;
+}
+
+.visual-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.view-switch {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.view-switch .compact-button {
+  min-height: 36px;
+}
+
+.view-switch .compact-button.is-selected {
+  border-color: #5ca583;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.visual-range-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.visual-range-label select {
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.visual-icon-button {
+  width: 36px;
+  height: 36px;
+  font-size: 18px;
+}
+
+.visual-stage {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  min-height: 280px;
+  overflow: hidden;
+  border: 1px solid #355247;
+  background: #15201c;
+}
+
+#visualCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+.visual-overlay {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+}
+
+.visual-overlay span {
+  padding: 5px 8px;
+  border: 1px solid rgba(208, 229, 217, 0.28);
+  background: rgba(16, 27, 23, 0.82);
+  color: #d8e7de;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.visual-overlay span:first-child[data-state="live"] {
+  border-color: rgba(78, 207, 165, 0.65);
+  color: #8fe6be;
+}
+
+.visual-overlay span:first-child[data-state="error"] {
+  border-color: rgba(240, 136, 126, 0.7);
+  color: #ffafa5;
 }
 
 .station-grid {
@@ -666,6 +766,10 @@ h2 {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
+  .visual-stage {
+    min-height: 240px;
+  }
+
   .module-actions .compact-button,
   .module-actions .text-button {
     min-width: 0;
@@ -738,6 +842,23 @@ h2 {
 
   .module-actions {
     grid-template-columns: 1fr 1fr;
+  }
+
+  .visual-heading {
+    align-items: end !important;
+  }
+
+  .visual-toolbar {
+    gap: 6px;
+  }
+
+  .visual-range-label {
+    font-size: 12px;
+  }
+
+  .visual-stage {
+    aspect-ratio: 1 / 1;
+    min-height: 260px;
   }
 
   .command-button {

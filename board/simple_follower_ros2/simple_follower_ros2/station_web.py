@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -12,6 +13,14 @@ import time
 
 from aiohttp import WSMsgType, web
 import rclpy
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from rclpy.qos import (
+    DurabilityPolicy,
+    HistoryPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+)
+from sensor_msgs.msg import LaserScan
 
 from simple_follower_ros2.station_demo import STATIONS, StationController
 
@@ -42,12 +51,133 @@ MODULES = {
     },
 }
 MODULE_ORDER = ('base', 'lidar', 'camera')
+MAX_SCAN_POINTS = 360
+SCAN_SEND_HZ = 10
+SCAN_STALE_SECONDS = 1.0
+POSE_STALE_SECONDS = 5.0
 
 
 class ModuleControlError(RuntimeError):
     def __init__(self, message, status=500):
         super().__init__(message)
         self.status = status
+
+
+class ScanBuffer:
+    """Thread-safe, single-frame scan cache for the browser-only data path."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._clients = 0
+        self._seq = 0
+        self._frame = None
+
+    def add_client(self):
+        with self._lock:
+            self._clients += 1
+
+    def remove_client(self):
+        with self._lock:
+            self._clients = max(0, self._clients - 1)
+
+    def update(self, message):
+        with self._lock:
+            if self._clients == 0:
+                return
+
+        source_count = len(message.ranges)
+        stride = max(1, math.ceil(source_count / MAX_SCAN_POINTS))
+        filtered_ranges = []
+        for index in range(0, source_count, stride):
+            distance = message.ranges[index]
+            if (not math.isfinite(distance) or distance < message.range_min
+                    or distance > message.range_max):
+                filtered_ranges.append(None)
+            else:
+                filtered_ranges.append(round(float(distance), 4))
+
+        stamp = message.header.stamp
+        with self._lock:
+            self._seq += 1
+            self._frame = {
+                'seq': self._seq,
+                'received_at': time.monotonic(),
+                'stamp': stamp.sec + stamp.nanosec / 1e9,
+                'frame_id': message.header.frame_id or 'laser',
+                'angle_min': float(message.angle_min),
+                'angle_increment': float(message.angle_increment),
+                'stride': stride,
+                'range_min': float(message.range_min),
+                'range_max': float(message.range_max),
+                'ranges': tuple(filtered_ranges),
+            }
+
+    def latest(self):
+        with self._lock:
+            if (self._frame is None or
+                    time.monotonic() - self._frame['received_at'] > SCAN_STALE_SECONDS):
+                return None
+            return dict(self._frame)
+
+
+class PoseBuffer:
+    """Latest AMCL pose only; no TF graph, history, or transform forwarding."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._clients = 0
+        self._seq = 0
+        self._pose = None
+
+    def add_client(self):
+        with self._lock:
+            self._clients += 1
+
+    def remove_client(self):
+        with self._lock:
+            self._clients = max(0, self._clients - 1)
+
+    def update(self, message):
+        with self._lock:
+            if self._clients == 0:
+                return
+        orientation = message.pose.pose.orientation
+        yaw = math.atan2(
+            2.0 * (orientation.w * orientation.z + orientation.x * orientation.y),
+            1.0 - 2.0 * (orientation.y ** 2 + orientation.z ** 2),
+        )
+        position = message.pose.pose.position
+        with self._lock:
+            self._seq += 1
+            self._pose = {
+                'seq': self._seq,
+                'received_at': time.monotonic(),
+                'frame_id': message.header.frame_id or 'map',
+                'x': round(float(position.x), 4),
+                'y': round(float(position.y), 4),
+                'yaw': round(yaw, 5),
+            }
+
+    def latest(self):
+        with self._lock:
+            if self._pose is None:
+                return None
+            pose = dict(self._pose)
+        pose['stale'] = time.monotonic() - pose['received_at'] > POSE_STALE_SECONDS
+        return pose
+
+
+def _attach_visual_subscriptions(controller, scan_buffer, pose_buffer):
+    sensor_qos = QoSProfile(
+        history=HistoryPolicy.KEEP_LAST,
+        depth=1,
+        reliability=ReliabilityPolicy.BEST_EFFORT,
+        durability=DurabilityPolicy.VOLATILE,
+    )
+    controller.web_scan_subscription = controller.create_subscription(
+        LaserScan, '/scan', scan_buffer.update, sensor_qos)
+    controller.web_pose_subscription = controller.create_subscription(
+        PoseWithCovarianceStamped, '/amcl_pose', pose_buffer.update, sensor_qos)
 
 
 def _run_command(command, timeout=15):
@@ -243,7 +373,7 @@ def _json_error(message, status):
     return web.json_response({'ok': False, 'message': message}, status=status)
 
 
-def create_app(controller, shared_status):
+def create_app(controller, shared_status, scan_buffer, pose_buffer):
     app = web.Application(client_max_size=16 * 1024)
     web_root = Path(__file__).resolve().parent / 'web'
 
@@ -360,6 +490,41 @@ def create_app(controller, shared_status):
             await socket.close()
         return socket
 
+    async def visual_socket(request):
+        socket = web.WebSocketResponse(heartbeat=15, receive_timeout=45)
+        await socket.prepare(request)
+        scan_buffer.add_client()
+        pose_buffer.add_client()
+        previous_signature = None
+        last_sent_at = 0.0
+        min_interval = 1.0 / SCAN_SEND_HZ
+        try:
+            while not socket.closed:
+                scan = scan_buffer.latest()
+                pose = pose_buffer.latest()
+                signature = (
+                    scan['seq'] if scan else None,
+                    pose['seq'] if pose else None,
+                    bool(pose and pose['stale']),
+                )
+                now = time.monotonic()
+                if ((signature != previous_signature and now - last_sent_at >= min_interval)
+                        or now - last_sent_at >= 1.0):
+                    await socket.send_json({'type': 'visual', 'scan': scan, 'pose': pose})
+                    previous_signature = signature
+                    last_sent_at = now
+                try:
+                    message = await socket.receive(timeout=0.05)
+                except asyncio.TimeoutError:
+                    continue
+                if message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR):
+                    break
+        finally:
+            scan_buffer.remove_client()
+            pose_buffer.remove_client()
+            await socket.close()
+        return socket
+
     app.router.add_get('/', index)
     app.router.add_get('/api/health', health)
     app.router.add_get('/api/status', get_status)
@@ -373,12 +538,14 @@ def create_app(controller, shared_status):
     app.router.add_post('/api/modules/{name}/{action}', control_module)
     app.router.add_get('/api/modules/{name}/logs', get_module_logs)
     app.router.add_get('/ws/status', status_socket)
+    app.router.add_get('/ws/visual', visual_socket)
     app.router.add_static('/static', web_root, show_index=False)
     return app
 
 
-async def _serve(controller, shared_status, stop_event, ready_event, host, port):
-    runner = web.AppRunner(create_app(controller, shared_status))
+async def _serve(controller, shared_status, scan_buffer, pose_buffer,
+                 stop_event, ready_event, host, port):
+    runner = web.AppRunner(create_app(controller, shared_status, scan_buffer, pose_buffer))
     await runner.setup()
     site = web.TCPSite(runner, host, port)
     await site.start()
@@ -391,10 +558,12 @@ async def _serve(controller, shared_status, stop_event, ready_event, host, port)
         await runner.cleanup()
 
 
-def _run_server(controller, shared_status, stop_event, ready_event, host, port):
+def _run_server(controller, shared_status, scan_buffer, pose_buffer,
+                stop_event, ready_event, host, port):
     try:
         asyncio.run(_serve(
-            controller, shared_status, stop_event, ready_event, host, port))
+            controller, shared_status, scan_buffer, pose_buffer,
+            stop_event, ready_event, host, port))
     except Exception as error:
         shared_status.update({
             **shared_status.get(),
@@ -442,12 +611,16 @@ def main():
 
     rclpy.init()
     controller = StationController(enable_keyboard=False)
+    scan_buffer = ScanBuffer()
+    pose_buffer = PoseBuffer()
+    _attach_visual_subscriptions(controller, scan_buffer, pose_buffer)
 
     try:
         aruco_process = _start_aruco()
         server_thread = threading.Thread(
             target=_run_server,
-            args=(controller, shared_status, stop_event, ready_event, host, port),
+            args=(controller, shared_status, scan_buffer, pose_buffer,
+                  stop_event, ready_event, host, port),
             daemon=True,
         )
         server_thread.start()

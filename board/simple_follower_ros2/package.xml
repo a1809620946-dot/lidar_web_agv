@@ -14,6 +14,7 @@
   <exec_depend>turn_on_wheeltec_robot</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>visualization_msgs</exec_depend>
   <exec_depend>nav2_msgs</exec_depend>
   <exec_depend>python3-aiohttp</exec_depend>

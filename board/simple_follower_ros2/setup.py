@@ -20,7 +20,12 @@ setup(
     packages=[package_name],
     data_files=data_files,
     install_requires=['setuptools', 'launch', 'aiohttp'],
-    package_data={package_name: ['web/*.html', 'web/*.css', 'web/*.js']},
+    package_data={package_name: [
+        'web/*.html', 'web/*.css', 'web/*.js',
+        'web/assets/*.pgm', 'web/assets/*.json',
+        'web/assets/s100/*.STL', 'web/assets/s100/*.urdf',
+        'web/vendor/*.js', 'web/vendor/*.txt',
+    ]},
     include_package_data=True,
     zip_safe=True,
     maintainer='wheeltec',

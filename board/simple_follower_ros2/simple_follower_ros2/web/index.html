@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#eef1ed">
   <title>S100 控制台</title>
   <link rel="stylesheet" href="/static/app.css">
+  <script type="importmap">
+    { "imports": { "three": "/static/vendor/three.module.min.js" } }
+  </script>
 </head>
 <body>
   <div class="app-shell">
@@ -108,6 +111,37 @@
         </div>
       </section>
 
+      <section class="visual-section" aria-labelledby="visualTitle">
+        <div class="section-heading horizontal visual-heading">
+          <div>
+            <span class="eyebrow">实时定位</span>
+            <h2 id="visualTitle">三维雷达视图</h2>
+          </div>
+          <div class="visual-toolbar">
+            <div class="view-switch" role="group" aria-label="三维视角">
+              <button class="compact-button is-selected" data-visual-view="follow" type="button" aria-pressed="true">跟随</button>
+              <button class="compact-button" data-visual-view="map" type="button" aria-pressed="false">地图</button>
+            </div>
+            <label class="visual-range-label" for="visualRange">量程
+              <select id="visualRange">
+                <option value="5">5 m</option>
+                <option value="10" selected>10 m</option>
+                <option value="20">20 m</option>
+              </select>
+            </label>
+            <button id="visualPause" class="icon-button visual-icon-button" type="button" aria-label="暂停雷达视图" aria-pressed="false" title="暂停雷达视图">Ⅱ</button>
+          </div>
+        </div>
+        <div id="visualStage" class="visual-stage">
+          <canvas id="visualCanvas" aria-label="S100 实时三维地图、车辆和雷达点云"></canvas>
+          <div class="visual-overlay" aria-live="polite">
+            <span id="visualStatus" data-state="waiting">等待雷达数据</span>
+            <span>点云 <strong id="visualPointCount">0 / 360</strong></span>
+            <span>位姿 <strong id="visualPose">等待 AMCL</strong></span>
+          </div>
+        </div>
+      </section>
+
       <section class="station-section" aria-labelledby="stationTitle">
         <div class="section-heading horizontal">
           <div>
@@ -177,5 +211,6 @@
     </div>
   </dialog>
   <script src="/static/app.js" defer></script>
+  <script type="module" src="/static/visualization.js"></script>
 </body>
 </html>
