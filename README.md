@@ -33,6 +33,7 @@ S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web �
 | 模块管理 | 已包含 | 底盘、雷达、相机由独立 systemd 服务管理。 |
 | NAV-only | 已包含 | 避免 Web 已启动硬件后，NAV 再次启动底盘和雷达。 |
 | Web 3D 可视化 | 已包含 | 地图、依据 URDF 变换配置的 S100 STL 模型、最多 360 个雷达点、AMCL 位姿、跟随和地图视角。 |
+| Web 手动驾驶 | 已包含 | 单客户端、低速、死人开关、300 ms 看门狗；只允许底盘在线且 NAV2 停止时使用。 |
 | PC 校时与 DDS 诊断 | 已包含 | 部署配置和工具在仓库中，计划任务/系统状态需在目标机安装。 |
 | 相机 Web 视频 | 未实现 | 已有低负载 MJPEG、硬件 H.264/WebRTC 的后续设计。 |
 | 整车安全与极端场景验收 | 未完成 | 本地功能测试不能替代板卡 DDS/CPU 和实车运动验收。 |
@@ -169,11 +170,13 @@ test -f "$(ros2 pkg prefix turn_on_wheeltec_robot)/share/turn_on_wheeltec_robot/
 
 脚本会先把板卡现有两个包归档到 `~/s100-backups/source-<timestamp>.tar.gz`，然后使用 `scp -r` 合并复制源码。它不会安装依赖、部署 systemd 配置、删除板卡残留旧文件或重启任何服务。
 
-当前版本不要使用 `-Build`：脚本选择了目录名 `wheeltec_robot_nav2`，但真实 ROS 包名是 `wheeltec_nav2`。复制完成后使用正确包名定向编译：
+只部署 Web/到站包并定向编译时使用：
 
 ```powershell
-ssh -i "$HOME\.ssh\s100_agv_ed25519" wheeltec@192.168.100.1 "bash -lc 'source /opt/ros/humble/setup.bash && cd /home/wheeltec/wheeltec_ros2 && colcon build --packages-select simple_follower_ros2 wheeltec_nav2 --symlink-install'"
+.\scripts\deploy-to-board.ps1 -WebOnly -Build
 ```
+
+不加 `-WebOnly` 时会部署两个源码目录，并按真实 ROS 包名 `simple_follower_ros2 wheeltec_nav2` 编译。
 
 编译后确认入口存在：
 
@@ -320,6 +323,38 @@ http://192.168.100.1:8088
 
 当前连接断开回调不会立即清空旧点或把“实时”改成离线，旧画面会保留到重连后的下一帧；操作时必须结合页面连接状态和 ROS 数据判断，不能只看旧点云。
 
+### 8. Web 手动驾驶
+
+手动驾驶默认采用低速实车输出：线速度 `0.10 m/s`，角速度 `0.35 rad/s`。只有同时满足以下条件时，服务端才允许浏览器取得控制权：
+
+- 底盘已启动且 `/odom` 有发布者。
+- NAV2 action server 未运行。
+- 到站控制器处于 `IDLE` 或 `DOCKED`。
+- 急停未锁定。
+- 没有其他浏览器持有手动控制租约。
+
+打开三维视图旁的“手动驾驶”，确认状态标识为“实车控制 · 速度已启用”。键盘必须持续按住 `Space`，再使用 `W/A/S/D`；触控方向键本身是持续按压式安全键。松键、失焦、隐藏页面、断网、协议错误或 300 ms 心跳超时都会释放租约并发送有限个零速停止帧。
+
+手动控制期间，页面和后端会拒绝新导航、直接精停和模块启停操作。当前板卡没有 `twist_mux`，因此手动驾驶采用更保守的运行约束：NAV2 只要处于运行状态就不能进入手动模式，手动模式期间也不要从 RViz、SSH 或其他程序启动 NAV2 或发布 `/cmd_vel`。
+
+实车输出必须显式开启。当前板卡部署使用用户级配置 `~/.config/s100/teleop.json`，仓库模板位于 `deployment/teleop/teleop.json`：
+
+```json
+{
+  "output": "enabled",
+  "linear_speed": 0.1,
+  "angular_speed": 0.35
+}
+```
+
+正式重装 systemd 单元时也可使用环境变量；环境变量优先于用户配置。删除用户配置并移除环境变量，或把输出改为 `disabled` 后，页面仍可验证交互，但不会产生速度输出：
+
+```ini
+Environment=STATION_TELEOP_OUTPUT=enabled
+Environment=STATION_TELEOP_LINEAR_SPEED=0.10
+Environment=STATION_TELEOP_ANGULAR_SPEED=0.35
+```
+
 ## 地图与模型替换
 
 可视化清单位于：
@@ -355,6 +390,7 @@ Web 地图解析器目前只支持二进制 PGM `P5` 且 `maxval=255`，对异�
 | `GET /api/modules/{name}/logs` | 获取最多 300 行、64 KiB 的服务日志。 |
 | `WS /ws/status` | 状态变化推送。 |
 | `WS /ws/visual` | 有界的雷达与 AMCL 位姿帧。 |
+| `WS /ws/teleop` | 单客户端、带看门狗和限流的手动驾驶协议。 |
 
 这些控制接口目前没有认证，不应当作跨网络开放 API。
 
@@ -375,7 +411,11 @@ python -m py_compile board\simple_follower_ros2\simple_follower_ros2\station_dem
 python -m py_compile board\simple_follower_ros2\simple_follower_ros2\station_test.py
 python -m py_compile board\simple_follower_ros2\simple_follower_ros2\station_web.py
 node --check board\simple_follower_ros2\simple_follower_ros2\web\app.js
+node --check board\simple_follower_ros2\simple_follower_ros2\web\teleop.js
 node --check board\simple_follower_ros2\simple_follower_ros2\web\visualization.js
+Push-Location board\simple_follower_ros2
+python -m unittest test.test_teleop
+Pop-Location
 ```
 
 `scripts/backup-from-board.ps1` 会通过 `robocopy /MIR` 把板卡源码镜像回仓库，可能删除仓库中板卡不存在的文件。它只用于有意回收板卡侧修改，不是普通部署前的只读备份；使用前必须确认工作树干净并审查差异。
@@ -425,11 +465,14 @@ find /tmp/s100-restore-check -maxdepth 2 -type f | head
 | 可视化断线后仍显示“实时” | 当前已知 UI 缺陷；检查网络/WebSocket 和 `/scan`，不要把保留的旧点当作实时数据。 |
 | 打开相机后 CPU 升高 | 关闭非必要相机；确认 Astra 未回退到高帧率；不要启动通用图像桥。 |
 | 部署后旧文件仍存在 | `scp -r` 是合并复制；先比对并手工制定清理清单，不要盲目删除。 |
-| `-Build` 报找不到包 | 当前脚本包名错误，使用 `wheeltec_nav2` 的手动编译命令。 |
+| `-Build` 报找不到包 | 确认已使用修正后的脚本；ROS 包名是 `wheeltec_nav2`，源码目录名是 `wheeltec_robot_nav2`。 |
+| 手动驾驶按钮被服务端拒绝 | 确认 base 已启动、NAV2 已停止、任务状态为空闲且急停已复位。 |
+| 网页方向按钮有效但键盘无响应 | 确认已取得控制权且焦点仍在手动驾驶面板，切英文输入法，并持续按住 `Space + W/A/S/D`；点击三维画布会释放租约。 |
 
 ## 安全、稳定性与许可
 
 - 实体急停是最终安全层；当前 Web 软件停止请求没有速度仲裁器，不能保证独占 `/cmd_vel`。
+- 板卡当前没有 `twist_mux`；Web 手动驾驶只允许在 NAV2 未运行时使用，测试期间不得启动其他 `/cmd_vel` 发布者。
 - 不允许无人值守运动测试。NAV、精停、服务重启和任何 `/cmd_vel` 测试都需要现场看护。
 - `pc/diagnostics/` 中的遗留工具包含远程启动、强制结束 ROS 进程和抓包能力，不是纯只读监视器；活动车辆上禁止使用其 start/kill 快捷操作，抓包和日志不得提交仓库。
 - Web 控制面无认证，只能运行在受信任隔离 AP；复位停止状态尤其不能暴露给未授权客户端。

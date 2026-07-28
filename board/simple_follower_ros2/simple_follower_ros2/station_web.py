@@ -10,6 +10,7 @@ import signal
 import subprocess
 import threading
 import time
+import uuid
 
 from aiohttp import WSMsgType, web
 import rclpy
@@ -23,6 +24,11 @@ from rclpy.qos import (
 from sensor_msgs.msg import LaserScan
 
 from simple_follower_ros2.station_demo import STATIONS, StationController
+from simple_follower_ros2.teleop import (
+    TeleopError,
+    TeleopManager,
+    TeleopRateLimiter,
+)
 
 
 DEFAULT_HOST = '0.0.0.0'
@@ -55,6 +61,15 @@ MAX_SCAN_POINTS = 360
 SCAN_SEND_HZ = 10
 SCAN_STALE_SECONDS = 1.0
 POSE_STALE_SECONDS = 5.0
+TELEOP_SEND_TIMEOUT_SECONDS = 0.1
+LIVE_TELEOP_ALLOWED_STATES = ('IDLE', 'DOCKED')
+NO_STORE_WEB_PATHS = frozenset((
+    '/',
+    '/static/app.css',
+    '/static/app.js',
+    '/static/teleop.js',
+    '/static/visualization.js',
+))
 
 
 class ModuleControlError(RuntimeError):
@@ -373,9 +388,35 @@ def _json_error(message, status):
     return web.json_response({'ok': False, 'message': message}, status=status)
 
 
-def create_app(controller, shared_status, scan_buffer, pose_buffer):
-    app = web.Application(client_max_size=16 * 1024)
+def _live_teleop_block(status):
+    if status.get('estop_active'):
+        return 'estop_active', '急停已锁定，请先复位'
+    if not status.get('base_available'):
+        return 'base_unavailable', '底盘未就绪，不能启用手动驾驶'
+    if status.get('nav_available'):
+        return 'nav_available', 'NAV2 正在运行，手动驾驶要求先停止 NAV2'
+    state = status.get('state', 'STARTING')
+    if state not in LIVE_TELEOP_ALLOWED_STATES:
+        return 'robot_busy', f'当前状态为 {state}，不能启用手动驾驶'
+    return None
+
+
+@web.middleware
+async def _frontend_cache_control(request, handler):
+    response = await handler(request)
+    if request.path in NO_STORE_WEB_PATHS:
+        response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def create_app(controller, shared_status, scan_buffer, pose_buffer,
+               teleop_manager=None):
+    app = web.Application(
+        client_max_size=16 * 1024,
+        middlewares=[_frontend_cache_control],
+    )
     web_root = Path(__file__).resolve().parent / 'web'
+    teleop = teleop_manager or TeleopManager.from_environment()
 
     async def index(_request):
         response = web.FileResponse(web_root / 'index.html')
@@ -402,6 +443,8 @@ def create_app(controller, shared_status, scan_buffer, pose_buffer):
         station = str(payload.get('station', '')).lower()
         if station not in STATIONS:
             return _json_error('站点必须是 a、b 或 c', 400)
+        if teleop.snapshot()['claimed']:
+            return _json_error('手动驾驶已占用控制权，请先退出', 409)
 
         status = shared_status.get()
         if status['estop_active']:
@@ -413,6 +456,8 @@ def create_app(controller, shared_status, scan_buffer, pose_buffer):
         return web.json_response({'ok': True, 'accepted': station}, status=202)
 
     async def fine_docking(_request):
+        if teleop.snapshot()['claimed']:
+            return _json_error('手动驾驶已占用控制权，请先退出', 409)
         status = shared_status.get()
         if status['estop_active']:
             return _json_error('急停已锁定，请先复位', 423)
@@ -442,6 +487,8 @@ def create_app(controller, shared_status, scan_buffer, pose_buffer):
         return web.json_response(payload)
 
     async def control_module(request):
+        if teleop.snapshot()['claimed']:
+            return _json_error('手动驾驶已占用控制权，请先退出', 409)
         name = request.match_info['name']
         action = request.match_info['action']
         try:
@@ -452,6 +499,8 @@ def create_app(controller, shared_status, scan_buffer, pose_buffer):
         return web.json_response({'ok': True, 'module': result}, status=202)
 
     async def control_all_modules(request):
+        if teleop.snapshot()['claimed']:
+            return _json_error('手动驾驶已占用控制权，请先退出', 409)
         action = request.match_info['action']
         try:
             results = await asyncio.to_thread(
@@ -525,6 +574,170 @@ def create_app(controller, shared_status, scan_buffer, pose_buffer):
             await socket.close()
         return socket
 
+    async def teleop_socket(request):
+        socket = web.WebSocketResponse(
+            heartbeat=15,
+            max_msg_size=2048,
+        )
+        await socket.prepare(request)
+        client_id = uuid.uuid4().hex
+        claimed = False
+        message_limiter = TeleopRateLimiter()
+
+        async def send_event(event_type, **extra):
+            payload = {
+                'type': event_type,
+                **teleop.snapshot(client_id),
+                **extra,
+            }
+            await asyncio.wait_for(
+                socket.send_json(payload),
+                timeout=TELEOP_SEND_TIMEOUT_SECONDS,
+            )
+
+        async def close_with_error(code, message, close_code=4002):
+            await send_event('error', code=code, message=message)
+            await socket.close(code=close_code, message=code.encode('ascii'))
+
+        try:
+            try:
+                first_message = await socket.receive(timeout=2.0)
+            except asyncio.TimeoutError:
+                await close_with_error(
+                    'claim_timeout', '未在规定时间内申请控制权', 4008)
+                return socket
+
+            if first_message.type != WSMsgType.TEXT:
+                await close_with_error(
+                    'claim_required', '第一条消息必须申请控制权')
+                return socket
+            try:
+                first_payload = json.loads(first_message.data)
+            except (json.JSONDecodeError, TypeError):
+                await close_with_error('invalid_json', '控制消息必须是 JSON')
+                return socket
+            if (not isinstance(first_payload, dict)
+                    or first_payload.get('type') != 'claim'):
+                await close_with_error(
+                    'claim_required', '第一条消息必须申请控制权')
+                return socket
+
+            if (teleop.output_enabled
+                    and first_payload.get('accept_output') is not True):
+                await close_with_error(
+                    'output_ack_required',
+                    '实车控制必须明确确认速度输出')
+                return socket
+            if teleop.output_enabled:
+                blocked = _live_teleop_block(shared_status.get())
+                if blocked:
+                    await close_with_error(*blocked, close_code=4003)
+                    return socket
+
+            try:
+                teleop.claim(client_id)
+            except TeleopError as error:
+                await close_with_error(
+                    error.code,
+                    '另一个页面正在使用手动驾驶',
+                    4003,
+                )
+                return socket
+
+            claimed = True
+            await send_event('claimed')
+
+            while not socket.closed:
+                if teleop.output_enabled:
+                    blocked = _live_teleop_block(shared_status.get())
+                    if blocked:
+                        reason = blocked[0]
+                        teleop.release(client_id, reason)
+                        claimed = False
+                        await send_event('released', reason=reason)
+                        await socket.close(
+                            code=4000, message=reason.encode('ascii'))
+                        break
+                if teleop.expire():
+                    claimed = False
+                    await send_event(
+                        'released', reason='watchdog_timeout')
+                    await socket.close(
+                        code=4000, message=b'watchdog_timeout')
+                    break
+
+                try:
+                    message = await socket.receive(timeout=0.05)
+                except asyncio.TimeoutError:
+                    continue
+
+                if message.type in (
+                        WSMsgType.CLOSE,
+                        WSMsgType.CLOSED,
+                        WSMsgType.ERROR,
+                ):
+                    break
+                if message.type != WSMsgType.TEXT:
+                    await close_with_error(
+                        'invalid_message', '仅接受 JSON 文本控制消息')
+                    break
+                if not message_limiter.allow():
+                    teleop.release(client_id, 'rate_limited')
+                    claimed = False
+                    await close_with_error(
+                        'rate_limited',
+                        '手动驾驶消息频率过高，控制已释放',
+                        4008,
+                    )
+                    break
+                try:
+                    payload = json.loads(message.data)
+                except (json.JSONDecodeError, TypeError):
+                    await close_with_error(
+                        'invalid_json', '控制消息必须是 JSON')
+                    break
+                if not isinstance(payload, dict):
+                    await close_with_error(
+                        'invalid_message', '控制消息必须是 JSON 对象')
+                    break
+
+                message_type = payload.get('type')
+                try:
+                    if message_type == 'input':
+                        teleop.apply_input(
+                            client_id,
+                            payload.get('seq'),
+                            payload.get('forward'),
+                            payload.get('turn'),
+                            payload.get('deadman'),
+                        )
+                        await send_event('state')
+                    elif message_type == 'heartbeat':
+                        teleop.heartbeat(client_id, payload.get('seq'))
+                        await send_event('state')
+                    elif message_type == 'release':
+                        teleop.release(client_id, 'client_release')
+                        claimed = False
+                        await send_event(
+                            'released', reason='client_release')
+                        await socket.close()
+                        break
+                    else:
+                        await close_with_error(
+                            'unknown_message', '未知的手动驾驶消息')
+                        break
+                except TeleopError as error:
+                    await close_with_error(error.code, str(error))
+                    break
+        except (asyncio.TimeoutError, ConnectionResetError):
+            pass
+        finally:
+            if claimed:
+                teleop.release(client_id, 'socket_closed')
+            if not socket.closed:
+                await socket.close()
+        return socket
+
     app.router.add_get('/', index)
     app.router.add_get('/api/health', health)
     app.router.add_get('/api/status', get_status)
@@ -539,13 +752,16 @@ def create_app(controller, shared_status, scan_buffer, pose_buffer):
     app.router.add_get('/api/modules/{name}/logs', get_module_logs)
     app.router.add_get('/ws/status', status_socket)
     app.router.add_get('/ws/visual', visual_socket)
+    app.router.add_get('/ws/teleop', teleop_socket)
     app.router.add_static('/static', web_root, show_index=False)
     return app
 
 
 async def _serve(controller, shared_status, scan_buffer, pose_buffer,
-                 stop_event, ready_event, host, port):
-    runner = web.AppRunner(create_app(controller, shared_status, scan_buffer, pose_buffer))
+                 teleop_manager, stop_event, ready_event, host, port):
+    runner = web.AppRunner(create_app(
+        controller, shared_status, scan_buffer, pose_buffer,
+        teleop_manager=teleop_manager))
     await runner.setup()
     site = web.TCPSite(runner, host, port)
     await site.start()
@@ -559,11 +775,11 @@ async def _serve(controller, shared_status, scan_buffer, pose_buffer,
 
 
 def _run_server(controller, shared_status, scan_buffer, pose_buffer,
-                stop_event, ready_event, host, port):
+                teleop_manager, stop_event, ready_event, host, port):
     try:
         asyncio.run(_serve(
             controller, shared_status, scan_buffer, pose_buffer,
-            stop_event, ready_event, host, port))
+            teleop_manager, stop_event, ready_event, host, port))
     except Exception as error:
         shared_status.update({
             **shared_status.get(),
@@ -607,10 +823,12 @@ def main():
     stop_event = threading.Event()
     ready_event = threading.Event()
     shared_status = SharedStatus()
+    teleop_manager = TeleopManager.from_environment()
     aruco_process = None
 
     rclpy.init()
     controller = StationController(enable_keyboard=False)
+    controller.configure_web_teleop(teleop_manager)
     scan_buffer = ScanBuffer()
     pose_buffer = PoseBuffer()
     _attach_visual_subscriptions(controller, scan_buffer, pose_buffer)
@@ -620,7 +838,7 @@ def main():
         server_thread = threading.Thread(
             target=_run_server,
             args=(controller, shared_status, scan_buffer, pose_buffer,
-                  stop_event, ready_event, host, port),
+                  teleop_manager, stop_event, ready_event, host, port),
             daemon=True,
         )
         server_thread.start()

@@ -1,6 +1,6 @@
 # S100 AGV 项目总技术文档
 
-> 更新日期：2026-07-27
+> 更新日期：2026-07-28
 >
 > 适用平台：WHEELTEC S100 / RDK X5 / Ubuntu 22.04 / ROS 2 Humble
 >
@@ -10,7 +10,7 @@
 >
 > 默认 Web 地址：`http://192.168.100.1:8088`
 
-本文档根据仓库源码、部署配置、日期记录、传感器可视化交接和 2026-07-25 稳定性审计整理。文档描述的是当前可维护实现及其边界，不把历史试验、源码存在或本地模拟测试等同于整车已经稳定验收。
+本文档根据仓库源码、部署配置、日期记录、传感器可视化交接、2026-07-25 稳定性审计和 2026-07-28 Web 手动驾驶部署记录整理。文档描述的是当前可维护实现及其边界，不把历史试验、源码存在、本地模拟测试或单次页面操作等同于整车已经稳定验收。
 
 当早期日期文档、`DEPLOYMENT.md`、`CURRENT_STATE.md` 或 `WEB_3D_VISUALIZATION.md` 与当前源码、本 README 或本文档冲突时，以当前源码、根 README 和本文档为准。
 
@@ -22,7 +22,8 @@
 2. 通过 PC 或手机浏览器管理底盘、雷达和相机模块，查看状态和日志。
 3. 在 Web 页面显示导航地图、真实 S100 模型、部分激光点云和 AMCL 实时位置，保留 RViz 中最常用的观察能力。
 4. 在显示效果和板卡负载之间建立明确边界，避免此前相机、全话题桥接或无界数据转发导致的 CPU 满载、DDS 堵塞和地图/点云丢失。
-5. 把 PC Git 仓库作为唯一可信源码，把板卡作为部署和运行目标，形成可备份、可审查、可回滚的工程流程。
+5. 提供受底盘、NAV2、任务状态和急停联锁约束的低速 Web 手动驾驶能力。
+6. 把 PC Git 仓库作为唯一可信源码，把板卡作为部署和运行目标，形成可备份、可审查、可回滚的工程流程。
 
 项目不是通用机器人运维平台，也不是完整复制 RViz/Foxglove。Web 只接入业务需要的少数 ROS 数据，并主动限制 QoS、缓存、点数和发送频率。
 
@@ -35,6 +36,7 @@
 - 2026-07-08 至 07-17：NAV2、相机、ArUco 和可视化并发时出现 CPU、无线带宽与 DDS 压力；由此确立模块按需启动、AP 隔离、低频传感器转发和不使用全话题桥的原则。
 - 2026-07-20 至 07-23：回到 RViz/PC 侧验证定位链路，整理板卡源码为 Git 主仓库，增加 systemd 模块管理、NAV-only 和 Web 控制面。
 - 2026-07-23 至 07-25：完成 Three.js 地图、S100 模型、限流雷达点与 AMCL 位姿展示，并进行本地软件测试和安全审计。
+- 2026-07-27 至 07-28：先完成不输出速度的 Web Teleop 原型，再增加显式实车配置、单客户端租约、死人开关、看门狗和 NAV2 互斥；部署后修复脚本全局变量冲突与静态资源缓存问题。
 
 这些记录用于解释当前架构选择，不代表每一项历史试验参数仍适用于现版本。当前行为始终以仓库源码、配置和最新审计为准。
 
@@ -47,14 +49,14 @@
 | 类别 | 交付内容 |
 |---|---|
 | 板卡业务源码 | 到站状态机、NAV2 Action 调用、ArUco 精停、Web 服务。 |
-| Web 前端 | 模块控制、到站操作、状态/日志、Three.js 3D 页面。 |
+| Web 前端 | 模块控制、到站操作、状态/日志、Three.js 3D 页面和受安全门控的手动驾驶。 |
 | 导航改造 | S100 NAV2 参数、地图、RViz 配置、NAV-only 启动文件。 |
 | 3D 资源 | S100 URDF/STL 展示副本、PGM 地图、可视化清单。 |
 | 部署运维 | systemd、sudoers、校时配置、部署和源码回收脚本。 |
 | PC 工具 | DDS 监控、Windows 到板卡校时。 |
 | 文档 | 部署、当前状态、3D 设计、交接、审计与日期记录。 |
 
-仓库中的 `board/` 是 2026-07-23 从板卡源码整理后继续维护的项目版本。仓库 `main` 在本次文档修改前与 Gitee `origin/main` 同为提交 `6493496`；3D 可视化源码和资源已在该提交中。
+仓库中的 `board/` 是 2026-07-23 从板卡源码整理后继续维护的项目版本。PC Git 仓库是源码真值，`main` 持续同步到 Gitee `origin/main`；板卡工作区只作为构建与运行目标，部署前必须先备份。
 
 ### 2.2 不属于仓库的完整系统状态
 
@@ -128,9 +130,10 @@ ros2 pkg prefix aruco_ros
 S100_AGV/
 |-- board/
 |   |-- simple_follower_ros2/
-|   |   |-- simple_follower_ros2/station_demo.py    到站状态机
+|   |   |-- simple_follower_ros2/station_demo.py    到站状态机与速度输出归口
 |   |   |-- simple_follower_ros2/station_web.py     HTTP/WS 与 ROS 集成
-|   |   |-- simple_follower_ros2/web/               前端与 Three.js
+|   |   |-- simple_follower_ros2/teleop.py          有界手动驾驶状态机
+|   |   |-- simple_follower_ros2/web/               前端、Teleop 与 Three.js
 |   |   `-- launch/                                 厂商原有跟随入口
 |   `-- wheeltec_robot_nav2/
 |       |-- launch/wheeltec_nav2_only.launch.py     项目推荐 NAV 启动
@@ -139,6 +142,7 @@ S100_AGV/
 |       `-- map/WHEELTEC.{yaml,pgm}
 |-- deployment/
 |   |-- systemd/                                    四个 unit 与 sudoers
+|   |-- teleop/                                     手动驾驶显式配置模板
 |   `-- time-sync/                                  受限校时配置
 |-- pc/
 |   |-- diagnostics/                                DDS 监控
@@ -160,13 +164,14 @@ S100_AGV/
 ```text
 浏览器
   | HTTP: 控制请求、日志
-  | WS: 状态、scan/pose
+  | WS: 状态、scan/pose、手动驾驶意图
   v
 station-web.service
   |-- aiohttp HTTP/WebSocket
   |-- StationController ROS 2 Node
   |-- aruco_ros 子进程
   |-- 最新 scan/pose 有界缓存
+  |-- Teleop 单租约、最新意图、300 ms 看门狗
   |
   +--> Nav2 /navigate_to_pose
   +--> /cmd_vel
@@ -342,7 +347,7 @@ DOCKED
 | POST | `/api/modules/all/{action}` | `start|stop`，启动顺序 base/lidar/camera，停止顺序相反。 |
 | GET | `/api/modules/{name}/logs` | `lines` 限制为 20 到 300，响应截到最后 64 KiB。 |
 
-请求体最大值为 16 KiB。模块接口只允许固定 systemd 白名单，不接受任意 Shell 命令。当 NAV2 仍可用时，Web 会拒绝停止 base/lidar，以减少运行中断开关键硬件的风险。
+请求体最大值为 16 KiB。模块接口只允许固定 systemd 白名单，不接受任意 Shell 命令。当 NAV2 仍可用时，Web 会拒绝停止 base/lidar，以减少运行中断开关键硬件的风险。手动驾驶持有租约时，后端还会拒绝新导航、直接精停和模块启停，不能只依赖前端按钮禁用。
 
 ### 8.2 WebSocket
 
@@ -350,10 +355,39 @@ DOCKED
 |---|---|---|
 | `/ws/status` | 状态快照 | `server_time` 每次更新都会变化，因此即使业务状态静止也约每 0.25 s 推送一次，另有 15 秒 heartbeat。 |
 | `/ws/visual` | `{type, scan, pose}` | 数据变化时最多 10 Hz；静止时至少约 1 秒发送一次当前状态。 |
+| `/ws/teleop` | `claim/input/heartbeat/release` | 单客户端租约，消息最大 2 KiB，30 条/秒限流，300 ms 看门狗；实车模式要求显式确认输出。 |
 
 浏览器切到后台或点击暂停后会关闭 visual WebSocket。后端的 ROS 订阅和反序列化仍存在，但没有 visual 客户端时，回调会跳过抽样、数值转换与缓存更新，且不发送可视化帧。
 
-### 8.3 状态字段
+### 8.3 Web 手动驾驶
+
+手动驾驶由浏览器 `teleop.js`、`WS /ws/teleop`、无 ROS 依赖的 `teleop.py` 和 `StationController.spin_once()` 内的现有 `cmd_pub` 组成。`teleop.py` 只保存单客户端最新意图；ROS 速度发布仍收口在 StationController 主循环，不创建额外 DDS 发布线程或无界消息队列。
+
+当前板卡实车配置为线速度 `0.10 m/s`、角速度 `0.35 rad/s`。输出默认按代码级故障关闭，只有用户配置或环境变量明确写为 `enabled` 才进入 live 模式；环境变量优先于 `~/.config/s100/teleop.json`。仓库模板位于 `deployment/teleop/teleop.json`。
+
+服务端只在以下条件全部成立时发放控制权：
+
+- 底盘已就绪，即当前状态检测到 `/odom` 发布者。
+- NAV2 action server 未运行。
+- 控制器状态为 `IDLE` 或 `DOCKED`。
+- 急停未锁定，且没有其他浏览器持有租约。
+- 客户端首包在 2 秒内发送 `claim`，实车模式明确携带 `accept_output: true`。
+
+当前板卡未安装 `twist_mux`，因此 NAV2 与手动驾驶采用严格互斥，而不是完整速度仲裁。任一联锁变化、松开死人开关、连接断开、页面失焦、消息超限或 300 ms 看门狗超时，都会清空意图、释放租约并通过有限零速帧停止该输出路径。实体急停仍是最终安全层。
+
+#### 键盘无响应分析
+
+网页方向按钮可用而键盘无响应时，优先检查浏览器输入层，而不是先怀疑 ROS 或 DDS：
+
+1. 键盘监听刻意只绑定在 `#teleopPanel`，没有绑定全局 `document`。取得控制权后点击三维画布、工具栏或页面其他区域会触发 `focusout` 并释放租约。
+2. “手动驾驶”入口可点击只代表主状态链路在线；必须等面板显示“实车手动控制权已获取”且方向按钮解除禁用，键盘事件才会处理。
+3. 键盘使用物理键码 `Space + W/A/S/D`。必须持续按住 `Space` 再按方向键；单独按 `W/A/S/D` 或使用方向箭头按设计不会产生非零速度。
+4. 中文输入法通常不影响 `event.code`，但处于组合输入态时 `event.isComposing` 会让按下事件被忽略。排查时可切换英文输入法并重新聚焦面板。
+5. 窗口失焦、切换标签页、页面隐藏、主状态断线或安全状态变化都会立即释放租约，看起来会像“键盘突然失效”。
+
+因此，当前用户反馈更符合“面板焦点/死人开关/控制权状态”问题。方向按钮能够工作，说明控制租约和后端输出链路大概率正常。本轮只记录分析，不增加全局键盘监听或取消焦点释放，因为那会扩大误触动车辆的风险。
+
+### 8.4 状态字段
 
 主要字段包括：
 
@@ -361,7 +395,8 @@ DOCKED
 state, target_station, marker_distance, marker_offset,
 marker_visible, fine_marker_seen, dock_stable_count,
 estop_active, nav_available, base_available, lidar_available,
-camera_available, aruco_available, last_message, server_time
+camera_available, aruco_available, teleop_output_enabled,
+teleop_claimed, last_message, server_time
 ```
 
 这些字段用于操作提示和诊断，不是安全 PLC 状态，也没有硬件急停反馈。
@@ -511,20 +546,23 @@ board/simple_follower_ros2/simple_follower_ros2/web/assets/visualization.json
 
 `scripts/deploy-to-board.ps1` 默认连接 `wheeltec@192.168.100.1`，使用 `$HOME\.ssh\s100_agv_ed25519`，并执行：
 
-1. 检查 SSH key 和两个本地 `package.xml`。
+1. 检查 SSH key；默认检查两个源码目录，`-WebOnly` 时只检查 `simple_follower_ros2`。
 2. 在板卡把两个已有包归档为 `~/s100-backups/source-<timestamp>.tar.gz`。
-3. 用 `scp -r` 合并复制 `simple_follower_ros2` 和 `wheeltec_robot_nav2`。
-4. 可选执行定向 colcon build。
+3. 默认合并复制两个源码目录；`-WebOnly` 只复制 Web/到站包。
+4. `-Build` 使用真实 ROS 包名执行定向 colcon build。
 
 脚本不会部署 `deployment/`，不会安装依赖，不会删除板卡残留文件，也不会重启服务。
 
-当前 `-Build` 有已知包名错误：脚本选择 `wheeltec_robot_nav2`，但真实 ROS 包名为 `wheeltec_nav2`。修复脚本前应执行：
+只部署并构建 Web/到站包：
 
 ```powershell
-.\scripts\deploy-to-board.ps1
+.\scripts\deploy-to-board.ps1 -WebOnly -Build
+```
 
-ssh -i "$HOME\.ssh\s100_agv_ed25519" wheeltec@192.168.100.1 `
-  "bash -lc 'source /opt/ros/humble/setup.bash && cd /home/wheeltec/wheeltec_ros2 && colcon build --packages-select simple_follower_ros2 wheeltec_nav2 --symlink-install'"
+部署两个源码目录并构建两个真实 ROS 包：
+
+```powershell
+.\scripts\deploy-to-board.ps1 -Build
 ```
 
 脚本备份步骤要求板卡上两个源码目录都已存在，因此不能用于裸板或空工作区首装。
@@ -581,6 +619,15 @@ sudo systemctl enable station-web.service
 ```
 
 只启用 Web 服务。`disable` 未使用 `--now`，只取消三个模块的开机启用状态，不停止当前进程；模块保持按需启动，避免上电后底盘/传感器在无人确认时自动运行。
+
+手动驾驶实车配置应单独安装到运行用户目录，不要把现场速度参数写进前端：
+
+```bash
+install -d -m 0700 ~/.config/s100
+install -m 0600 /tmp/teleop.json ~/.config/s100/teleop.json
+```
+
+环境变量优先于该文件。修改配置后需在车辆停止、无人持有租约时重启 `station-web.service` 并重新核对页面输出模式。`deploy-to-board.ps1` 不会复制 `deployment/teleop/`，首次安装需显式上传。
 
 ### 11.3 静态验收
 
@@ -653,7 +700,8 @@ ss -s
 - `/scan` 最多 360 点、Web 最多 10 Hz。
 - 没有可视化客户端时跳过 scan/pose 的抽样、数值转换、缓存更新和 WebSocket 发送；ROS 订阅/反序列化仍保留。
 - 浏览器后台和暂停状态关闭 visual WebSocket。
-- 状态与可视化使用独立 WebSocket，避免渲染卡顿直接阻塞状态流。
+- 状态、可视化和手动驾驶使用独立 WebSocket，避免渲染卡顿直接阻塞状态流。
+- 手动驾驶只保存最新离散意图，100 ms 有界发送周期、30 条/秒限流和 300 ms 看门狗，不积累速度历史。
 - 地图和模型在浏览器解析，不占板卡 ROS 计算。
 - 相机在需要完成 A/B/C 视觉精停时启动，并且必须在粗导航成功前就绪；精停结束后停止，避免 Astra 不必要地高帧率运行。
 
@@ -694,15 +742,17 @@ CompressedImage 或原始 Image
 
 2026-07-25 审计完成了源码静态检查、Python/JavaScript 语法检查、模拟 HTTP/API 和浏览器桌面/移动布局测试。地图、模型和雷达渲染在模拟数据下可工作；任务、模块、日志和错误提示的主要路径可用。
 
-审计时板卡不可达，因此以下项目没有完成：
+2026-07-28 完成了 Web 手动驾驶状态机、实车配置门、前后端互斥和板卡定向构建。最终本地复测为 19 项 Python 测试、8 项前端/运行时测试及 3 个 JavaScript 语法检查通过；全新板卡页面加载 `v=20260728-2` 后“手动驾驶”入口可用，未出现新脚本错误。自动部署与验证过程未发送非零速度，用户反馈网页方向按钮可用，但键盘路径仍需按下述焦点与死人开关条件现场复核。
 
-- 板卡实际 ROS 包构建和 systemd 启动验收。
+截至 2026-07-28，以下项目仍未完成：
+
 - NAV2、雷达、相机、ArUco、Web 多客户端联合负载。
 - 实车 AMCL 跟随、到站和精停重复性。
 - 软件停止、目标取消、立即复位的真实底盘响应。
 - 30 分钟以上 CPU、内存、DDS 与网络稳定性。
+- 不同 PC 浏览器、输入法和键盘组合下的面板焦点行为验收。
 
-因此当前结论是“项目源码和本地 Web 功能基本可用，整车稳定性与安全关键能力尚未验收”。
+因此当前结论是“Web 手动驾驶代码、板卡部署和页面入口已完成，方向按钮获得用户正向反馈；键盘输入与整车安全、稳定性仍需现场验收”。
 
 ### 15.2 P0 阻断项
 
@@ -723,6 +773,8 @@ P0 完成前，不得把 Web 软件停止称为可靠急停，也不得安排无
 - 精停完成只检查纵向距离，没有同时约束横向与航向；纵向阈值只有 0.27 m 上限，没有目标距离下限。
 - visual WebSocket 断开后旧点云的“实时”提示可能滞留。
 - 后端接受非法 AMCL 数值，并把空 frame 当作 `map`。
+- 手动驾驶的底盘就绪目前以 `/odom` 发布者为代理，不能证明底盘确实订阅 `/cmd_vel`。
+- 键盘采用面板局部焦点以降低误触风险，但不同浏览器的焦点与输入法行为仍需现场验收。
 
 完整证据和修复优先级见 [S100 AGV 稳定性与安全审计](S100_AGV_AUDIT_2026-07-25.md)。
 
@@ -732,11 +784,13 @@ P0 完成前，不得把 Web 软件停止称为可靠急停，也不得安排无
 
 - [ ] Git 变更只包含预期文件，没有凭据、日志、抓帧或敏感地图。
 - [ ] 三个 Python 入口通过 `py_compile`。
-- [ ] `app.js` 和 `visualization.js` 通过 `node --check`。
+- [ ] `app.js`、`teleop.js` 和 `visualization.js` 通过 `node --check`。
 - [ ] 两个 ROS 包使用真实包名成功构建。
 - [ ] 四个 systemd unit 通过 `systemd-analyze verify`。
 - [ ] sudoers 通过 `visudo -cf`。
 - [ ] `station-web.service` 稳定运行，`/api/health` 正常。
+- [ ] 页面显示正确 Teleop 输出模式；在底盘和 NAV2 停止时确认无人持有租约。
+- [ ] 两个浏览器竞争租约、失焦、切后台和断网均会释放控制权。
 - [ ] Web 只在受信任 AP 可达，没有暴露到非预期接口。
 - [ ] base/lidar/camera 均能独立启动、停止和读取日志。
 - [ ] `/scan` 与 `odom_combined -> base_footprint` 正常。
@@ -754,6 +808,7 @@ P0 完成前，不得把 Web 软件停止称为可靠急停，也不得安排无
 - [ ] 导航中取消、软件停止、取消确认前复位和服务重启。
 - [ ] 停止锁定期间底盘输入端不存在任何非零速度。
 - [ ] 一台和多台浏览器下控制响应时间符合现场要求。
+- [ ] 网页方向按钮与 `Space + W/A/S/D` 分别测试，记录浏览器、输入法和焦点状态。
 - [ ] 连续运行至少 30 分钟，CPU 不持续满载、内存不单调增长、UDP 错误不持续增加。
 
 ## 17. 故障排查
@@ -772,7 +827,11 @@ P0 完成前，不得把 Web 软件停止称为可靠急停，也不得安排无
 | 雷达点固定偏移 | `laser.offset`、URDF/静态 TF、地图 origin/resolution。 |
 | 开相机后 CPU 高 | 相机真实帧率、ArUco 处理率、重复相机节点、DDS 带宽。 |
 | NAV 等待 odom | 先启动 base，检查 EKF 与 `odom_combined`。 |
-| `-Build` 找不到包 | 使用真实包名 `wheeltec_nav2` 手工编译。 |
+| `-Build` 找不到包 | 使用修正后的脚本；源码目录是 `wheeltec_robot_nav2`，真实 ROS 包名是 `wheeltec_nav2`。 |
+| 手动驾驶入口灰色 | 确认顶部状态已连接；刷新到 `v=20260728-2`，检查 `app.js`/`teleop.js` 是否同版本及浏览器控制台错误。 |
+| 点击手动驾驶后被拒绝 | 确认 base 已启动、NAV2 已停止、状态为 `IDLE/DOCKED`、急停已复位且没有其他页面持有租约。 |
+| 网页方向按钮有效但键盘无响应 | 确认面板显示控制权已获取，点击面板重新聚焦，切英文输入法，并持续按住 `Space + W/A/S/D`；不要点击三维画布。 |
+| 页面意图变化但车辆不动 | 检查 live 配置、`/cmd_vel` 订阅者和底盘驱动；不得通过提高速度绕过诊断。 |
 | 部署后旧文件残留 | `scp -r` 不删除文件；比对后制定明确清理清单。 |
 
 ## 18. 维护原则与路线图
@@ -803,6 +862,8 @@ P0 完成前，不得把 Web 软件停止称为可靠急停，也不得安排无
 - [当前状态（2026-07-23 历史快照）](CURRENT_STATE.md)
 - [Web 3D 可视化指南（2026-07-23 设计背景，资源与坐标限制以本文为准）](WEB_3D_VISUALIZATION.md)
 - [稳定性与安全审计](S100_AGV_AUDIT_2026-07-25.md)
+- [Web 手动驾驶原型总结（2026-07-27）](2026-07-27.md)
+- [Web 手动驾驶部署总结（2026-07-28）](2026-07-28.md)
 - [传感器可视化交接](HANDOFF_2026-07-23_SENSOR_VISUALIZATION.md)
 - [2026-07-22 日期记录](2026-07-22.md)
 - [2026-07-25 技术总览历史稿](2026-07-25.md)

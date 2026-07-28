@@ -14,6 +14,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile
 from visualization_msgs.msg import Marker
 
+from simple_follower_ros2.teleop import TeleopVelocityController
+
 
 STATIONS = {
     'a': {'x': -0.661, 'y': 6.021, 'oz': 0.678, 'ow': 0.735},
@@ -68,6 +70,8 @@ class StationController(Node):
         self.running = True
         self.command_queue = queue.Queue()
         self.last_message = '控制器就绪'
+        self.web_teleop_manager = None
+        self.web_teleop_output = None
 
         if enable_keyboard:
             threading.Thread(target=self.keyboard_loop, daemon=True).start()
@@ -89,6 +93,53 @@ class StationController(Node):
 
     def enqueue_command(self, action, value=None):
         self.command_queue.put((action, value))
+
+    def configure_web_teleop(self, manager):
+        """Attach the bounded Web intent state to the ROS spin thread."""
+
+        self.web_teleop_manager = manager
+        self.web_teleop_output = TeleopVelocityController(manager)
+        if manager.output_enabled:
+            self._info(
+                'Web 手动驾驶已启用: '
+                f'{manager.linear_speed:.2f} m/s, '
+                f'{manager.angular_speed:.2f} rad/s')
+        else:
+            self._info('Web 手动驾驶保持模拟模式')
+
+    def _web_teleop_claimed(self):
+        if self.web_teleop_manager is None:
+            return False
+        return self.web_teleop_manager.snapshot()['claimed']
+
+    def _web_teleop_safety(self):
+        if self.estop_active:
+            return False, 'estop_active', '急停已锁定'
+        if self.state not in ('IDLE', 'DOCKED'):
+            return False, 'robot_busy', f'控制器状态为 {self.state}'
+        try:
+            if self.nav_client.server_is_ready():
+                return False, 'nav_available', 'NAV2 正在运行'
+            if self.count_publishers('/odom') < 1:
+                return False, 'base_unavailable', '底盘里程计未就绪'
+        except Exception:
+            return False, 'ros_graph_unavailable', 'ROS 图状态不可用'
+        return True, None, None
+
+    def _process_web_teleop(self):
+        if self.web_teleop_output is None:
+            return
+        was_claimed = self._web_teleop_claimed()
+        safe, reason, message = self._web_teleop_safety()
+        velocity = self.web_teleop_output.next_velocity(safe, reason)
+        if was_claimed and not safe:
+            self._warn(f'手动驾驶已安全释放: {message}')
+        if velocity is None:
+            return
+
+        twist = Twist()
+        twist.linear.x, twist.angular.z = velocity
+        self.cmd_pub.publish(twist)
 
     def keyboard_loop(self):
         while self.running:
@@ -140,6 +191,9 @@ class StationController(Node):
             return False
         if self.estop_active:
             self._warn('急停锁定中，请先复位')
+            return False
+        if self._web_teleop_claimed():
+            self._warn('手动驾驶占用控制权，不能启动导航')
             return False
         if self.state in ('COARSE', 'FINE', 'CANCELING'):
             self._warn(f'当前状态为 {self.state}，请先取消或等待任务结束')
@@ -243,6 +297,8 @@ class StationController(Node):
         self._info('当前任务已取消')
 
     def emergency_stop(self):
+        if self.web_teleop_manager is not None:
+            self.web_teleop_manager.revoke('estop_active')
         self.estop_active = True
         self.state = 'ESTOP'
         self.cmd_pub.publish(Twist())
@@ -270,6 +326,9 @@ class StationController(Node):
 
     def _enter_fine(self):
         if self.estop_active:
+            return False
+        if self._web_teleop_claimed():
+            self._warn('手动驾驶占用控制权，不能进入精停')
             return False
         camera_available, aruco_available = self._vision_readiness()
         if not camera_available:
@@ -366,6 +425,10 @@ class StationController(Node):
             'lidar_available': lidar_available,
             'camera_available': camera_available,
             'aruco_available': aruco_available,
+            'teleop_output_enabled': bool(
+                self.web_teleop_manager
+                and self.web_teleop_manager.output_enabled),
+            'teleop_claimed': self._web_teleop_claimed(),
             'last_message': self.last_message,
         }
 
@@ -373,6 +436,7 @@ class StationController(Node):
         self._process_commands()
         rclpy.spin_once(self, timeout_sec=0.1)
         self._process_commands()
+        self._process_web_teleop()
 
         if self.estop_active:
             self.cmd_pub.publish(Twist())
@@ -396,6 +460,8 @@ class StationController(Node):
 
     def shutdown(self):
         self.running = False
+        if self.web_teleop_manager is not None:
+            self.web_teleop_manager.revoke('controller_shutdown')
         self.cmd_pub.publish(Twist())
         self._request_goal_cancel()
 

@@ -3,6 +3,7 @@ param(
     [string]$BoardHost = "192.168.100.1",
     [string]$BoardUser = "wheeltec",
     [string]$KeyPath = "$HOME\.ssh\s100_agv_ed25519",
+    [switch]$WebOnly,
     [switch]$Build
 )
 
@@ -11,14 +12,23 @@ Set-StrictMode -Version Latest
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $sourceRoot = Join-Path $repoRoot "board"
-$packages = @("simple_follower_ros2", "wheeltec_robot_nav2")
+$sourceDirectories = if ($WebOnly) {
+    @("simple_follower_ros2")
+} else {
+    @("simple_follower_ros2", "wheeltec_robot_nav2")
+}
+$rosPackages = if ($WebOnly) {
+    @("simple_follower_ros2")
+} else {
+    @("simple_follower_ros2", "wheeltec_nav2")
+}
 
 if (-not (Test-Path -LiteralPath $KeyPath)) {
     throw "SSH key not found: $KeyPath"
 }
-foreach ($package in $packages) {
-    if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "$package\package.xml"))) {
-        throw "Package is incomplete: $package"
+foreach ($directory in $sourceDirectories) {
+    if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "$directory\package.xml"))) {
+        throw "Package is incomplete: $directory"
     }
 }
 
@@ -30,16 +40,17 @@ if ($LASTEXITCODE -ne 0) {
     throw "Board backup failed; deployment was not started."
 }
 
-foreach ($package in $packages) {
-    $localPath = Join-Path $sourceRoot $package
+foreach ($directory in $sourceDirectories) {
+    $localPath = Join-Path $sourceRoot $directory
     & scp -q -i $KeyPath -o BatchMode=yes -o ConnectTimeout=5 -r $localPath "${target}:/home/wheeltec/wheeltec_ros2/src/"
     if ($LASTEXITCODE -ne 0) {
-        throw "Failed to deploy $package. Board backup: source-$timestamp.tar.gz"
+        throw "Failed to deploy $directory. Board backup: source-$timestamp.tar.gz"
     }
 }
 
 if ($Build) {
-    $buildCommand = "source /opt/ros/humble/setup.bash && cd ~/wheeltec_ros2 && colcon build --packages-select simple_follower_ros2 wheeltec_robot_nav2 --symlink-install"
+    $packageList = $rosPackages -join " "
+    $buildCommand = "source /opt/ros/humble/setup.bash && cd ~/wheeltec_ros2 && colcon build --packages-select $packageList --symlink-install"
     & ssh -i $KeyPath -o BatchMode=yes $target "bash -lc '$buildCommand'"
     if ($LASTEXITCODE -ne 0) {
         throw "Deployment copied files, but the board build failed. Backup: source-$timestamp.tar.gz"

@@ -1,0 +1,5 @@
+{
+  "output": "enabled",
+  "linear_speed": 0.1,
+  "angular_speed": 0.35
+}

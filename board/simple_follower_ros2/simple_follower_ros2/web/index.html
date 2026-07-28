@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#eef1ed">
   <title>S100 控制台</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/app.css?v=20260728-2">
   <script type="importmap">
     { "imports": { "three": "/static/vendor/three.module.min.js" } }
   </script>
@@ -129,6 +129,9 @@
                 <option value="20">20 m</option>
               </select>
             </label>
+            <button id="teleopToggle" class="compact-button teleop-toggle" type="button"
+                    aria-controls="teleopPanel" aria-expanded="false" aria-pressed="false"
+                    disabled>手动驾驶</button>
             <button id="visualPause" class="icon-button visual-icon-button" type="button" aria-label="暂停雷达视图" aria-pressed="false" title="暂停雷达视图">Ⅱ</button>
           </div>
         </div>
@@ -138,6 +141,47 @@
             <span id="visualStatus" data-state="waiting">等待雷达数据</span>
             <span>点云 <strong id="visualPointCount">0 / 360</strong></span>
             <span>位姿 <strong id="visualPose">等待 AMCL</strong></span>
+          </div>
+        </div>
+        <div id="teleopPanel" class="teleop-panel" tabindex="-1" hidden
+             aria-labelledby="teleopPanelTitle">
+          <div class="teleop-summary">
+            <div class="teleop-panel-heading">
+              <span id="teleopOutputBadge" class="teleop-output-badge" data-state="waiting">输出状态待确认</span>
+              <strong id="teleopPanelTitle">键盘与触控</strong>
+            </div>
+            <p id="teleopState" class="teleop-state" role="status" aria-live="polite">未启用</p>
+            <div class="teleop-command-row">
+              <span>当前意图</span>
+              <strong id="teleopCommand">停止</strong>
+            </div>
+          </div>
+
+          <div class="teleop-pad" role="group" aria-label="模拟驾驶方向">
+            <button class="teleop-direction teleop-forward" data-teleop-direction="forward"
+                    type="button" aria-label="前进，键盘 W" aria-pressed="false">
+              <span aria-hidden="true">↑</span><kbd>W</kbd>
+            </button>
+            <button class="teleop-direction teleop-left" data-teleop-direction="left"
+                    type="button" aria-label="左转，键盘 A" aria-pressed="false">
+              <span aria-hidden="true">←</span><kbd>A</kbd>
+            </button>
+            <button class="teleop-direction teleop-backward" data-teleop-direction="backward"
+                    type="button" aria-label="后退，键盘 S" aria-pressed="false">
+              <span aria-hidden="true">↓</span><kbd>S</kbd>
+            </button>
+            <button class="teleop-direction teleop-right" data-teleop-direction="right"
+                    type="button" aria-label="右转，键盘 D" aria-pressed="false">
+              <span aria-hidden="true">→</span><kbd>D</kbd>
+            </button>
+          </div>
+
+          <div class="teleop-actions">
+            <div id="teleopDeadman" class="teleop-deadman" data-active="false">
+              <kbd>Space</kbd>
+              <span id="teleopDeadmanState">未按下</span>
+            </div>
+            <button id="teleopExit" class="compact-button" type="button">退出</button>
           </div>
         </div>
       </section>
@@ -210,7 +254,8 @@
       <button id="refreshLogButton" class="compact-button primary" type="button">刷新</button>
     </div>
   </dialog>
-  <script src="/static/app.js" defer></script>
-  <script type="module" src="/static/visualization.js"></script>
+  <script src="/static/app.js?v=20260728-2" defer></script>
+  <script src="/static/teleop.js?v=20260728-2" defer></script>
+  <script type="module" src="/static/visualization.js?v=20260728-2"></script>
 </body>
 </html>

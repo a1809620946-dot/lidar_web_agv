@@ -64,6 +64,7 @@ let toastTimer = null;
 let modulePollTimer = null;
 let moduleStatus = null;
 let activeLogModule = null;
+let automationBlockedByTeleop = false;
 const busyModules = new Set();
 const activities = [];
 
@@ -74,6 +75,9 @@ function setConnection(isConnected) {
   elements.connectionText.textContent = isConnected ? "已连接" : "连接中断";
   updateControls();
   renderModules();
+  window.dispatchEvent(new CustomEvent("s100:status-connection", {
+    detail: { connected: isConnected },
+  }));
 }
 
 function showToast(message, isError = false) {
@@ -122,9 +126,9 @@ function updateControls() {
   const navReady = Boolean(currentStatus?.nav_available);
 
   for (const button of elements.stationButtons) {
-    button.disabled = !connected || busy || estop || !navReady;
+    button.disabled = !connected || busy || estop || !navReady || automationBlockedByTeleop;
   }
-  elements.fineButton.disabled = !connected || busy || estop;
+  elements.fineButton.disabled = !connected || busy || estop || automationBlockedByTeleop;
   elements.cancelButton.disabled = !connected || (!busy && state !== "DOCKED");
   elements.resetButton.disabled = !connected || !estop;
   elements.stopButton.disabled = !connected;
@@ -147,9 +151,13 @@ function renderModules(payload = moduleStatus) {
     const stopButton = row.querySelector('[data-module-action="stop"]');
     const restartButton = row.querySelector('[data-module-action="restart"]');
     const logButton = row.querySelector('[data-module-action="logs"]');
-    startButton.disabled = !connected || busy || ["running", "starting", "external"].includes(state);
-    stopButton.disabled = !connected || busy || !module?.managed || navLocksModule;
-    restartButton.disabled = !connected || busy || !module?.managed || navLocksModule;
+    startButton.disabled =
+      !connected || busy || automationBlockedByTeleop
+      || ["running", "starting", "external"].includes(state);
+    stopButton.disabled =
+      !connected || busy || automationBlockedByTeleop || !module?.managed || navLocksModule;
+    restartButton.disabled =
+      !connected || busy || automationBlockedByTeleop || !module?.managed || navLocksModule;
     logButton.disabled = !connected;
   }
 
@@ -157,9 +165,11 @@ function renderModules(payload = moduleStatus) {
   const startableCount = (moduleStatus?.modules ?? []).filter(
     (item) => ["stopped", "failed"].includes(item.state),
   ).length;
-  elements.startAllButton.disabled = !connected || busyModules.has("all") || startableCount === 0;
+  elements.startAllButton.disabled =
+    !connected || automationBlockedByTeleop || busyModules.has("all") || startableCount === 0;
   elements.stopAllButton.disabled =
-    !connected || busyModules.has("all") || managedCount === 0 || Boolean(moduleStatus?.nav_available);
+    !connected || automationBlockedByTeleop || busyModules.has("all")
+    || managedCount === 0 || Boolean(moduleStatus?.nav_available);
 }
 
 async function refreshModules({ silent = true } = {}) {
@@ -256,6 +266,9 @@ function renderStatus(status) {
     previousSignature = signature;
   }
   updateControls();
+  window.dispatchEvent(new CustomEvent("s100:status-update", {
+    detail: { status },
+  }));
 }
 
 async function api(path, options = {}) {
@@ -282,6 +295,7 @@ async function runCommand(path, message, body) {
 
 for (const button of elements.stationButtons) {
   button.addEventListener("click", () => {
+    if (automationBlockedByTeleop) return;
     const station = button.dataset.station;
     runCommand("/api/tasks", `已发送站点 ${station.toUpperCase()}`, { station });
   });
@@ -309,6 +323,7 @@ elements.moduleLogDialog.addEventListener("click", (event) => {
 });
 
 elements.fineButton.addEventListener("click", () => {
+  if (automationBlockedByTeleop) return;
   runCommand("/api/tasks/fine", "已请求直接精停");
 });
 
@@ -327,6 +342,11 @@ elements.resetButton.addEventListener("click", () => {
 elements.clearLogButton.addEventListener("click", () => {
   activities.length = 0;
   renderActivities();
+});
+
+window.addEventListener("s100:teleop-state", (event) => {
+  automationBlockedByTeleop = Boolean(event.detail?.blocking);
+  updateControls();
 });
 
 function connectStatusSocket() {
