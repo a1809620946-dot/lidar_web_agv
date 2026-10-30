@@ -338,3 +338,131 @@
   cursor: crosshair;
   touch-action: none;
 }
+
+/* ---- topology live-overlay controls ---- */
+.align-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 2px 8px;
+  border: 1px solid #d4ddd6;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.inline-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #53635a;
+}
+
+.inline-select select {
+  min-height: 30px;
+  border: 1px solid #c9d3cb;
+  border-radius: 8px;
+  padding: 2px 6px;
+  background: #fff;
+  color: #1f2e25;
+}
+
+.inline-check {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #53635a;
+}
+
+.inline-check input {
+  width: auto;
+}
+
+.topology-stage {
+  position: relative;
+  min-width: 0;
+}
+
+.cloud-legend {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(16, 24, 20, 0.78);
+  color: #d9e8df;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.cloud-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: #43d5c4;
+}
+
+.legend-arrow {
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 9px solid #5fdb8a;
+}
+
+.cloud-status {
+  color: #f0d9a8;
+}
+
+.cloud-status[data-state="live"] {
+  color: #8fe4b4;
+}
+
+.cloud-status[data-state="warn"] {
+  color: #f0a59a;
+}
+
+.align-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(246, 200, 95, 0.94);
+  color: #3a2c08;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.pose-confirm {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e0c274;
+  border-radius: 12px;
+  background: #fdf6e3;
+  color: #4a3a12;
+  font-size: 13px;
+}
+
+.pose-confirm[hidden] {
+  display: none;
+}
