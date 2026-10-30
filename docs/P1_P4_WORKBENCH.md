@@ -119,3 +119,14 @@ node --test test\test_teleop_frontend.mjs test\test_teleop_runtime.mjs
 
 仍待：认证启用、ArUco/相机实帧、建图页与拓扑页的浏览器端到端、站点标定、实车运动验收。
 
+## 10. 前端修复（2026-10-30 下午，真实浏览器验收）
+
+- 三维底面改为跟随活动地图（原来写死 `assets/WHEELTEC.pgm`），并常驻显示“地图 id · rN”。
+- 拓扑画布支持滚轮缩放、拖拽平移、适应复位、光标坐标读数；节点坐标 = 活动地图
+  `origin + 像素 × resolution`，仍存 `map` 坐标系。
+- 诊断页改为可读字段（时间/运行时长/负载/内存/磁盘/模式/控制权/地图/门控/cmd_vel/profile），
+  切换页签立即刷新。
+- `/ws/map` 客户端满时改为握手后 1013 关闭；补 favicon；控制台无 404/503 报错。
+- 新增 `scripts/ui_smoke_test.mjs`：无头 Edge/Chrome + CDP 真实操作页面，10 项检查全过
+  （含切图 r1→r2→r1、缩放、加点坐标、控制台异常）。
+

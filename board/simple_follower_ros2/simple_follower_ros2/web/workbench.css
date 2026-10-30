@@ -312,3 +312,29 @@
     padding: 14px;
   }
 }
+
+.zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid #d4ddd6;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+#wbZoomLabel {
+  min-width: 46px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+#wbCursor {
+  min-width: 150px;
+  font-variant-numeric: tabular-nums;
+}
+
+#wbGraphCanvas {
+  cursor: crosshair;
+  touch-action: none;
+}

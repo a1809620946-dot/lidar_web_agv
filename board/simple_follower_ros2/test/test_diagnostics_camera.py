@@ -70,6 +70,8 @@ class DiagnosticsTest(unittest.TestCase):
                 'SwapTotal: 0 kB\nSwapFree: 0 kB\n', encoding='utf-8')
             (root / 'loadavg').write_text(
                 '0.10 0.20 0.30 1/100 42\n', encoding='utf-8')
+            (root / 'uptime').write_text(
+                '1234.50 6789.00\n', encoding='utf-8')
             memory = read_meminfo(root)
             self.assertEqual(memory['MemTotal'], 1000 * 1024)
             self.assertAlmostEqual(memory['used_percent'], 60.0)
@@ -77,6 +79,7 @@ class DiagnosticsTest(unittest.TestCase):
             self.assertEqual(load['1m'], 0.10)
             snapshot = resource_snapshot(root, proc_root=root)
             self.assertEqual(snapshot['memory']['MemAvailable'], 400 * 1024)
+            self.assertAlmostEqual(snapshot['uptime_seconds'], 1234.5)
             self.assertIn('data_disk', snapshot)
 
 

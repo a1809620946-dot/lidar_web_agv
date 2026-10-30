@@ -4,9 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#eef1ed">
+  <link rel="icon" href="data:,">
   <title>S100 控制台</title>
-  <link rel="stylesheet" href="/static/app.css?v=20261030-1">
-  <link rel="stylesheet" href="/static/workbench.css?v=20261030-1">
+  <link rel="stylesheet" href="/static/app.css?v=20261030-5">
+  <link rel="stylesheet" href="/static/workbench.css?v=20261030-5">
   <script type="importmap">
     { "imports": { "three": "/static/vendor/three.module.min.js" } }
   </script>
@@ -139,6 +140,7 @@
         <div id="visualStage" class="visual-stage">
           <canvas id="visualCanvas" aria-label="S100 实时三维地图、车辆和雷达点云"></canvas>
           <div class="visual-overlay" aria-live="polite">
+            <span>地图 <strong id="visualMap">--</strong></span>
             <span id="visualStatus" data-state="waiting">等待雷达数据</span>
             <span>点云 <strong id="visualPointCount">0 / 360</strong></span>
             <span>位姿 <strong id="visualPose">等待 AMCL</strong></span>
@@ -258,10 +260,10 @@
       <button id="refreshLogButton" class="compact-button primary" type="button">刷新</button>
     </div>
   </dialog>
-  <script src="/static/auth.js?v=20261030-1" defer></script>
-  <script src="/static/app.js?v=20261030-1" defer></script>
-  <script src="/static/workbench.js?v=20261030-1" defer></script>
-  <script src="/static/teleop.js?v=20261030-1" defer></script>
-  <script type="module" src="/static/visualization.js?v=20261030-1"></script>
+  <script src="/static/auth.js?v=20261030-5" defer></script>
+  <script src="/static/app.js?v=20261030-5" defer></script>
+  <script src="/static/workbench.js?v=20261030-5" defer></script>
+  <script src="/static/teleop.js?v=20261030-5" defer></script>
+  <script type="module" src="/static/visualization.js?v=20261030-5"></script>
 </body>
 </html>

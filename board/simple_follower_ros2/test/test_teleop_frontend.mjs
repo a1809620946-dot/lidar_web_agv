@@ -20,7 +20,7 @@ const stationWeb = fs.readFileSync(
   ),
   "utf8",
 );
-const frontendVersion = "20261030-1";
+const frontendVersion = "20261030-5";
 
 test("manual controls are outside the Three.js stage", () => {
   const stage = html.indexOf('id="visualStage"');

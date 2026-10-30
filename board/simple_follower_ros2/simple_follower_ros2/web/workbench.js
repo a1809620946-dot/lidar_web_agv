@@ -60,6 +60,13 @@
         <button class="compact-button" id="wbGraphSave" type="button">保存图</button>
         <button class="compact-button" id="wbGraphReload" type="button">重新加载</button>
         <button class="compact-button" id="wbImportLegacy" type="button">导入旧站点</button>
+        <span class="zoom-group">
+          <button class="compact-button" id="wbZoomOut" type="button" aria-label="缩小">−</button>
+          <span id="wbZoomLabel" class="hint">100%</span>
+          <button class="compact-button" id="wbZoomIn" type="button" aria-label="放大">+</button>
+          <button class="compact-button" id="wbZoomFit" type="button">适应</button>
+        </span>
+        <span id="wbCursor" class="hint"></span>
         <span id="wbGraphInfo" class="hint"></span>
       </div>
       <div class="topology-layout">
@@ -89,7 +96,8 @@
           </form>
         </div>
       </div>
-      <p class="hint">边是有向直线；需要反向请单独添加。保存前后端会校验 ID、端点、自环、重复边和过短边。</p>
+      <p class="hint">边是有向直线；需要反向请单独添加。保存前后端会校验 ID、端点、自环、重复边和过短边。
+        画布：滚轮缩放、按住拖拽平移、单击加点/选点。</p>
     </section>
 
     <section data-wb-panel="missions" class="workbench-panel" hidden>
@@ -147,7 +155,12 @@
     plan: null,
     status: null,
     counter: 1,
+    zoom: 1,
+    panX: 0,
+    panY: 0,
   };
+  let suppressClick = false;
+  let dragState = null;
 
   const el = (id) => document.getElementById(id);
 
@@ -170,6 +183,7 @@
   }
 
   function setTab(tab) {
+    const changed = state.tab !== tab;
     state.tab = tab;
     document.querySelectorAll("[data-wb-tab]").forEach((button) => {
       button.classList.toggle("is-selected", button.dataset.wbTab === tab);
@@ -177,6 +191,15 @@
     document.querySelectorAll("[data-wb-panel]").forEach((panel) => {
       panel.hidden = panel.dataset.wbPanel !== tab;
     });
+    // Refresh on open instead of waiting for the 6 s background poll.
+    if (changed) {
+      if (tab === "topology") refreshMaps().then(drawGraph);
+      else if (tab === "mapping") {
+        refreshMaps();
+        refreshProfiles();
+      } else if (tab === "missions") refreshMissions();
+      else if (tab === "diagnostics") refreshDiagnostics();
+    }
     if (tab === "topology") drawGraph();
   }
 
@@ -255,6 +278,9 @@
       try {
         const frame = JSON.parse(event.data);
         if (frame.type === "map") drawLiveMap(frame);
+        if (frame.type === "error") {
+          el("wbLiveMapStatus").textContent = frame.message || "地图流繁忙";
+        }
       } catch (error) {
         el("wbLiveMapStatus").textContent = "地图数据解析失败";
       }
@@ -381,11 +407,19 @@
       if (!response.ok) throw new Error("地图图像不可用");
       state.image = parsePgmMap(await response.arrayBuffer());
       state.imageKey = key;
-      drawGraph();
+      resetZoom();
     } catch (error) {
       state.image = null;
       setMessage(error.message, true);
     }
+  }
+
+  function baseScale() {
+    const canvas = el("wbGraphCanvas");
+    return Math.min(
+      (canvas.width - 40) / state.image.width,
+      (canvas.height - 40) / state.image.height,
+    );
   }
 
   function mapTransform() {
@@ -393,17 +427,44 @@
     if (!state.image || !state.active) {
       return { scale: 30, offsetX: 30, offsetY: 30, width: 0, height: 0 };
     }
-    const scale = Math.min(
-      (canvas.width - 40) / state.image.width,
-      (canvas.height - 40) / state.image.height,
-    );
+    const scale = baseScale() * state.zoom;
     return {
       scale,
-      offsetX: (canvas.width - state.image.width * scale) / 2,
-      offsetY: (canvas.height - state.image.height * scale) / 2,
+      offsetX: (canvas.width - state.image.width * scale) / 2 + state.panX,
+      offsetY: (canvas.height - state.image.height * scale) / 2 + state.panY,
       width: state.image.width,
       height: state.image.height,
     };
+  }
+
+  function updateZoomLabel() {
+    el("wbZoomLabel").textContent = `${Math.round(state.zoom * 100)}%`;
+  }
+
+  // Keep the world point under the cursor fixed while zooming.
+  function zoomAt(px, py, factor) {
+    if (!state.image || !state.active) return;
+    const world = canvasToWorld(px, py);
+    if (!world) return;
+    state.zoom = Math.min(16, Math.max(0.5, state.zoom * factor));
+    const canvas = el("wbGraphCanvas");
+    const scale = baseScale() * state.zoom;
+    const col = (world.x - state.active.origin_x) / state.active.resolution;
+    const row = (world.y - state.active.origin_y) / state.active.resolution;
+    state.panX = px - col * scale
+      - (canvas.width - state.image.width * scale) / 2;
+    state.panY = py - (state.image.height - row) * scale
+      - (canvas.height - state.image.height * scale) / 2;
+    updateZoomLabel();
+    drawGraph();
+  }
+
+  function resetZoom() {
+    state.zoom = 1;
+    state.panX = 0;
+    state.panY = 0;
+    updateZoomLabel();
+    drawGraph();
   }
 
   function worldToCanvas(x, y) {
@@ -447,6 +508,14 @@
       context.globalAlpha = 1;
     }
     if (!state.graph) return;
+    el("wbGraphInfo").textContent =
+      `图 r${state.graph.graph_revision} · ` +
+      `${state.graph.nodes.length} 节点 / ${state.graph.edges.length} 边` +
+      (state.active
+        ? ` · 原点 (${Number(state.active.origin_x).toFixed(2)}, ` +
+          `${Number(state.active.origin_y).toFixed(2)}) @ ` +
+          `${Number(state.active.resolution).toFixed(3)} m/px`
+        : "");
     const nodes = new Map(state.graph.nodes.map((node) => [node.id, node]));
     for (const edge of state.graph.edges) {
       const from = nodes.get(edge.from_node);
@@ -549,7 +618,83 @@
     return best;
   }
 
-  el("wbGraphCanvas").addEventListener("click", (event) => {
+  const graphCanvas = el("wbGraphCanvas");
+
+  function canvasPoint(event) {
+    const rect = graphCanvas.getBoundingClientRect();
+    return {
+      px: (event.clientX - rect.left) * graphCanvas.width / rect.width,
+      py: (event.clientY - rect.top) * graphCanvas.height / rect.height,
+    };
+  }
+
+  function updateCursor(event) {
+    const { px, py } = canvasPoint(event);
+    const world = canvasToWorld(px, py);
+    el("wbCursor").textContent = world
+      ? `x ${world.x.toFixed(2)} · y ${world.y.toFixed(2)} m` : "";
+  }
+
+  graphCanvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 && event.button !== 1) return;
+    dragState = {
+      x: event.clientX,
+      y: event.clientY,
+      panX: state.panX,
+      panY: state.panY,
+      moved: 0,
+    };
+    graphCanvas.setPointerCapture(event.pointerId);
+  });
+
+  graphCanvas.addEventListener("pointermove", (event) => {
+    updateCursor(event);
+    if (!dragState) return;
+    const rect = graphCanvas.getBoundingClientRect();
+    const dx = (event.clientX - dragState.x) * graphCanvas.width / rect.width;
+    const dy = (event.clientY - dragState.y) * graphCanvas.height / rect.height;
+    dragState.moved = Math.max(dragState.moved, Math.hypot(dx, dy));
+    if (dragState.moved > 3 && state.image) {
+      state.panX = dragState.panX + dx;
+      state.panY = dragState.panY + dy;
+      graphCanvas.style.cursor = "grabbing";
+      drawGraph();
+    }
+  });
+
+  graphCanvas.addEventListener("pointerup", (event) => {
+    if (dragState && dragState.moved > 3) suppressClick = true;
+    dragState = null;
+    graphCanvas.style.cursor = "";
+    if (graphCanvas.hasPointerCapture?.(event.pointerId)) {
+      graphCanvas.releasePointerCapture(event.pointerId);
+    }
+  });
+
+  graphCanvas.addEventListener("pointerleave", () => {
+    if (!dragState) el("wbCursor").textContent = "";
+  });
+
+  graphCanvas.addEventListener("wheel", (event) => {
+    if (!state.image) return;
+    event.preventDefault();
+    const { px, py } = canvasPoint(event);
+    zoomAt(px, py, event.deltaY < 0 ? 1.15 : 1 / 1.15);
+  }, { passive: false });
+
+  el("wbZoomIn").addEventListener("click", () => {
+    zoomAt(graphCanvas.width / 2, graphCanvas.height / 2, 1.25);
+  });
+  el("wbZoomOut").addEventListener("click", () => {
+    zoomAt(graphCanvas.width / 2, graphCanvas.height / 2, 1 / 1.25);
+  });
+  el("wbZoomFit").addEventListener("click", resetZoom);
+
+  graphCanvas.addEventListener("click", (event) => {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
     const rect = event.currentTarget.getBoundingClientRect();
     const px = (event.clientX - rect.left) * event.currentTarget.width / rect.width;
     const py = (event.clientY - rect.top) * event.currentTarget.height / rect.height;
@@ -917,17 +1062,67 @@
     }
   }
 
+  function formatBytes(value) {
+    if (!Number.isFinite(value)) return "--";
+    const units = ["B", "KB", "MB", "GB"];
+    let size = value;
+    let unit = 0;
+    while (size >= 1024 && unit < units.length - 1) {
+      size /= 1024;
+      unit += 1;
+    }
+    return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+  }
+
+  function formatDuration(seconds) {
+    if (!Number.isFinite(seconds)) return "--";
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    return `${hours} h ${minutes} min`;
+  }
+
   async function refreshDiagnostics() {
     try {
       const [events, diagnostics] = await Promise.all([
         api("/api/v1/events?limit=50"),
         api("/api/v1/diagnostics"),
       ]);
-      el("wbResources").textContent = JSON.stringify({
-        resources: diagnostics.resources,
-        mode: diagnostics.mode,
-        control: diagnostics.control,
-      }, null, 2);
+      const resources = diagnostics.resources || {};
+      const status = diagnostics.status || {};
+      const memory = resources.memory || {};
+      const disk = resources.data_disk || {};
+      const load = resources.load || {};
+      const mode = diagnostics.mode || {};
+      const profiles = diagnostics.profiles?.profiles || [];
+      const lines = [
+        `板卡时间    ${new Date().toLocaleString("zh-CN")}`,
+        `运行时长    ${formatDuration(resources.uptime_seconds)}`,
+        `CPU / 负载  ${resources.cpu_count ?? "--"} 核 · ` +
+          `${load["1m"] ?? "--"} / ${load["5m"] ?? "--"} / ${load["15m"] ?? "--"}`,
+        `内存        ${memory.used_percent ?? "--"}% 已用 · ` +
+          `可用 ${formatBytes(memory.MemAvailable)} / ${formatBytes(memory.MemTotal)}`,
+        `数据盘      ${disk.used_percent ?? "--"}% 已用 · ` +
+          `剩余 ${formatBytes(disk.free)} / ${formatBytes(disk.total)}`,
+        `模式        ${mode.mode ?? status.mode ?? "--"}` +
+          `${mode.profile ? ` · ${mode.profile}` : ""}`,
+        `控制权      ${diagnostics.control?.owner || "空闲"}`,
+        `活动地图    ${status.active_map_id
+          ? `${status.active_map_id} r${status.active_map_revision}`
+          : "无"}`,
+        `定位门控    ${status.pose_required
+          ? (status.pose_confirmed ? "已确认" : "待初始定位")
+          : "未要求"}`,
+        `/cmd_vel    ${status.cmd_vel_publishers ?? "--"} 个 publisher`,
+      ];
+      if (profiles.length) {
+        lines.push("profile");
+        for (const profile of profiles) {
+          const state = profile.ready ? "ready"
+            : (profile.active ? "starting" : "stopped");
+          lines.push(`  ${String(profile.name).padEnd(12)} ${state}`);
+        }
+      }
+      el("wbResources").textContent = lines.join("\n");
       const list = el("wbEvents");
       list.replaceChildren();
       for (const event of events.events || []) {

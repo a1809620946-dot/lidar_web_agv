@@ -9,6 +9,7 @@ const elements = {
   canvas: document.querySelector("#visualCanvas"),
   stage: document.querySelector("#visualStage"),
   status: document.querySelector("#visualStatus"),
+  mapName: document.querySelector("#visualMap"),
   pointCount: document.querySelector("#visualPointCount"),
   pose: document.querySelector("#visualPose"),
   range: document.querySelector("#visualRange"),
@@ -33,6 +34,10 @@ let visualView = "follow";
 let lastMapPose = null;
 let lastFollowPoseSequence = null;
 let visualConfig = null;
+let mapMesh = null;
+let mapGrid = null;
+let activeMapKey = "";
+let mapCenter = { x: 0, y: 0, size: 20 };
 
 const DEFAULT_VISUAL_CONFIG = {
   map: { image: "/static/assets/WHEELTEC.pgm", resolution: 0.05, origin: [-20, -20, 0] },
@@ -126,31 +131,102 @@ async function loadMap() {
     const response = await fetch(visualConfig.map.image, { cache: "force-cache" });
     if (!response.ok) throw new Error("地图文件不可用");
     const { width, height, pixels } = parsePgm(await response.arrayBuffer());
-    const rgba = new Uint8Array(width * height * 4);
-    for (let source = 0, target = 0; source < pixels.length; source += 1, target += 4) {
-      const value = pixels[source];
-      rgba[target] = value;
-      rgba[target + 1] = value;
-      rgba[target + 2] = value;
-      rgba[target + 3] = 235;
-    }
-    const texture = new THREE.DataTexture(rgba, width, height, THREE.RGBAFormat);
-    texture.magFilter = THREE.NearestFilter;
-    texture.minFilter = THREE.NearestFilter;
-    texture.flipY = true;
-    texture.needsUpdate = true;
-    const mapWidth = width * visualConfig.map.resolution;
-    const mapHeight = height * visualConfig.map.resolution;
-    const [originX, originY, originZ] = visualConfig.map.origin;
-    const map = new THREE.Mesh(
-      new THREE.PlaneGeometry(mapWidth, mapHeight),
-      new THREE.MeshBasicMaterial({ map: texture, transparent: true, opacity: 0.9 }),
+    applyMapTexture(
+      width, height, pixels,
+      Number(visualConfig.map.resolution),
+      visualConfig.map.origin,
     );
-    map.position.set(originX + mapWidth / 2, originY + mapHeight / 2, originZ - 0.012);
-    scene.add(map);
-    requestRender();
+    elements.mapName.textContent = "内置地图";
+    setStatus("内置地图（未连接活动地图）", "waiting");
   } catch (error) {
     setStatus("地图加载失败", "error");
+  }
+}
+
+function applyMapTexture(width, height, pixels, resolution, origin) {
+  const rgba = new Uint8Array(width * height * 4);
+  for (let source = 0, target = 0; source < pixels.length; source += 1, target += 4) {
+    const value = pixels[source];
+    rgba[target] = value;
+    rgba[target + 1] = value;
+    rgba[target + 2] = value;
+    rgba[target + 3] = 235;
+  }
+  const texture = new THREE.DataTexture(rgba, width, height, THREE.RGBAFormat);
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestFilter;
+  texture.flipY = true;
+  texture.needsUpdate = true;
+  const mapWidth = width * resolution;
+  const mapHeight = height * resolution;
+  const [originX, originY, originZ] = origin;
+  if (mapMesh) {
+    scene.remove(mapMesh);
+    mapMesh.geometry.dispose();
+    mapMesh.material.map.dispose();
+    mapMesh.material.dispose();
+  }
+  mapMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(mapWidth, mapHeight),
+    new THREE.MeshBasicMaterial({ map: texture, transparent: true, opacity: 0.9 }),
+  );
+  mapMesh.position.set(
+    originX + mapWidth / 2, originY + mapHeight / 2, originZ - 0.012);
+  scene.add(mapMesh);
+  mapCenter = { x: originX + mapWidth / 2, y: originY + mapHeight / 2,
+    size: Math.max(mapWidth, mapHeight) };
+  updateGrid(mapCenter);
+  if (visualView === "map") setCameraView("map");
+  requestRender();
+}
+
+function updateGrid(center) {
+  if (mapGrid) {
+    scene.remove(mapGrid);
+    mapGrid.geometry.dispose();
+    mapGrid.material.dispose();
+  }
+  const size = Math.max(20, Math.ceil(center.size * 1.2 / 2) * 2);
+  mapGrid = new THREE.GridHelper(size, Math.max(10, Math.round(size)), 0x61736b, 0x345047);
+  mapGrid.rotation.x = Math.PI / 2;
+  mapGrid.position.set(center.x, center.y, -0.005);
+  scene.add(mapGrid);
+}
+
+// The 3D floor always follows the active map, never the baked-in asset.
+async function loadActiveMap() {
+  let payload = null;
+  try {
+    const response = await fetch("/api/v1/maps", { cache: "no-store" });
+    if (response.ok) payload = await response.json();
+  } catch (error) {
+    payload = null;
+  }
+  const active = payload?.active;
+  if (!active) {
+    if (!activeMapKey) await loadMap();
+    return;
+  }
+  const key = `${active.id}:${active.revision}`;
+  if (key === activeMapKey) return;
+  try {
+    const image = await fetch(
+      `/api/v1/maps/${active.id}/${active.revision}/image`,
+      { cache: "no-store" });
+    if (!image.ok) throw new Error("地图图像不可用");
+    const { width, height, pixels } = parsePgm(await image.arrayBuffer());
+    applyMapTexture(
+      width, height, pixels,
+      Number(active.resolution),
+      [Number(active.origin_x), Number(active.origin_y), 0],
+    );
+    activeMapKey = key;
+    elements.mapName.textContent =
+      `${active.name || active.id} · r${active.revision}`;
+    setStatus(`${active.name || active.id} · r${active.revision}`, "live");
+  } catch (error) {
+    if (!activeMapKey) await loadMap();
+    setStatus("活动地图不可用，显示内置地图", "waiting");
   }
 }
 
@@ -184,10 +260,7 @@ function setupScene() {
   const light = new THREE.DirectionalLight(0xffffff, 1.7);
   light.position.set(5, -4, 8);
   scene.add(light);
-  const grid = new THREE.GridHelper(40, 40, 0x61736b, 0x345047);
-  grid.rotation.x = Math.PI / 2;
-  grid.position.z = -0.005;
-  scene.add(grid);
+  updateGrid(mapCenter);
   robot = createRobotGroup();
   scene.add(robot);
   pointPositions = new Float32Array(MAX_RENDERED_POINTS * 3);
@@ -216,8 +289,9 @@ function setCameraView(nextView) {
     button.setAttribute("aria-pressed", String(selected));
   }
   if (visualView === "map") {
-    camera.position.set(0, -0.001, 28);
-    controls.target.set(0, 0, 0);
+    camera.position.set(
+      mapCenter.x, mapCenter.y - 0.001, Math.max(18, mapCenter.size * 1.4));
+    controls.target.set(mapCenter.x, mapCenter.y, 0);
   } else {
     syncFollowCamera();
   }
@@ -330,9 +404,19 @@ document.addEventListener("visibilitychange", () => {
 async function initializeVisualization() {
   await loadVisualizationConfig();
   setupScene();
-  await Promise.all([loadMap(), loadActualRobotModel()]);
+  await Promise.all([loadActiveMap(), loadActualRobotModel()]);
   connect();
   requestRender();
 }
+
+// Switching the active map in the workbench must move the 3D floor too.
+window.addEventListener("s100:status-update", (event) => {
+  const status = event.detail?.status;
+  if (!status) return;
+  const key = status.active_map_id
+    ? `${status.active_map_id}:${status.active_map_revision}` : "";
+  if (key && key !== activeMapKey) loadActiveMap();
+});
+setInterval(loadActiveMap, 15000);
 
 initializeVisualization();

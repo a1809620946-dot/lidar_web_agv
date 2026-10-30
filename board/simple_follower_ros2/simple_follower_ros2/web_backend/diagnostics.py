@@ -51,11 +51,20 @@ def disk_snapshot(path):
     }
 
 
+def read_uptime(proc_root='/proc'):
+    try:
+        return float((Path(proc_root) / 'uptime').read_text(
+            encoding='utf-8').split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def resource_snapshot(data_root, proc_root='/proc'):
     return {
         'cpu_count': os.cpu_count() or 0,
         'load': read_loadavg(proc_root),
         'memory': read_meminfo(proc_root),
         'data_disk': disk_snapshot(data_root),
+        'uptime_seconds': read_uptime(proc_root),
         'pid': os.getpid(),
     }

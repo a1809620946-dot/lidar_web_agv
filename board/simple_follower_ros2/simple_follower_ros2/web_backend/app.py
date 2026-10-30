@@ -474,7 +474,19 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
         if map_buffer is None:
             return _json_error('地图流服务未启动', 503)
         if not map_buffer.add_client():
-            return _json_error('地图客户端已满', 503)
+            # Accept the handshake, explain, and close cleanly: a rejected
+            # handshake shows up as a hard error in every browser console.
+            busy = web.WebSocketResponse(heartbeat=15)
+            await busy.prepare(request)
+            try:
+                await busy.send_json({
+                    'type': 'error',
+                    'code': 'map_client_full',
+                    'message': '地图客户端已满（同时只允许 1 个），5 秒后重试',
+                })
+            finally:
+                await busy.close(code=1013, message=b'busy')
+            return busy
         socket = web.WebSocketResponse(heartbeat=15, receive_timeout=45)
         await socket.prepare(request)
         previous_seq = None
@@ -1059,6 +1071,7 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             'status': shared_status.get(),
             'mode': site_service.modes.snapshot(),
             'control': arbiter.snapshot(),
+            'profiles': await asyncio.to_thread(site_service.profiles),
         })
 
     async def export_snapshot(request):
