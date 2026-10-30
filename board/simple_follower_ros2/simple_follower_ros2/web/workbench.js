@@ -58,6 +58,8 @@
         <button class="compact-button" data-wb-tool="add" type="button">添加节点</button>
         <button class="compact-button" data-wb-tool="connect" type="button">连接有向边</button>
         <button class="compact-button" id="wbGraphSave" type="button">保存图</button>
+        <button class="compact-button" id="wbGraphNew" type="button"
+                title="清空当前画布；保存后生成新的图 revision">新建空图</button>
         <button class="compact-button" id="wbGraphReload" type="button">重新加载</button>
         <button class="compact-button" id="wbImportLegacy" type="button">导入旧站点</button>
         <span class="align-group">
@@ -1786,6 +1788,40 @@
       if (state.visual.mode !== "idle") exitPoseMode();
       selectTool(button.dataset.wbTool);
     });
+  });
+
+  let newGraphArmedUntil = 0;
+
+  function resetCanvasGraph() {
+    if (!state.graph) return;
+    state.graph.nodes = [];
+    state.graph.edges = [];
+    state.counter = 1;
+    clearanceCache.clear();
+    clearSelection();
+    clearPlan("画布已清空：保存图后生成新的 revision。");
+    fillNodeSelects();
+    drawGraph();
+    setMessage(
+      "画布已清空；保存图后才会写入新 revision（仍绑定当前地图）。");
+  }
+
+  el("wbGraphNew").addEventListener("click", () => {
+    const button = el("wbGraphNew");
+    const now = Date.now();
+    if (now > newGraphArmedUntil) {
+      newGraphArmedUntil = now + 4000;
+      button.textContent = "再点一次清空";
+      setMessage(
+        "再点一次确认清空画布；未保存前可用「重新加载」恢复。");
+      setTimeout(() => {
+        button.textContent = "新建空图";
+      }, 4000);
+      return;
+    }
+    newGraphArmedUntil = 0;
+    button.textContent = "新建空图";
+    resetCanvasGraph();
   });
 
   el("wbGraphSave").addEventListener("click", async () => {

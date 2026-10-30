@@ -265,6 +265,7 @@ try {
     "document.getElementById('wbGraphInfo')?.textContent || ''");
   check("topology panel loads a graph", /图 r\d+ · \d+ 节点/.test(graphInfo),
     graphInfo);
+  const savedCounts = parseGraphInfo(graphInfo);
 
   const zoomBefore = await evaluate(
     "document.getElementById('wbZoomLabel')?.textContent || ''");
@@ -398,6 +399,26 @@ try {
       && afterNodeDelete.edges === baseCounts.edges
       && resetHint.includes("选择一个节点或边"),
     `${JSON.stringify(afterNodeDelete)} hint=${resetHint}`);
+
+  await evaluate("document.getElementById('wbGraphNew').click()");
+  await sleep(200);
+  const armedNew = await evaluate(
+    "document.getElementById('wbGraphNew').textContent");
+  check("new graph asks for a second click",
+    armedNew.includes("再点一次"), armedNew);
+  await evaluate("document.getElementById('wbGraphNew').click()");
+  await sleep(300);
+  const cleared = parseGraphInfo(await evaluate(
+    "document.getElementById('wbGraphInfo').textContent"));
+  check("new graph clears the canvas", cleared.nodes === 0 && cleared.edges === 0,
+    JSON.stringify(cleared));
+  await evaluate("document.getElementById('wbGraphReload').click()");
+  await sleep(1800);
+  const reloaded = parseGraphInfo(await evaluate(
+    "document.getElementById('wbGraphInfo').textContent"));
+  check("reloading restores the saved graph",
+    reloaded.nodes === savedCounts.nodes && reloaded.edges === savedCounts.edges,
+    `${JSON.stringify(reloaded)} saved=${JSON.stringify(savedCounts)}`);
 
   // ---- live overlay: one shared /ws/visual, calibration UI -------------
   const boardStatus = await fetchBoardStatus();

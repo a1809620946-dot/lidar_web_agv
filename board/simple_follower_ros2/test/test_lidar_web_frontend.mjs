@@ -311,6 +311,7 @@ test("workbench wires the calibration UI to the safe API", () => {
     "wbEdgeForm",
     "wbEdgeHint",
     "wbEdgeDelete",
+    "wbGraphNew",
   ]) {
     assert.ok(workbench.includes(`id="${id}"`), id);
   }
@@ -321,6 +322,7 @@ test("workbench wires the calibration UI to the safe API", () => {
   assert.match(workbench, /function clearPlan\(/);
   assert.match(workbench, /function clearanceBlocked\(/);
   assert.match(workbench, /function nearestEdge\(/);
+  assert.match(workbench, /function resetCanvasGraph\(/);
   assert.match(workbench, /EDGE_PARALLEL_OFFSET/);
   assert.match(workbench, /confirm: true/);
   assert.match(workbench, /map_id: state\.active\.id/);
