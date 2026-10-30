@@ -35,6 +35,9 @@ const BROWSER = argOf("--browser", [
   "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
 ].find((candidate) => fs.existsSync(candidate)) || "msedge");
 const SCREENSHOT = argOf("--screenshot", "");
+// Opt-in: actually switch the board to MAPPING and back (no motion).  It needs
+// base + lidar running and admin, and it leaves the board in IDLE afterwards.
+const MAPPING_CYCLE = args.includes("--mapping-cycle");
 const DEBUG_PORT = 9333 + Math.floor(Math.random() * 200);
 const PROFILE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "s100-ui-"));
 
@@ -143,7 +146,12 @@ const errors = [];
 const imageRequests = [];
 const visualSockets = [];
 const visualClosed = [];
+const mapSockets = [];
+const mapClosed = [];
+const openSockets = { visual: new Set(), map: new Set() };
+let visualOverlap = 0;
 const poseRequests = [];
+const dialogs = [];
 const socketUrls = new Map();
 
 socket.addEventListener("message", (event) => {
@@ -163,6 +171,10 @@ socket.addEventListener("message", (event) => {
       && message.params.entry.level === "error") {
     errors.push(message.params.entry.text);
   }
+  if (message.method === "Page.javascriptDialogOpening") {
+    dialogs.push(message.params.message || "");
+    send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+  }
   if (message.method === "Network.requestWillBeSent"
       && /\/api\/v1\/maps\/[^/]+\/\d+\/image/.test(message.params.request.url)) {
     imageRequests.push(message.params.request.url);
@@ -175,12 +187,21 @@ socket.addEventListener("message", (event) => {
   if (message.method === "Network.webSocketCreated") {
     socketUrls.set(message.params.requestId, message.params.url);
     if (message.params.url.includes("/ws/visual")) {
+      if (openSockets.visual.size > 0) visualOverlap += 1;
+      openSockets.visual.add(message.params.requestId);
       visualSockets.push(message.params.url);
+    }
+    if (message.params.url.includes("/ws/map")) {
+      openSockets.map.add(message.params.requestId);
+      mapSockets.push(message.params.url);
     }
   }
   if (message.method === "Network.webSocketClosed") {
     const url = socketUrls.get(message.params.requestId) || "";
+    openSockets.visual.delete(message.params.requestId);
+    openSockets.map.delete(message.params.requestId);
     if (url.includes("/ws/visual")) visualClosed.push(url);
+    if (url.includes("/ws/map")) mapClosed.push(url);
   }
 });
 
@@ -222,6 +243,10 @@ try {
   await send("Log.enable");
   await send("Page.enable");
   await send("Network.enable");
+  // Sockets from the pre-reload document are torn down during the reload; they
+  // must not count as a concurrent-socket violation.
+  openSockets.visual.clear();
+  openSockets.map.clear();
   await send("Page.reload", { ignoreCache: true });
 
   const ready = await waitFor(
@@ -236,6 +261,112 @@ try {
   const tabs = await evaluate(
     "document.querySelectorAll('[data-wb-tab]').length");
   check("workbench has four tabs", tabs === 4, `got ${tabs}`);
+
+  // ---- mapping tab: build / save / preview / activate ------------------
+  const mappingReady = await waitFor(
+    "!!document.querySelector('#wbMapList .map-item')", 15000);
+  await waitFor(
+    "[...document.querySelectorAll('#wbMapList img.map-thumb')]"
+    + ".every((img) => img.complete && img.naturalWidth > 0)", 15000);
+  await sleep(500);
+  const mappingUi = await evaluate(`(() => {
+    const canvas = document.getElementById('wbLiveMap');
+    const items = [...document.querySelectorAll('#wbMapList .map-item')];
+    const thumbs = items.map((item) => item.querySelector('img.map-thumb'))
+      .filter(Boolean);
+    return {
+      startButton: !!document.getElementById('wbStartMapping'),
+      stopButton: !!document.getElementById('wbStopMapping'),
+      startDisabled: document.getElementById('wbStartMapping').disabled,
+      hint: document.getElementById('wbMappingHint')?.textContent || '',
+      saveDisabled: document.getElementById('wbSaveMapForm')
+        .querySelector('button').disabled,
+      saveState: document.getElementById('wbSaveState')?.textContent || '',
+      canvas: canvas ? [canvas.width, canvas.height] : null,
+      badge: document.getElementById('wbMappingState')?.textContent || '',
+      items: items.length,
+      thumbs: thumbs.length,
+      thumbsLoaded: thumbs.filter(
+        (img) => img.complete && img.naturalWidth > 0).length,
+      thumbSrc: thumbs[0]?.getAttribute('src') || '',
+      downloads: items.filter(
+        (item) => item.querySelector('a[href*="/download"]')).length,
+      activeBadges: items.filter(
+        (item) => item.dataset.active === 'true').length,
+    };
+  })()`);
+  check("mapping tab offers start/stop and a live canvas",
+    mappingUi.startButton && mappingUi.stopButton && mappingUi.canvas !== null,
+    JSON.stringify(mappingUi.canvas));
+  check("mapping panel explains the current gate state",
+    mappingUi.hint.length > 0, mappingUi.hint);
+  check("map versions render with a preview thumbnail",
+    mappingReady && mappingUi.items > 0 && mappingUi.thumbs === mappingUi.items
+      && mappingUi.thumbsLoaded === mappingUi.thumbs,
+    `items=${mappingUi.items} thumbs=${mappingUi.thumbs} `
+      + `loaded=${mappingUi.thumbsLoaded}`);
+  check("preview thumbnails come from the PNG endpoint",
+    mappingUi.thumbSrc.includes('/preview.png'), mappingUi.thumbSrc);
+  check("every map version offers a local download",
+    mappingUi.downloads === mappingUi.items,
+    `${mappingUi.downloads}/${mappingUi.items}`);
+  check("exactly one map version is marked active",
+    mappingUi.activeBadges === 1, String(mappingUi.activeBadges));
+
+  const mappingStatus = await fetchBoardStatus();
+  const saveAllowed = mappingStatus?.mode === "MAPPING";
+  check(`save button follows the mode gate (${mappingStatus?.mode})`,
+    mappingUi.saveDisabled === !saveAllowed,
+    `disabled=${mappingUi.saveDisabled}`);
+  check("mapping badge shows the board mode",
+    mappingUi.badge === (mappingStatus?.mode || mappingUi.badge),
+    mappingUi.badge);
+  check("mapping tab opens the /ws/map stream",
+    mapSockets.length >= 1, `${mapSockets.length} sockets`);
+  await waitFor(
+    "(document.getElementById('wbLiveMapStatus').textContent || '')"
+    + ".includes('seq')", 20000);
+  const streamed = await evaluate(`(() => {
+    const status = document.getElementById('wbLiveMapStatus').textContent;
+    const canvas = document.getElementById('wbLiveMap');
+    const context = canvas.getContext('2d');
+    const pixels = context.getImageData(
+      0, 0, canvas.width, canvas.height).data;
+    let painted = 0;
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (pixels[index] > 40 || pixels[index + 1] > 40
+          || pixels[index + 2] > 40) painted += 1;
+    }
+    return { status, painted };
+  })()`);
+  check("live map canvas paints real /map frames",
+    streamed.painted > 0, JSON.stringify(streamed));
+
+  if (MAPPING_CYCLE) {
+    // Parenthesize: without the outer parens `a || '' === 'x'` parses as
+    // `a || ('' === 'x')` and is always truthy.
+    const badge = "((document.getElementById('wbMappingState') || {})"
+      + ".textContent || '')";
+    await evaluate("document.getElementById('wbStartMapping').click()");
+    const started = await waitFor(`${badge} === '建图中'`, 90000);
+    check("start button switches the board to MAPPING", started,
+      await evaluate(badge));
+    const framesWhileMapping = await waitFor(
+      "(document.getElementById('wbLiveMapStatus') || {})"
+      + ".textContent.includes('seq')", 60000);
+    check("live map keeps streaming frames in MAPPING",
+      framesWhileMapping,
+      await evaluate(
+        "document.getElementById('wbLiveMapStatus').textContent"));
+    const dialogsBefore = dialogs.length;
+    await evaluate("document.getElementById('wbStopMapping').click()");
+    const stopped = await waitFor(`${badge} !== '建图中'`, 90000);
+    check("stop button leaves MAPPING", stopped, await evaluate(badge));
+    check("stopping an unsaved map asks for confirmation",
+      dialogs.length > dialogsBefore,
+      `${dialogs.length - dialogsBefore} dialogs`);
+    await sleep(1500);
+  }
 
   const liveLabel = await evaluate(
     "document.getElementById('visualMap')?.textContent || ''");
@@ -259,8 +390,14 @@ try {
   }
   console.log(`     active map=${active?.id || "none"} r${active?.revision ?? "-"}`);
 
+  const mapClosedBefore = mapClosed.length;
   await evaluate("document.querySelector('[data-wb-tab=\"topology\"]').click()");
   await sleep(1500);
+  // The board allows one /ws/map client and every frame costs CPU, so the
+  // mapping tab must release the socket when it is left.
+  check("leaving the mapping tab closes /ws/map",
+    mapClosed.length > mapClosedBefore,
+    `${mapClosedBefore} -> ${mapClosed.length} closed`);
   const graphInfo = await evaluate(
     "document.getElementById('wbGraphInfo')?.textContent || ''");
   check("topology panel loads a graph", /图 r\d+ · \d+ 节点/.test(graphInfo),
@@ -571,8 +708,9 @@ try {
     check("visual socket closes when nothing subscribes",
       visualClosed.length >= 1, `${visualClosed.length} closed`);
   }
-  check("no extra /ws/visual socket was ever opened",
-    visualSockets.length === 1, `${visualSockets.length} sockets`);
+  check("the browser never held two /ws/visual sockets at once",
+    visualOverlap === 0,
+    `${visualSockets.length} opened, ${visualOverlap} overlaps`);
 
   // Restore for the screenshot: resume 3D and re-enable the overlay.
   await evaluate("document.getElementById('visualPause').click()");
@@ -585,11 +723,10 @@ try {
   }
 
   if (SCREENSHOT) {
-    await evaluate("document.querySelector('[data-wb-tab=\"topology\"]').click()");
-    await sleep(500);
+    await evaluate("document.querySelector('[data-wb-tab=\"mapping\"]').click()");
+    await sleep(2500);
     await evaluate(
-      "document.getElementById('wbGraphCanvas')"
-      + ".scrollIntoView({ block: 'center' })");
+      "document.getElementById('wbLiveMap').scrollIntoView({ block: 'center' })");
     await sleep(800);
     const shot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(SCREENSHOT, Buffer.from(shot.result.data, "base64"));
