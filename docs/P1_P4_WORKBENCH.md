@@ -157,7 +157,7 @@ node --test test\test_teleop_frontend.mjs test\test_teleop_runtime.mjs
   `GET /api/v1/graph` 返回 `limits`，净空报错附带格数与尺寸。
 
 验收见 `docs/WEB_LIDAR_OVERLAY.md` 与 `lidar_web/docs/06_实施记录.md`。
-浏览器端到端 32/32（IDLE，含门控与拓扑编辑；localization 已启动时 29/29）；
+浏览器端到端 32/32（TOPOLOGY，含拓扑编辑与新建空图；IDLE 另含 3 项门控，预计 35 项）；
 真实雷达+AMCL 初始位姿闭环通过；双客户端 5 分钟 soak 9/9（9.2 fps/客户端、
 p95 114 ms、CPU +4.6% 单核、RSS 0 增长、9 次重连全恢复）。
 

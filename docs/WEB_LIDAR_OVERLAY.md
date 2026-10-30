@@ -181,7 +181,8 @@ node --test test\test_lidar_web_frontend.mjs test\test_teleop_frontend.mjs test\
 - 关闭叠加层并暂停三维后 `visual.clients == 0`；
 - 拖拽能生成带 yaw 的确认条，取消后 **不产生** `/api/v1/localization/initial-pose` 请求；
 - localization 未启动时，拓扑页显示门控原因，点“确认”得到**内联报错且不发请求**
-  （该 3 项在 localization 已启动时按条件跳过，因此 IDLE 下为 25 项、运行中为 22 项）。
+  （该 3 项在 localization 已启动时按条件跳过，因此 TOPOLOGY 下为 32 项、
+  IDLE 下为 35 项）。
 
 ---
 
