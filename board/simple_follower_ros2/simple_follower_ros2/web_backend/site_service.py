@@ -133,7 +133,8 @@ class SiteService:
         status = self._status()
         if status.get('pose_required') and not status.get('pose_confirmed'):
             raise ApiError(
-                '切图后需要新的初始定位并等待新的 AMCL 位姿',
+                '需要新的初始定位并等待新的 AMCL 位姿'
+                '（切图或重启 localization 后必须重新定位）',
                 409, 'pose_required')
 
     def _require_single_cmd_vel(self):
@@ -149,6 +150,33 @@ class SiteService:
             'active_map_id': active['id'],
             'active_map_revision': active['revision'],
         })
+
+    def _rearm_pose_gate(self, reason):
+        """A restarted localization loses AMCL's pose; the gate must follow.
+
+        Without this, ``pose_confirmed`` stays true from the previous AMCL
+        process, the UI offers "创建并启动", and the controller fails later with
+        a raw tf2 extrapolation error because there is no map pose any more.
+        """
+        try:
+            active = self.store.active_map()
+        except Exception:
+            active = None
+        if active is None:
+            return
+        self.pose_gate.require(active['id'], active['revision'])
+        self.shared_status.update({
+            **self.pose_gate.snapshot(),
+            'active_map_id': active['id'],
+            'active_map_revision': active['revision'],
+        })
+        try:
+            self.store.add_event(
+                'warn', 'pose_gate_rearmed', 'system', None,
+                {'reason': reason,
+                 'map_id': active['id'], 'map_revision': active['revision']})
+        except Exception:
+            pass
 
     # Maps -----------------------------------------------------------------
 
@@ -456,6 +484,9 @@ class SiteService:
             'start_units': list(plan.start_units),
             'stop_units': list(plan.stop_units),
         })
+        if 's100-localization.service' in (
+                set(plan.stop_units) | set(plan.start_units)):
+            self._rearm_pose_gate(f'启动 {profile} profile 时重启了 localization')
         if profile == 'mapping':
             # Clear the previous session's "saved" state so the UI warns before
             # stopping an unsaved map.
@@ -481,6 +512,8 @@ class SiteService:
         self.shared_status.update({
             'mode': 'IDLE', 'profile': None, 'profile_ready': False,
         })
+        if 's100-localization.service' in plan.stop_units:
+            self._rearm_pose_gate('停止 profile 后 localization 已关闭')
         self.store.add_event('info', 'profile_stopped', actor, None, {
             'previous': plan.previous,
         })

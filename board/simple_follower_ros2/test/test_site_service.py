@@ -219,6 +219,31 @@ class SiteServiceTest(unittest.TestCase):
         # stale "saved" state cannot hide an unsaved run.
         self.assertEqual(self.command_bus.pending(), 1)
 
+    def test_starting_a_profile_that_cycles_localization_rearms_the_gate(self):
+        self.pose_gate.clear()
+        self.shared_status.update({
+            'pose_required': False, 'pose_confirmed': True})
+        self.service.start_profile('topology')
+        # topology starts s100-localization from IDLE, so AMCL loses its pose.
+        self.assertTrue(self.pose_gate.required)
+        self.assertFalse(self.pose_gate.confirmed)
+        self.assertTrue(self.shared_status.get()['pose_required'])
+        self.assertFalse(self.shared_status.get()['pose_confirmed'])
+
+    def test_starting_mapping_also_rearms_because_localization_stops(self):
+        self.pose_gate.clear()
+        self.service.start_profile('mapping')
+        # MAPPING stops s100-localization, so AMCL's pose is gone as well.
+        self.assertTrue(self.pose_gate.required)
+        self.assertFalse(self.pose_gate.confirmed)
+
+    def test_stopping_localization_rearms_the_gate(self):
+        self.service.start_profile('topology')
+        self.pose_gate.mark_sent(now=self.pose_gate._clock() + 1)
+        self.service.stop_profile()
+        self.assertTrue(self.pose_gate.required)
+        self.assertFalse(self.pose_gate.confirmed)
+
     def test_activate_map_starts_localization_when_hardware_ready(self):
         second = self.store.import_map(
             write_map(self.root), name='warehouse')

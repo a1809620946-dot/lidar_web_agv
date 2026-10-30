@@ -192,6 +192,7 @@
           <button class="compact-button" id="wbCreateMission" type="button">创建并启动</button>
           <button class="compact-button" id="wbCancelMission" type="button">取消当前任务</button>
         </div>
+        <p id="wbMissionGate" class="hint error" hidden></p>
         <pre id="wbPlan" class="plan-output">选择起点和终点后预览。</pre>
       </div>
       <div class="workbench-card">
@@ -348,6 +349,7 @@
     }
     updateAlignGate();
     updateMappingPanel();
+    updateMissionGate();
     if (state.tab === "mapping" && state.mapping.loaded) renderLiveMap();
   }
 
@@ -359,6 +361,25 @@
     el("wbRole").textContent = role;
     el("wbLogout").hidden = !event.detail?.enabled;
   });
+
+  // Mission start needs a live map pose.  The gate is re-armed whenever
+  // localization restarts (starting the TOPOLOGY profile does that), so say so
+  // before the operator hits a controller-side TF error.
+  function updateMissionGate() {
+    const button = el("wbCreateMission");
+    const hint = el("wbMissionGate");
+    if (!button || !hint) return;
+    const status = state.status || {};
+    const blocked = Boolean(status.pose_required) && !status.pose_confirmed;
+    button.disabled = blocked || !state.active;
+    const text = !state.active
+      ? "没有活动地图：先在「建图与地图」激活一张图。"
+      : (blocked
+        ? "定位门控未通过：拓扑页「设置初始位姿」并等 AMCL 出位姿后再创建任务。"
+        : "");
+    hint.textContent = text;
+    hint.hidden = !text;
+  }
 
   function formatTimestamp(value) {
     if (!value) return "—";
@@ -2454,6 +2475,7 @@
         row.append(title, detail, cancel);
         list.append(row);
       }
+      updateMissionGate();
     } catch (error) {
       if (error.status !== 503) setMessage(error.message, true);
     }

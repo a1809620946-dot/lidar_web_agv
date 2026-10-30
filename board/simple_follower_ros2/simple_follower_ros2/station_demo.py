@@ -140,6 +140,9 @@ ARUCO_MARKER_TOPIC = '/aruco_single/marker'
 AMCL_POSE_TOPIC = '/amcl_pose'
 AMCL_FRESH_SECONDS = 2.0
 MISSION_START_TOLERANCE = 0.35
+# A localization restart leaves AMCL without a pose for a few seconds; a start
+# request waits this long for map -> base_footprint instead of failing once.
+POSE_WAIT_SECONDS = 6.0
 
 STATUS_MAP = {
     0: 'UNKNOWN',
@@ -235,6 +238,7 @@ class StationController(Node):
         self.initial_pose_sent_at = 0.0
         self.mission_id = None
         self.site_store = None
+        self.pending_start = None
 
         if enable_keyboard:
             threading.Thread(target=self.keyboard_loop, daemon=True).start()
@@ -490,6 +494,97 @@ class StationController(Node):
         pose = Pose2D(float(translation.x), float(translation.y), float(yaw))
         return pose, transform.header.stamp
 
+    def _try_lookup_pose(self):
+        """Return (pose, error).  Never raises into the control loop."""
+        try:
+            pose, _stamp = self._lookup_pose()
+        except Exception as error:
+            return None, str(error)
+        return pose, None
+
+    def _queue_start(self, kind, route, mission_id=None):
+        """Accept a start request and wait (across ticks) for a live map pose.
+
+        Right after a localization restart AMCL has no pose yet, and the TF
+        buffer can still hold the previous AMCL's ``map -> odom_combined``
+        chain.  A single lookup then fails with tf2's "extrapolation into the
+        past" text, which is useless to the operator.  Waiting a few ticks lets
+        the fresh AMCL settle, and the timeout message says what to do instead.
+        """
+        self.pending_start = {
+            'kind': kind,
+            'route': route,
+            'mission_id': mission_id,
+            'deadline': time.monotonic() + POSE_WAIT_SECONDS,
+        }
+        self._info(
+            f'{kind == "mission" and "任务" or "路线"}已接受，'
+            f'等待 map 定位就绪（最多 {POSE_WAIT_SECONDS:.0f}s）…')
+        self._poll_pending_start()
+
+    def _poll_pending_start(self):
+        pending = self.pending_start
+        if pending is None:
+            return
+        if self.estop_active or self._web_teleop_claimed():
+            self._drop_pending_start('启动被中断（急停或手动驾驶占用）')
+            return
+        if self.state in ('COARSE', 'FINE', 'CANCELING'):
+            return
+        pose, error = self._try_lookup_pose()
+        if pose is None:
+            if time.monotonic() >= pending['deadline']:
+                self._drop_pending_start(
+                    '定位还没就绪（map→base_footprint 不可用）。'
+                    '请在拓扑页重新「设置初始位姿」，等出现 AMCL 位姿后再启动。'
+                    f' [TF: {error}]')
+            return
+        self.pending_start = None
+        route = pending['route']
+        first = route.points[0]
+        distance = math.hypot(first.x - pose.x, first.y - pose.y)
+        if distance > MISSION_START_TOLERANCE:
+            message = (f'车辆距起点 {distance:.2f}m 超过 '
+                       f'{MISSION_START_TOLERANCE:.2f}m 容差')
+            self._warn(f'任务未启动，{message}')
+            self._fail_pending_mission(pending, message)
+            return
+        if pending['kind'] == 'mission':
+            if not self._start_route_data(
+                    route, source_label='拓扑任务',
+                    mission_id=pending['mission_id']):
+                self._fail_pending_mission(pending, '路线启动失败')
+                return
+            try:
+                self.site_store.update_mission_state(
+                    pending['mission_id'], 'RUNNING',
+                    actor='station_controller')
+            except Exception as error:
+                self._warn(f'任务已启动但状态写回失败: {error}')
+            return
+        self._start_route_data(route, source_label='路径点导航')
+
+    def _drop_pending_start(self, message):
+        pending = self.pending_start
+        self.pending_start = None
+        self._warn(message)
+        if pending is not None:
+            self._fail_pending_mission(pending, message)
+
+    def _fail_pending_mission(self, pending, message):
+        self._set_pending_mission_state(pending, 'FAILED', message)
+
+    def _set_pending_mission_state(self, pending, state, message):
+        mission_id = pending.get('mission_id')
+        if not mission_id or self.site_store is None:
+            return
+        try:
+            self.site_store.update_mission_state(
+                str(mission_id), state,
+                actor='station_controller', message=message)
+        except Exception as error:
+            self._warn(f'任务状态写回失败: {error}')
+
     def _route_station(self):
         if self.route.station:
             station = dict(self.stations.get(self.route.station, {}))
@@ -665,13 +760,8 @@ class StationController(Node):
                 or not self.stations[route.station]['enabled']):
             self._warn(f'路线终点站点 {route.station} 未标定')
             return False
-        try:
-            self._lookup_pose()
-        except Exception as error:
-            self._warn(f'路线未启动，map 定位不可用: {error}')
-            return False
-
-        return self._start_route_data(route, source_label='路径点导航')
+        self._queue_start('route', route)
+        return True
 
     def start_mission(self, mission_id):
         if self.estop_active:
@@ -734,27 +824,7 @@ class StationController(Node):
             self._warn(f'任务快照无效: {error}')
             return False
 
-        try:
-            pose, _stamp = self._lookup_pose()
-        except Exception as error:
-            self._warn(f'任务未启动，map 定位不可用: {error}')
-            return False
-        start_distance = math.hypot(
-            points[0].x - pose.x, points[0].y - pose.y)
-        if start_distance > MISSION_START_TOLERANCE:
-            self._warn(
-                f'任务未启动，车辆距起点 {start_distance:.2f}m '
-                f'超过 {MISSION_START_TOLERANCE:.2f}m 容差')
-            return False
-
-        if not self._start_route_data(
-                route, source_label='拓扑任务', mission_id=str(mission_id)):
-            return False
-        try:
-            self.site_store.update_mission_state(
-                str(mission_id), 'RUNNING', actor='station_controller')
-        except Exception as error:
-            self._warn(f'任务已启动但状态写回失败: {error}')
+        self._queue_start('mission', route, mission_id=str(mission_id))
         return True
 
     def _start_route_data(self, route, source_label='路径点导航',
@@ -948,6 +1018,12 @@ class StationController(Node):
     def cancel_current_task(self):
         self.cmd_pub.publish(Twist())
         self._reset_fine_tracking()
+        if self.pending_start is not None:
+            pending = self.pending_start
+            self.pending_start = None
+            self._set_pending_mission_state(pending, 'CANCELED', '等待定位期间被取消')
+            self._info('已取消等待中的启动请求')
+            return
         route_active = self.pilot is not None
         if route_active:
             self.pilot.cancel()
@@ -979,6 +1055,10 @@ class StationController(Node):
         self.goal_generations.invalidate()
         if self.web_teleop_manager is not None:
             self.web_teleop_manager.revoke('estop_active')
+        if self.pending_start is not None:
+            pending = self.pending_start
+            self.pending_start = None
+            self._set_pending_mission_state(pending, 'FAILED', '急停触发')
         if self.pilot is not None:
             self.pilot.cancel()
             self._finish_mission('FAILED', '急停触发')
@@ -1178,9 +1258,11 @@ class StationController(Node):
         self._process_web_teleop()
 
         if self.estop_active:
+            self.pending_start = None
             self.cmd_pub.publish(Twist())
             return
 
+        self._poll_pending_start()
         self._spin_route()
         if self.state != 'FINE':
             return
