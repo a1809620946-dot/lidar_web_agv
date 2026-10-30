@@ -60,6 +60,22 @@
         <button class="compact-button" id="wbGraphSave" type="button">保存图</button>
         <button class="compact-button" id="wbGraphReload" type="button">重新加载</button>
         <button class="compact-button" id="wbImportLegacy" type="button">导入旧站点</button>
+        <span class="align-group">
+          <button class="compact-button" id="wbAlignToggle" type="button"
+                  aria-pressed="false" title="叠加实时激光点云与车体位姿">实时对齐</button>
+          <label class="inline-select">点云
+            <select id="wbCloudDensity" title="点云密度">
+              <option value="full" selected>全量</option>
+              <option value="half">半量</option>
+            </select>
+          </label>
+          <button class="compact-button" id="wbPoseMode" type="button"
+                  title="在图上点住车的位置并拖出车头方向">设置初始位姿</button>
+          <button class="compact-button" id="wbLocate" type="button">定位到车</button>
+          <label class="checkbox-row inline-check">
+            <input id="wbFollowRobot" type="checkbox">跟随车
+          </label>
+        </span>
         <span class="zoom-group">
           <button class="compact-button" id="wbZoomOut" type="button" aria-label="缩小">−</button>
           <span id="wbZoomLabel" class="hint">100%</span>
@@ -70,8 +86,17 @@
         <span id="wbGraphInfo" class="hint"></span>
       </div>
       <div class="topology-layout">
-        <canvas id="wbGraphCanvas" width="760" height="520"
-                aria-label="拓扑图编辑画布"></canvas>
+        <div class="topology-stage">
+          <canvas id="wbGraphCanvas" width="760" height="520"
+                  aria-label="拓扑图编辑画布"></canvas>
+          <div id="wbCloudLegend" class="cloud-legend" hidden>
+            <span><i class="legend-dot"></i>激光</span>
+            <span><i class="legend-arrow"></i>车体</span>
+            <span id="wbCloudStatus" class="cloud-status">等待雷达数据</span>
+            <span id="wbCloudCount" class="hint">0 点</span>
+          </div>
+          <div id="wbAlignHint" class="align-hint" hidden></div>
+        </div>
         <div class="workbench-card inspector">
           <h3>节点属性</h3>
           <p id="wbNodeHint" class="hint">选择一个节点</p>
@@ -96,8 +121,14 @@
           </form>
         </div>
       </div>
+      <div id="wbPoseConfirm" class="pose-confirm" hidden>
+        <span id="wbPoseText"></span>
+        <button class="compact-button primary" id="wbPoseApply" type="button">确认</button>
+        <button class="compact-button" id="wbPoseCancel" type="button">取消</button>
+      </div>
       <p class="hint">边是有向直线；需要反向请单独添加。保存前后端会校验 ID、端点、自环、重复边和过短边。
-        画布：滚轮缩放、按住拖拽平移、单击加点/选点。</p>
+        画布：滚轮缩放、按住拖拽平移、单击加点/选点。打开「实时对齐」可叠加激光点云与车体位姿；
+        「设置初始位姿」只告诉 AMCL 车在哪里，不会让车移动。</p>
     </section>
 
     <section data-wb-panel="missions" class="workbench-panel" hidden>
@@ -158,9 +189,29 @@
     zoom: 1,
     panX: 0,
     panY: 0,
+    visual: {
+      enabled: false,
+      unsubscribe: null,
+      status: { state: "idle", message: "" },
+      frameAt: 0,
+      scan: null,
+      pose: null,
+      density: "full",
+      follow: false,
+      followSeq: null,
+      mode: "idle",
+      pending: null,
+      dragStart: null,
+      dragEnd: null,
+      baselineSeq: null,
+      waitTimer: null,
+      pointCount: 0,
+      points: new Float32Array(560 * 2),
+    },
   };
   let suppressClick = false;
   let dragState = null;
+  let drawQueued = false;
 
   const el = (id) => document.getElementById(id);
 
@@ -200,6 +251,7 @@
       } else if (tab === "missions") refreshMissions();
       else if (tab === "diagnostics") refreshDiagnostics();
     }
+    syncVisualSubscription();
     if (tab === "topology") drawGraph();
   }
 
@@ -301,7 +353,9 @@
       const key = state.active
         ? `${state.active.id}:${state.active.revision}` : "";
       if (state.active && (forceGraph || key !== state.graphKey)) {
+        const changedMap = Boolean(state.graphKey) && state.graphKey !== key;
         state.graphKey = key;
+        if (changedMap) resetVisualForMapChange();
         await loadGraph();
       }
     } catch (error) {
@@ -489,6 +543,450 @@
     };
   }
 
+  // ---- 实时对齐 ---------------------------------------------------------
+  // Everything below shares the single /ws/visual connection owned by
+  // live.js.  The grid is the map frame: cloud points are projected with
+  // geometry.js (laser offset only, never the 180-degree laser_link yaw).
+  const VISUAL_STALE_MS = 2500;
+  const VISUAL_RANGE_LIMIT = 25;
+  const POSE_WAIT_TIMEOUT_MS = 10000;
+
+  function geometry() {
+    return window.S100Geometry || null;
+  }
+
+  function usablePose() {
+    const geo = geometry();
+    if (!geo) return null;
+    return geo.poseIsUsable(state.visual.pose) ? state.visual.pose : null;
+  }
+
+  function deg(radians) {
+    return (radians * 180 / Math.PI).toFixed(1);
+  }
+
+  function requestGraphDraw() {
+    if (drawQueued) return;
+    drawQueued = true;
+    requestAnimationFrame(() => {
+      drawQueued = false;
+      if (state.tab === "topology" && document.visibilityState === "visible") {
+        drawGraph();
+      }
+    });
+  }
+
+  function visualStatusText(now) {
+    const visual = state.visual;
+    if (!visual.enabled) return "";
+    if (!state.active) return "先激活地图";
+    const streamState = visual.status.state;
+    if (streamState === "connecting") return "正在连接视觉流…";
+    if (streamState === "reconnecting") return "视觉流断开，正在重连…";
+    if (streamState === "hidden") return "页面不可见，视觉流已断开";
+    if (!visual.frameAt) return "等待视觉流数据…";
+    if (now - visual.frameAt > VISUAL_STALE_MS) return "数据延迟（超过 2.5 s）";
+    if (!visual.scan) return "等待雷达数据";
+    const geo = geometry();
+    if (!geo) return "坐标模块未加载";
+    const check = geo.frameCheck(visual.scan);
+    if (!check.ok) return check.message;
+    if (!usablePose()) return "等待 AMCL 位姿（无位姿无法投影）";
+    if (visual.pose && visual.pose.stale) {
+      return "位姿 30 s 未更新（静止时可能正常）";
+    }
+    return "激光与位姿正常";
+  }
+
+  function updateVisualStatus() {
+    const visual = state.visual;
+    el("wbCloudLegend").hidden = !visual.enabled;
+    const status = el("wbCloudStatus");
+    const text = visualStatusText(Date.now());
+    if (status.textContent !== text) status.textContent = text;
+    status.dataset.state = text === "激光与位姿正常" ? "live"
+      : (/过期|未更新|拒绝|延迟|断开|AMCL 位姿/.test(text)
+        ? "warn" : "waiting");
+    const lines = visual.scan ? visual.scan.ranges.length : 0;
+    const countText =
+      `${visual.pointCount} 点 · ${lines} 线 · `
+      + (visual.density === "half" ? "半量" : "全量");
+    if (el("wbCloudCount").textContent !== countText) {
+      el("wbCloudCount").textContent = countText;
+    }
+    el("wbPoseMode").disabled = !state.active;
+    el("wbLocate").disabled = !visual.enabled || !usablePose();
+  }
+
+  function updateAlignControls() {
+    const toggle = el("wbAlignToggle");
+    toggle.classList.toggle("is-selected", state.visual.enabled);
+    toggle.setAttribute("aria-pressed", String(state.visual.enabled));
+    el("wbPoseMode").classList.toggle(
+      "is-selected", state.visual.mode !== "idle");
+    updateVisualStatus();
+  }
+
+  function syncVisualSubscription() {
+    const should = state.visual.enabled
+      && state.tab === "topology"
+      && document.visibilityState === "visible";
+    if (should && !state.visual.unsubscribe) {
+      if (!window.S100Live || !window.S100Live.stream) {
+        setMessage("视觉流模块未加载，请刷新页面", true);
+        return;
+      }
+      state.visual.frameAt = 0;
+      state.visual.status = window.S100Live.getStatus();
+      state.visual.unsubscribe = window.S100Live.subscribe(applyVisualFrame);
+    } else if (!should && state.visual.unsubscribe) {
+      state.visual.unsubscribe();
+      state.visual.unsubscribe = null;
+      state.visual.frameAt = 0;
+    }
+  }
+
+  function applyVisualFrame(frame) {
+    const visual = state.visual;
+    visual.frameAt = Date.now();
+    visual.pose = frame.pose || null;
+    visual.scan = frame.scan || null;
+    maybeCompletePoseWait(frame);
+    followRobot();
+    updateVisualStatus();
+    requestGraphDraw();
+  }
+
+  function followRobot() {
+    const visual = state.visual;
+    const pose = usablePose();
+    if (!visual.follow || !pose || pose.stale) return;
+    if (visual.followSeq === pose.seq) return;
+    visual.followSeq = pose.seq;
+    centerOnRobot(false);
+  }
+
+  function centerOnRobot(announce) {
+    if (!state.image || !state.active) {
+      if (announce) setMessage("先激活地图", true);
+      return false;
+    }
+    const pose = usablePose();
+    if (!pose) {
+      if (announce) setMessage("还没有 AMCL 位姿", true);
+      return false;
+    }
+    const canvas = el("wbGraphCanvas");
+    const position = worldToCanvas(pose.x, pose.y);
+    state.panX += canvas.width / 2 - position.x;
+    state.panY += canvas.height / 2 - position.y;
+    drawGraph();
+    return true;
+  }
+
+  function drawRobotArrow(context, pose) {
+    const position = worldToCanvas(pose.x, pose.y);
+    const stale = Boolean(pose.stale);
+    context.save();
+    context.translate(position.x, position.y);
+    // Canvas y grows downwards while map y grows upwards.
+    context.rotate(-pose.yaw);
+    context.beginPath();
+    context.moveTo(15, 0);
+    context.lineTo(-9, 8);
+    context.lineTo(-4, 0);
+    context.lineTo(-9, -8);
+    context.closePath();
+    context.fillStyle = stale
+      ? "rgba(154, 168, 160, 0.85)" : "rgba(95, 219, 138, 0.95)";
+    context.fill();
+    context.lineWidth = 2;
+    context.strokeStyle = stale ? "#9aa8a0" : "#1d6b3f";
+    if (stale) context.setLineDash([4, 3]);
+    context.stroke();
+    context.setLineDash([]);
+    context.restore();
+    context.beginPath();
+    context.arc(position.x, position.y, 2.5, 0, Math.PI * 2);
+    context.fillStyle = stale ? "#9aa8a0" : "#eef1ed";
+    context.fill();
+  }
+
+  function drawVisualOverlay(context) {
+    const visual = state.visual;
+    visual.pointCount = 0;
+    if (!visual.enabled) {
+      updateVisualStatus();
+      return;
+    }
+    if (!state.image || !state.active) {
+      updateVisualStatus();
+      return;
+    }
+    const geo = geometry();
+    const pose = usablePose();
+    if (geo && pose && visual.scan && geo.frameCheck(visual.scan).ok) {
+      const count = geo.scanPointsToMap(
+        visual.scan, pose, visual.points, {
+          step: visual.density === "half" ? 2 : 1,
+          rangeLimit: VISUAL_RANGE_LIMIT,
+        });
+      if (count > 0) {
+        const transform = mapTransform();
+        const resolution = state.active.resolution;
+        const originX = state.active.origin_x;
+        const originY = state.active.origin_y;
+        context.beginPath();
+        for (let index = 0; index < count; index += 1) {
+          const col = (visual.points[index * 2] - originX) / resolution;
+          const row = (visual.points[index * 2 + 1] - originY) / resolution;
+          const px = transform.offsetX + col * transform.scale;
+          const py = transform.offsetY
+            + (transform.height - row) * transform.scale;
+          context.rect(px - 1, py - 1, 2.2, 2.2);
+        }
+        context.fillStyle = "rgba(67, 213, 196, 0.92)";
+        context.fill();
+      }
+      visual.pointCount = count;
+    }
+    if (pose) drawRobotArrow(context, pose);
+    drawPoseDraft(context);
+    updateVisualStatus();
+  }
+
+  function drawPoseDraft(context) {
+    const visual = state.visual;
+    let start = null;
+    let end = null;
+    if (visual.mode === "dragging" && visual.dragStart && visual.dragEnd) {
+      start = visual.dragStart.world;
+      end = visual.dragEnd.world;
+    } else if (visual.pending) {
+      start = { x: visual.pending.x, y: visual.pending.y };
+      end = {
+        x: start.x + Math.cos(visual.pending.yaw) * 1.2,
+        y: start.y + Math.sin(visual.pending.yaw) * 1.2,
+      };
+    }
+    if (!start || !end) return;
+    const a = worldToCanvas(start.x, start.y);
+    const b = worldToCanvas(end.x, end.y);
+    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    context.save();
+    context.strokeStyle = "#f6c85f";
+    context.lineWidth = 2;
+    context.setLineDash([6, 4]);
+    context.beginPath();
+    context.moveTo(a.x, a.y);
+    context.lineTo(b.x, b.y);
+    context.stroke();
+    context.setLineDash([]);
+    context.beginPath();
+    context.moveTo(b.x, b.y);
+    context.lineTo(b.x - 11 * Math.cos(angle - 0.42),
+      b.y - 11 * Math.sin(angle - 0.42));
+    context.lineTo(b.x - 11 * Math.cos(angle + 0.42),
+      b.y - 11 * Math.sin(angle + 0.42));
+    context.closePath();
+    context.fillStyle = "#f6c85f";
+    context.fill();
+    context.beginPath();
+    context.arc(a.x, a.y, 4, 0, Math.PI * 2);
+    context.stroke();
+    context.restore();
+  }
+
+  function updateAlignHint() {
+    const visual = state.visual;
+    const hint = el("wbAlignHint");
+    if (visual.mode === "armed") {
+      hint.hidden = false;
+      hint.textContent = "点住车在地图上的位置，拖动给出车头方向（Esc 取消）";
+    } else if (visual.mode === "dragging"
+        && visual.dragStart && visual.dragEnd) {
+      hint.hidden = false;
+      const geo = geometry();
+      const start = visual.dragStart.world;
+      const end = visual.dragEnd.world;
+      const yaw = geo ? geo.yawFromDrag(start.x, start.y, end.x, end.y) : 0;
+      hint.textContent =
+        `x ${start.x.toFixed(2)} · y ${start.y.toFixed(2)} · yaw ${deg(yaw)}°`;
+    } else {
+      hint.hidden = true;
+    }
+  }
+
+  function selectTool(tool) {
+    state.tool = tool;
+    state.connectFrom = null;
+    document.querySelectorAll("[data-wb-tool]").forEach((item) => {
+      item.classList.toggle("is-selected", item.dataset.wbTool === tool);
+    });
+  }
+
+  function enterPoseMode() {
+    if (!state.active) {
+      setMessage("先激活地图", true);
+      return;
+    }
+    if (!state.visual.enabled) setAlignEnabled(true);
+    selectTool("select");
+    const visual = state.visual;
+    visual.mode = "armed";
+    visual.pending = null;
+    visual.dragStart = null;
+    visual.dragEnd = null;
+    el("wbPoseConfirm").hidden = true;
+    el("wbGraphCanvas").style.cursor = "crosshair";
+    updateAlignControls();
+    updateAlignHint();
+    setMessage("点住车在地图上的位置，拖动给出车头方向");
+    drawGraph();
+  }
+
+  function exitPoseMode(message) {
+    const visual = state.visual;
+    clearPoseWaitTimer();
+    visual.mode = "idle";
+    visual.pending = null;
+    visual.dragStart = null;
+    visual.dragEnd = null;
+    visual.baselineSeq = null;
+    el("wbPoseConfirm").hidden = true;
+    el("wbAlignHint").hidden = true;
+    el("wbGraphCanvas").style.cursor = "";
+    updateAlignControls();
+    if (message) setMessage(message);
+    drawGraph();
+  }
+
+  function clearPoseWaitTimer() {
+    if (state.visual.waitTimer) {
+      clearTimeout(state.visual.waitTimer);
+      state.visual.waitTimer = null;
+    }
+  }
+
+  function showPoseConfirm(x, y, yaw) {
+    const visual = state.visual;
+    visual.mode = "confirm";
+    visual.pending = { x, y, yaw };
+    el("wbPoseText").textContent =
+      `设置到 (${x.toFixed(2)}, ${y.toFixed(2)}, ${deg(yaw)}°)？`;
+    el("wbPoseConfirm").hidden = false;
+    el("wbPoseApply").disabled = false;
+    el("wbPoseCancel").disabled = false;
+    updateAlignControls();
+    updateAlignHint();
+    drawGraph();
+  }
+
+  function maybeCompletePoseWait(frame) {
+    const visual = state.visual;
+    if (visual.mode !== "waiting" || !frame.pose || frame.pose.stale) return;
+    if (visual.baselineSeq !== null && frame.pose.seq <= visual.baselineSeq) {
+      return;
+    }
+    clearPoseWaitTimer();
+    const { x, y, yaw } = frame.pose;
+    exitPoseMode();
+    setMessage(
+      `已对齐：AMCL 位姿更新为 (${Number(x).toFixed(2)}, ` +
+      `${Number(y).toFixed(2)}, ${deg(Number(yaw))}°)`);
+  }
+
+  async function sendInitialPose() {
+    const visual = state.visual;
+    if (visual.mode !== "confirm" || !visual.pending || !state.active) return;
+    const { x, y, yaw } = visual.pending;
+    visual.baselineSeq = visual.pose ? visual.pose.seq : null;
+    visual.mode = "sending";
+    el("wbPoseApply").disabled = true;
+    el("wbPoseCancel").disabled = true;
+    el("wbPoseText").textContent = "正在发送初始位姿…";
+    updateAlignControls();
+    try {
+      await api("/api/v1/localization/initial-pose", {
+        method: "POST",
+        body: {
+          map_id: state.active.id,
+          map_revision: state.active.revision,
+          x: Number(x.toFixed(3)),
+          y: Number(y.toFixed(3)),
+          yaw: Number(yaw.toFixed(5)),
+          confirm: true,
+        },
+      });
+      if (visual.mode !== "sending") return;
+      visual.mode = "waiting";
+      el("wbPoseText").textContent = "已发送，等待新的 AMCL 位姿…";
+      updateAlignControls();
+      clearPoseWaitTimer();
+      visual.waitTimer = setTimeout(() => {
+        if (state.visual.mode !== "waiting") return;
+        exitPoseMode();
+        setMessage(
+          "10 s 内没有收到新的 AMCL 位姿：请确认 localization 已启动，"
+          + "模式为 LOCALIZATION/TOPOLOGY", true);
+      }, POSE_WAIT_TIMEOUT_MS);
+    } catch (error) {
+      if (visual.mode !== "sending") return;
+      visual.mode = "confirm";
+      el("wbPoseApply").disabled = false;
+      el("wbPoseCancel").disabled = false;
+      el("wbPoseText").textContent =
+        `设置到 (${x.toFixed(2)}, ${y.toFixed(2)}, ${deg(yaw)}°)？`;
+      const detail = error.payload?.code === "mode_denied"
+        ? `${error.message}（需要先启动 localization）` : error.message;
+      setMessage(detail, true);
+      updateAlignControls();
+    }
+  }
+
+  function setAlignEnabled(next) {
+    state.visual.enabled = Boolean(next);
+    if (!state.visual.enabled) {
+      exitPoseMode();
+      state.visual.scan = null;
+      state.visual.pose = null;
+      state.visual.frameAt = 0;
+      state.visual.pointCount = 0;
+      state.visual.followSeq = null;
+    }
+    updateAlignControls();
+    syncVisualSubscription();
+    updateVisualStatus();
+    drawGraph();
+  }
+
+  function resetVisualForMapChange() {
+    const visual = state.visual;
+    visual.scan = null;
+    visual.pose = null;
+    visual.frameAt = 0;
+    visual.pointCount = 0;
+    visual.followSeq = null;
+    if (visual.mode !== "idle") exitPoseMode();
+    updateVisualStatus();
+  }
+
+  window.addEventListener("s100:visual-status", (event) => {
+    state.visual.status = event.detail || { state: "idle" };
+    if (state.visual.enabled) {
+      updateVisualStatus();
+      if (state.tab === "topology") requestGraphDraw();
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    syncVisualSubscription();
+    if (document.visibilityState === "visible" && state.tab === "topology") {
+      requestGraphDraw();
+    }
+  });
+
+
   function drawGraph() {
     const canvas = el("wbGraphCanvas");
     const context = canvas.getContext("2d");
@@ -507,6 +1005,7 @@
         transform.width * transform.scale, transform.height * transform.scale);
       context.globalAlpha = 1;
     }
+    drawVisualOverlay(context);
     if (!state.graph) return;
     el("wbGraphInfo").textContent =
       `图 r${state.graph.graph_revision} · ` +
@@ -628,6 +1127,26 @@
     };
   }
 
+  // Synthetic pointer events (automated UI tests) have no active pointer id,
+  // and some browsers throw on capture calls for them.
+  function capturePointer(event) {
+    try {
+      graphCanvas.setPointerCapture(event.pointerId);
+    } catch (error) {
+      // ignore
+    }
+  }
+
+  function releasePointer(event) {
+    try {
+      if (graphCanvas.hasPointerCapture?.(event.pointerId)) {
+        graphCanvas.releasePointerCapture(event.pointerId);
+      }
+    } catch (error) {
+      // ignore
+    }
+  }
+
   function updateCursor(event) {
     const { px, py } = canvasPoint(event);
     const world = canvasToWorld(px, py);
@@ -637,6 +1156,20 @@
 
   graphCanvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 && event.button !== 1) return;
+    if (event.button === 0 && state.visual.mode === "armed") {
+      const { px, py } = canvasPoint(event);
+      const world = canvasToWorld(px, py);
+      if (!world) {
+        setMessage("先激活地图", true);
+        return;
+      }
+      state.visual.dragStart = { px, py, world };
+      state.visual.dragEnd = { px, py, world };
+      state.visual.mode = "dragging";
+      capturePointer(event);
+      updateAlignHint();
+      return;
+    }
     dragState = {
       x: event.clientX,
       y: event.clientY,
@@ -644,11 +1177,21 @@
       panY: state.panY,
       moved: 0,
     };
-    graphCanvas.setPointerCapture(event.pointerId);
+    capturePointer(event);
   });
 
   graphCanvas.addEventListener("pointermove", (event) => {
     updateCursor(event);
+    if (state.visual.mode === "dragging") {
+      const { px, py } = canvasPoint(event);
+      const world = canvasToWorld(px, py);
+      if (world) {
+        state.visual.dragEnd = { px, py, world };
+        updateAlignHint();
+        drawGraph();
+      }
+      return;
+    }
     if (!dragState) return;
     const rect = graphCanvas.getBoundingClientRect();
     const dx = (event.clientX - dragState.x) * graphCanvas.width / rect.width;
@@ -663,11 +1206,46 @@
   });
 
   graphCanvas.addEventListener("pointerup", (event) => {
+    if (state.visual.mode === "dragging") {
+      const { px, py } = canvasPoint(event);
+      const world = canvasToWorld(px, py);
+      if (world) state.visual.dragEnd = { px, py, world };
+      releasePointer(event);
+      suppressClick = true;
+      const start = state.visual.dragStart;
+      const end = state.visual.dragEnd;
+      if (!start || !end
+          || Math.hypot(end.px - start.px, end.py - start.py) < 4) {
+        state.visual.mode = "armed";
+        state.visual.dragStart = null;
+        state.visual.dragEnd = null;
+        updateAlignHint();
+        setMessage("拖动距离太短：请点住车并拖出车头方向", true);
+        drawGraph();
+        return;
+      }
+      const geo = geometry();
+      const yaw = geo
+        ? geo.yawFromDrag(start.world.x, start.world.y,
+          end.world.x, end.world.y) : 0;
+      showPoseConfirm(start.world.x, start.world.y, yaw);
+      return;
+    }
     if (dragState && dragState.moved > 3) suppressClick = true;
     dragState = null;
     graphCanvas.style.cursor = "";
-    if (graphCanvas.hasPointerCapture?.(event.pointerId)) {
-      graphCanvas.releasePointerCapture(event.pointerId);
+    releasePointer(event);
+  });
+
+  graphCanvas.addEventListener("pointercancel", () => {
+    dragState = null;
+    if (state.visual.mode === "dragging") {
+      state.visual.mode = "armed";
+      state.visual.dragStart = null;
+      state.visual.dragEnd = null;
+      updateAlignHint();
+      setMessage("拖拽被系统取消，请重新拖动", true);
+      drawGraph();
     }
   });
 
@@ -690,11 +1268,49 @@
   });
   el("wbZoomFit").addEventListener("click", resetZoom);
 
+  el("wbAlignToggle").addEventListener("click", () => {
+    setAlignEnabled(!state.visual.enabled);
+  });
+  el("wbCloudDensity").addEventListener("change", () => {
+    state.visual.density =
+      el("wbCloudDensity").value === "half" ? "half" : "full";
+    drawGraph();
+  });
+  el("wbPoseMode").addEventListener("click", () => {
+    if (state.visual.mode === "idle") enterPoseMode();
+    else exitPoseMode("已退出设置初始位姿");
+  });
+  el("wbLocate").addEventListener("click", () => {
+    if (!state.visual.enabled) {
+      setMessage("先打开实时对齐", true);
+      return;
+    }
+    if (centerOnRobot(true)) setMessage("视图已定位到车");
+  });
+  el("wbFollowRobot").addEventListener("change", () => {
+    state.visual.follow = el("wbFollowRobot").checked;
+    state.visual.followSeq = null;
+    if (state.visual.follow) {
+      if (!state.visual.enabled) setAlignEnabled(true);
+      followRobot();
+    }
+  });
+  el("wbPoseApply").addEventListener("click", sendInitialPose);
+  el("wbPoseCancel").addEventListener("click", () => {
+    exitPoseMode("已取消设置初始位姿");
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.visual.mode !== "idle") {
+      exitPoseMode("已取消设置初始位姿");
+    }
+  });
+
   graphCanvas.addEventListener("click", (event) => {
     if (suppressClick) {
       suppressClick = false;
       return;
     }
+    if (state.visual.mode !== "idle") return;
     const rect = event.currentTarget.getBoundingClientRect();
     const px = (event.clientX - rect.left) * event.currentTarget.width / rect.width;
     const py = (event.clientY - rect.top) * event.currentTarget.height / rect.height;
@@ -814,11 +1430,8 @@
 
   document.querySelectorAll("[data-wb-tool]").forEach((button) => {
     button.addEventListener("click", () => {
-      state.tool = button.dataset.wbTool;
-      state.connectFrom = null;
-      document.querySelectorAll("[data-wb-tool]").forEach((item) => {
-        item.classList.toggle("is-selected", item === button);
-      });
+      if (state.visual.mode !== "idle") exitPoseMode();
+      selectTool(button.dataset.wbTool);
     });
   });
 
@@ -1158,6 +1771,7 @@
   }
 
   refreshAll();
+  updateAlignControls();
   connectMapSocket();
   setInterval(refreshAll, 6000);
   setTab("mapping");

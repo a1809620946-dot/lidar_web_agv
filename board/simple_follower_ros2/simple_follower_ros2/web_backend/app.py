@@ -62,10 +62,12 @@ NO_STORE_WEB_PATHS = frozenset((
     '/',
     '/static/app.css',
     '/static/app.js',
+    '/static/auth.js',
+    '/static/geometry.js',
+    '/static/live.js',
     '/static/teleop.js',
     '/static/visualization.js',
     '/static/workbench.js',
-    '/static/auth.js',
     '/static/workbench.css',
 ))
 
@@ -1068,6 +1070,12 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
         return web.json_response({
             'resources': await asyncio.to_thread(
                 resource_snapshot, site_service.store.root),
+            'visual': {
+                'clients': visual_clients['count'],
+                'max_clients': MAX_VISUAL_CLIENTS,
+                'scan_clients': scan_buffer.client_count,
+                'pose_clients': pose_buffer.client_count,
+            },
             'status': shared_status.get(),
             'mode': site_service.modes.snapshot(),
             'control': arbiter.snapshot(),

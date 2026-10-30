@@ -73,6 +73,17 @@ async function fetchMapSize(active) {
   }
 }
 
+async function fetchVisualClients() {
+  try {
+    const response = await fetch(`${URL_BASE}/api/v1/diagnostics`);
+    if (!response.ok) return null;
+    const payload = await response.json();
+    return payload.visual || null;
+  } catch (error) {
+    return null;
+  }
+}
+
 const browser = spawn(BROWSER, [
   "--headless=new",
   `--remote-debugging-port=${DEBUG_PORT}`,
@@ -113,6 +124,10 @@ let messageId = 0;
 const pending = new Map();
 const errors = [];
 const imageRequests = [];
+const visualSockets = [];
+const visualClosed = [];
+const poseRequests = [];
+const socketUrls = new Map();
 
 socket.addEventListener("message", (event) => {
   const message = JSON.parse(event.data);
@@ -134,6 +149,21 @@ socket.addEventListener("message", (event) => {
   if (message.method === "Network.requestWillBeSent"
       && /\/api\/v1\/maps\/[^/]+\/\d+\/image/.test(message.params.request.url)) {
     imageRequests.push(message.params.request.url);
+  }
+  if (message.method === "Network.requestWillBeSent"
+      && message.params.request.url.includes(
+        "/api/v1/localization/initial-pose")) {
+    poseRequests.push(message.params.request.url);
+  }
+  if (message.method === "Network.webSocketCreated") {
+    socketUrls.set(message.params.requestId, message.params.url);
+    if (message.params.url.includes("/ws/visual")) {
+      visualSockets.push(message.params.url);
+    }
+  }
+  if (message.method === "Network.webSocketClosed") {
+    const url = socketUrls.get(message.params.requestId) || "";
+    if (url.includes("/ws/visual")) visualClosed.push(url);
   }
 });
 
@@ -280,6 +310,96 @@ try {
     );
   }
 
+  // ---- live overlay: one shared /ws/visual, calibration UI -------------
+  const legendHidden = await evaluate(
+    "document.getElementById('wbCloudLegend')?.hidden ?? true");
+  check("overlay legend stays hidden until enabled", legendHidden === true);
+
+  await evaluate("document.getElementById('wbAlignToggle').click()");
+  await sleep(1600);
+  const overlay = await evaluate(`(() => ({
+    legendHidden: document.getElementById('wbCloudLegend').hidden,
+    status: document.getElementById('wbCloudStatus').textContent,
+    count: document.getElementById('wbCloudCount').textContent,
+    socketCount: window.S100Live ? window.S100Live.getStatus().clients : -1,
+  }))()`);
+  check("live overlay turns on with a legend",
+    overlay.legendHidden === false && overlay.socketCount >= 1,
+    JSON.stringify(overlay));
+  check("overlay reports a real stream state", overlay.status.length > 0,
+    overlay.status);
+  check("3D and topology share exactly one /ws/visual socket",
+    visualSockets.length === 1, `${visualSockets.length} sockets`);
+
+  const clients = await fetchVisualClients();
+  if (clients) {
+    check("board sees exactly one visual client",
+      clients.clients === 1 && clients.scan_clients === 1,
+      JSON.stringify(clients));
+  } else {
+    console.log("SKIP board-side visual client check (diagnostics unreadable)");
+  }
+
+  await evaluate(`(() => {
+    const select = document.getElementById('wbCloudDensity');
+    select.value = 'half';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    select.value = 'full';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  const densityLabel = await evaluate(
+    "document.getElementById('wbCloudCount').textContent");
+  check("density switch redraws the cloud label",
+    densityLabel.includes('全量'), densityLabel);
+
+  await evaluate("document.getElementById('wbPoseMode').click()");
+  await sleep(400);
+  const armed = await evaluate(`(() => ({
+    hintHidden: document.getElementById('wbAlignHint').hidden,
+    hintText: document.getElementById('wbAlignHint').textContent,
+    selectTool: document.querySelector('[data-wb-tool="select"]').classList.contains('is-selected'),
+    poseSelected: document.getElementById('wbPoseMode').classList.contains('is-selected'),
+  }))()`);
+  check("pose mode arms the drag gesture and switches to select",
+    armed.hintHidden === false && armed.selectTool && armed.poseSelected,
+    JSON.stringify(armed));
+
+  await evaluate(
+    "document.getElementById('wbGraphCanvas').scrollIntoView({ block: 'center' })");
+  await sleep(300);
+  const rect = await evaluate(`(() => {
+    const r = document.getElementById('wbGraphCanvas').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await send("Input.dispatchMouseEvent", {
+    type: "mousePressed", x: rect.x, y: rect.y, button: "left", clickCount: 1,
+  });
+  await send("Input.dispatchMouseEvent", {
+    type: "mouseMoved", x: rect.x + 90, y: rect.y,
+    button: "left", buttons: 1,
+  });
+  await send("Input.dispatchMouseEvent", {
+    type: "mouseReleased", x: rect.x + 90, y: rect.y,
+    button: "left", clickCount: 1,
+  });
+  await sleep(400);
+  const confirm = await evaluate(`(() => ({
+    hidden: document.getElementById('wbPoseConfirm').hidden,
+    text: document.getElementById('wbPoseText').textContent,
+  }))()`);
+  check("drag produces an initial-pose confirmation with yaw",
+    confirm.hidden === false && confirm.text.includes('设置到')
+      && confirm.text.includes('°'), JSON.stringify(confirm));
+
+  await evaluate("document.getElementById('wbPoseCancel').click()");
+  await sleep(300);
+  const cancelled = await evaluate(
+    "document.getElementById('wbPoseConfirm').hidden");
+  check("cancel closes the confirmation without sending a pose",
+    cancelled === true && poseRequests.length === 0,
+    `hidden=${cancelled} requests=${poseRequests.length}`);
+
   await evaluate("document.querySelector('[data-wb-tab=\"diagnostics\"]').click()");
   await sleep(2000);
   const diagnosticsText = await evaluate(
@@ -293,6 +413,32 @@ try {
 
   check("no uncaught frontend errors", errors.length === 0,
     errors.slice(0, 3).join(" | "));
+
+  // ---- release path: no subscriber must mean no board-side client -----
+  await evaluate("document.getElementById('wbAlignToggle').click()");
+  await evaluate("document.getElementById('visualPause').click()");
+  await sleep(1400);
+  const released = await fetchVisualClients();
+  if (released) {
+    check("disabling the overlay and pausing 3D releases the board client",
+      released.clients === 0 && released.scan_clients === 0,
+      JSON.stringify(released));
+  } else {
+    check("visual socket closes when nothing subscribes",
+      visualClosed.length >= 1, `${visualClosed.length} closed`);
+  }
+  check("no extra /ws/visual socket was ever opened",
+    visualSockets.length === 1, `${visualSockets.length} sockets`);
+
+  // Restore for the screenshot: resume 3D and re-enable the overlay.
+  await evaluate("document.getElementById('visualPause').click()");
+  await evaluate("document.getElementById('wbAlignToggle').click()");
+  await sleep(1400);
+  const restored = await fetchVisualClients();
+  if (restored) {
+    check("overlay reconnects with a single client after resume",
+      restored.clients === 1, JSON.stringify(restored));
+  }
 
   if (SCREENSHOT) {
     await evaluate("document.querySelector('[data-wb-tab=\"topology\"]').click()");

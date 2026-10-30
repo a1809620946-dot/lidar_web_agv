@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "/static/vendor/OrbitControls.js";
 import { STLLoader } from "/static/vendor/STLLoader.js";
 
-const MAX_RENDERED_POINTS = 360;
+const MAX_RENDERED_POINTS = 560;
 const FOLLOW_CAMERA_OFFSET = new THREE.Vector3(-3.4, -4.2, 3.2);
 const FOLLOW_TARGET_OFFSET = new THREE.Vector3(0.35, 0, 0.18);
 const elements = {
@@ -26,8 +26,7 @@ let pointPositions;
 let pointGeometry;
 let latestFrame = null;
 let rangeLimit = Number(elements.range.value);
-let socket = null;
-let reconnectTimer = null;
+let unsubscribeFrames = null;
 let paused = false;
 let renderQueued = false;
 let visualView = "follow";
@@ -353,27 +352,23 @@ function applyFrame(frame) {
   requestRender();
 }
 
-function scheduleReconnect() {
-  clearTimeout(reconnectTimer);
-  if (!paused && document.visibilityState === "visible") reconnectTimer = setTimeout(connect, 1500);
+function applyStreamFrame(frame) {
+  applyFrame(frame);
 }
 
-function connect() {
-  if (paused || document.visibilityState !== "visible" || socket) return;
-  const protocol = location.protocol === "https:" ? "wss" : "ws";
-  socket = new WebSocket(`${protocol}://${location.host}/ws/visual`);
-  socket.addEventListener("message", (event) => {
-    try {
-      applyFrame(JSON.parse(event.data));
-    } catch (error) {
-      setStatus("可视化数据解析失败", "error");
-    }
-  });
-  socket.addEventListener("close", () => {
-    socket = null;
-    scheduleReconnect();
-  });
-  socket.addEventListener("error", () => socket.close());
+function subscribeFrames() {
+  if (paused || unsubscribeFrames) return;
+  if (!window.S100Live || !window.S100Live.stream) {
+    setStatus("视觉流模块未加载", "error");
+    return;
+  }
+  unsubscribeFrames = window.S100Live.subscribe(applyStreamFrame);
+}
+
+function unsubscribeFramesNow() {
+  if (!unsubscribeFrames) return;
+  unsubscribeFrames();
+  unsubscribeFrames = null;
 }
 
 function setPaused(nextPaused) {
@@ -381,9 +376,20 @@ function setPaused(nextPaused) {
   elements.pause.setAttribute("aria-pressed", String(paused));
   elements.pause.textContent = paused ? "▶" : "Ⅱ";
   elements.pause.title = paused ? "继续雷达视图" : "暂停雷达视图";
-  if (paused && socket) socket.close();
-  if (!paused) connect();
+  if (paused) unsubscribeFramesNow();
+  else subscribeFrames();
 }
+
+// The shared connection reports its own state; surface it without touching
+// the per-frame "laser · N 点" text while data is flowing.
+window.addEventListener("s100:visual-status", (event) => {
+  const status = event.detail || {};
+  if (status.state === "reconnecting" || status.state === "hidden") {
+    setStatus(`${status.message || "视觉流已断开"}…`, "waiting");
+  } else if (status.state === "open" && !latestFrame) {
+    setStatus("视觉流已连接，等待雷达数据", "waiting");
+  }
+});
 
 elements.range.addEventListener("change", () => {
   rangeLimit = Number(elements.range.value);
@@ -394,9 +400,8 @@ for (const button of elements.viewButtons) {
   button.addEventListener("click", () => setCameraView(button.dataset.visualView));
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden" && socket) socket.close();
-  if (document.visibilityState === "visible" && !paused) {
-    connect();
+  if (document.visibilityState === "visible") {
+    if (!paused) subscribeFrames();
     requestRender();
   }
 });
@@ -405,7 +410,7 @@ async function initializeVisualization() {
   await loadVisualizationConfig();
   setupScene();
   await Promise.all([loadActiveMap(), loadActualRobotModel()]);
-  connect();
+  subscribeFrames();
   requestRender();
 }
 

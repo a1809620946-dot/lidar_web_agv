@@ -20,7 +20,7 @@ const stationWeb = fs.readFileSync(
   ),
   "utf8",
 );
-const frontendVersion = "20261030-5";
+const frontendVersion = "20261030-6";
 
 test("manual controls are outside the Three.js stage", () => {
   const stage = html.indexOf('id="visualStage"');
@@ -81,7 +81,14 @@ test("control strip has stable desktop and mobile dimensions", () => {
 });
 
 test("frontend code bypasses stale browser caches without disabling asset caches", () => {
-  for (const asset of ["app.css", "app.js", "teleop.js", "visualization.js"]) {
+  for (const asset of [
+    "app.css",
+    "geometry.js",
+    "live.js",
+    "app.js",
+    "teleop.js",
+    "visualization.js",
+  ]) {
     assert.ok(html.includes(`/static/${asset}?v=${frontendVersion}`));
     assert.ok(stationWeb.includes(`'/static/${asset}'`));
   }

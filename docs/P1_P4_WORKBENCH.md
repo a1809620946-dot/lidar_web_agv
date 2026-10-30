@@ -130,3 +130,26 @@ node --test test\test_teleop_frontend.mjs test\test_teleop_runtime.mjs
 - 新增 `scripts/ui_smoke_test.mjs`：无头 Edge/Chrome + CDP 真实操作页面，10 项检查全过
   （含切图 r1→r2→r1、缩放、加点坐标、控制台异常）。
 
+## 11. 拓扑实时对齐（lidar_web，2026-10-30 晚）
+
+按 `lidar_web/docs/01–05` 实施，落在现有工作台里，不新增服务：
+
+- **单连接**：新增 `web/live.js`（引用计数、页面隐藏断开、指数退避重连）。
+  三维视图与拓扑叠加层共用这一条 `/ws/visual`，服务端只看到 1 个视觉客户端。
+- **点云全量**：`MAX_SCAN_POINTS` 360 → 560，N10Plus 540 点 `stride=1` 原样下发；
+  前端缓冲同步改为 560。
+- **投影**：新增 `web/geometry.js`，固定 `laser` 约定（`base_link→laser` 平移
+  `0.089, 0.001`、yaw 0）。若帧名变成 `laser_link`（相差 180°）则拒绝绘制并提示，
+  不再静默画错。
+- **交互**：拓扑页新增「实时对齐 / 点云密度 / 设置初始位姿 / 定位到车 / 跟随车」，
+  图例显示点云、车体、线数与状态；「设置初始位姿」为拖拽 + 二次确认 + 等新
+  `/amcl_pose`，确认前不发请求。
+- **静止位姿**：AMCL 在车不动时不会周期性重发 `/amcl_pose`，`pose.stale` 阈值由 5 s
+  改为 30 s，避免标定页常驻“位姿已过期”。
+- **诊断**：`/api/v1/diagnostics` 增加 `visual.clients / scan_clients / pose_clients`，
+  用于验收“页面关闭后客户端归零”。
+
+验收见 `docs/WEB_LIDAR_OVERLAY.md` 与 `lidar_web/docs/06_实施记录.md`。
+浏览器端到端 22/22；真实雷达+AMCL 初始位姿闭环通过；双客户端 5 分钟 soak 9/9
+（9.2 fps/客户端、p95 114 ms、CPU +4.6% 单核、RSS 0 增长、9 次重连全恢复）。
+
