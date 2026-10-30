@@ -5,9 +5,15 @@ import threading
 import time
 
 
-MAX_SCAN_POINTS = 360
+# LSLidar N10Plus publishes 540 points per frame.  560 keeps stride=1 for the
+# whole frame (ceil(540 / 560) == 1) and only decimates a denser sensor.
+MAX_SCAN_POINTS = 560
 SCAN_STALE_SECONDS = 1.0
-POSE_STALE_SECONDS = 5.0
+# Nav2 AMCL only publishes /amcl_pose when the robot moves past its update
+# thresholds (update_min_d / update_min_a).  A parked robot can therefore go
+# quiet for a long time while its pose stays valid; 30 s keeps the last pose
+# usable for calibration without hiding a genuinely lost filter.
+POSE_STALE_SECONDS = 30.0
 
 
 class ScanBuffer:
@@ -27,6 +33,11 @@ class ScanBuffer:
     def remove_client(self):
         with self._lock:
             self._clients = max(0, self._clients - 1)
+
+    @property
+    def client_count(self):
+        with self._lock:
+            return self._clients
 
     def update(self, message):
         with self._lock:
@@ -86,6 +97,11 @@ class PoseBuffer:
     def remove_client(self):
         with self._lock:
             self._clients = max(0, self._clients - 1)
+
+    @property
+    def client_count(self):
+        with self._lock:
+            return self._clients
 
     def update(self, message):
         with self._lock:
