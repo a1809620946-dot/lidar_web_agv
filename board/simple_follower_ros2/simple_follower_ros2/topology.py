@@ -317,6 +317,8 @@ def compile_route(graph, start_node, goal_node, active_map_id,
 def validate_route_geometry(grid, compiled, robot_radius=DEFAULT_ROBOT_RADIUS,
                             clearance_margin=DEFAULT_CLEARANCE_MARGIN):
     radius = robot_radius + clearance_margin
+    cells = max(0, math.ceil(radius / grid.resolution))
+    span = (2 * cells + 1) * grid.resolution
     nodes = {
         point_index: point
         for point_index, point in enumerate(compiled.points)
@@ -324,7 +326,10 @@ def validate_route_geometry(grid, compiled, robot_radius=DEFAULT_ROBOT_RADIUS,
     for point_index, point in enumerate(compiled.points):
         if not grid.circle_clear(point.x, point.y, radius):
             raise TopologyError(
-                f'节点 {compiled.node_ids[point_index]} 旋转净空不足')
+                f'节点 {compiled.node_ids[point_index]} 旋转净空不足'
+                f'（检查 {2 * cells + 1}×{2 * cells + 1} 格 '
+                f'≈ {span:.2f}×{span:.2f} m；'
+                f'车体半径 {robot_radius:.2f} + 余量 {clearance_margin:.2f}）')
     for index, (start_id, end_id) in enumerate(
             zip(compiled.node_ids, compiled.node_ids[1:])):
         start = nodes[index]
@@ -333,7 +338,8 @@ def validate_route_geometry(grid, compiled, robot_radius=DEFAULT_ROBOT_RADIUS,
                 (start.x, start.y), (end.x, end.y), radius):
             raise TopologyError(
                 f'边 {compiled.edge_ids[index]} ({start_id}->{end_id}) '
-                f'穿过障碍或 unknown 区域')
+                f'通行净空不足（检查 {2 * cells + 1}×{2 * cells + 1} 格 '
+                f'≈ {span:.2f}×{span:.2f} m）')
     return True
 
 

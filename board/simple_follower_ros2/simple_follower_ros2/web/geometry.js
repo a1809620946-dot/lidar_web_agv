@@ -84,6 +84,33 @@
     return Math.atan2(endY - startY, endX - startX);
   }
 
+  // Shift a segment sideways so reciprocal edges (A->B and B->A) do not
+  // overlap when drawn on the same canvas.
+  function offsetSegment(ax, ay, bx, by, distance) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const length = Math.hypot(dx, dy);
+    if (!length) return { ax, ay, bx, by };
+    const nx = -dy / length;
+    const ny = dx / length;
+    return {
+      ax: ax + nx * distance,
+      ay: ay + ny * distance,
+      bx: bx + nx * distance,
+      by: by + ny * distance,
+    };
+  }
+
+  function pointSegmentDistance(px, py, ax, ay, bx, by) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lengthSq = dx * dx + dy * dy;
+    if (!lengthSq) return Math.hypot(px - ax, py - ay);
+    const ratio = Math.max(0, Math.min(1,
+      ((px - ax) * dx + (py - ay) * dy) / lengthSq));
+    return Math.hypot(px - (ax + ratio * dx), py - (ay + ratio * dy));
+  }
+
   global.S100Geometry = Object.freeze({
     LASER_X,
     LASER_Y,
@@ -94,5 +121,7 @@
     poseIsUsable,
     scanPointsToMap,
     yawFromDrag,
+    offsetSegment,
+    pointSegmentDistance,
   });
 }(typeof globalThis === "undefined" ? window : globalThis));

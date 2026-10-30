@@ -281,6 +281,15 @@ test("an unexpected close schedules one bounded reconnect", () => {
   stop();
 });
 
+test("reciprocal edges are offset to opposite sides", () => {
+  const forward = geo.offsetSegment(0, 0, 100, 0, 6);
+  const reverse = geo.offsetSegment(100, 0, 0, 0, 6);
+  assert.equal(forward.ay, 6);
+  assert.equal(reverse.ay, -6);
+  assert.equal(geo.pointSegmentDistance(50, 2, 0, 0, 100, 0), 2);
+  assert.equal(geo.pointSegmentDistance(-10, 0, 0, 0, 100, 0), 10);
+});
+
 test("workbench wires the calibration UI to the safe API", () => {
   for (const id of [
     "wbAlignToggle",
@@ -297,6 +306,11 @@ test("workbench wires the calibration UI to the safe API", () => {
     "wbAlignGate",
     "wbAlignGateText",
     "wbStartLocalization",
+    "wbInspectorTitle",
+    "wbNodeClearance",
+    "wbEdgeForm",
+    "wbEdgeHint",
+    "wbEdgeDelete",
   ]) {
     assert.ok(workbench.includes(`id="${id}"`), id);
   }
@@ -304,6 +318,10 @@ test("workbench wires the calibration UI to the safe API", () => {
   assert.match(workbench, /\/api\/v1\/profiles\/localization\/start/);
   assert.match(workbench, /function poseGateReason\(\)/);
   assert.match(workbench, /setPoseError\(/);
+  assert.match(workbench, /function clearPlan\(/);
+  assert.match(workbench, /function clearanceBlocked\(/);
+  assert.match(workbench, /function nearestEdge\(/);
+  assert.match(workbench, /EDGE_PARALLEL_OFFSET/);
   assert.match(workbench, /confirm: true/);
   assert.match(workbench, /map_id: state\.active\.id/);
   assert.match(workbench, /map_revision: state\.active\.revision/);

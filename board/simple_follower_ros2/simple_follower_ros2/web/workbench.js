@@ -103,8 +103,9 @@
           <div id="wbAlignHint" class="align-hint" hidden></div>
         </div>
         <div class="workbench-card inspector">
-          <h3>节点属性</h3>
-          <p id="wbNodeHint" class="hint">选择一个节点</p>
+          <h3 id="wbInspectorTitle">节点属性</h3>
+          <p id="wbNodeHint" class="hint">选择一个节点或边</p>
+          <p id="wbNodeClearance" class="hint"></p>
           <form id="wbNodeForm" class="stack-form" hidden>
             <label>ID<input id="wbNodeId" required></label>
             <label>标签<input id="wbNodeLabel"></label>
@@ -122,6 +123,13 @@
             <div class="button-row">
               <button class="compact-button primary" type="submit">应用</button>
               <button class="compact-button danger" id="wbNodeDelete" type="button">删除节点</button>
+            </div>
+          </form>
+          <form id="wbEdgeForm" class="stack-form" hidden>
+            <p id="wbEdgeHint" class="hint"></p>
+            <div class="button-row">
+              <button class="compact-button danger" id="wbEdgeDelete"
+                      type="button">删除这条边</button>
             </div>
           </form>
         </div>
@@ -195,6 +203,11 @@
     zoom: 1,
     panX: 0,
     panY: 0,
+    limits: {
+      robot_radius: 0.22,
+      clearance_margin: 0.05,
+      min_edge_length: 0.1,
+    },
     visual: {
       enabled: false,
       unsubscribe: null,
@@ -473,6 +486,7 @@
       if (!response.ok) throw new Error("地图图像不可用");
       state.image = parsePgmMap(await response.arrayBuffer());
       state.imageKey = key;
+      clearanceCache.clear();
       resetZoom();
     } catch (error) {
       state.image = null;
@@ -906,6 +920,18 @@
     });
   }
 
+  function nextId(prefix) {
+    const used = new Set([
+      ...(state.graph?.nodes || []).map((node) => node.id),
+      ...(state.graph?.edges || []).map((edge) => edge.id),
+    ]);
+    let id;
+    do {
+      id = `${prefix}${state.counter++}`;
+    } while (used.has(id));
+    return id;
+  }
+
   function enterPoseMode() {
     if (!state.active) {
       setMessage("先激活地图", true);
@@ -1065,6 +1091,9 @@
     visual.pointCount = 0;
     visual.followSeq = null;
     if (visual.mode !== "idle") exitPoseMode();
+    clearanceCache.clear();
+    clearSelection();
+    clearPlan("地图已切换：请重新预览路线。");
     updateVisualStatus();
   }
 
@@ -1104,38 +1133,19 @@
     }
     drawVisualOverlay(context);
     if (!state.graph) return;
+    const clearance = clearanceRadius();
     el("wbGraphInfo").textContent =
       `图 r${state.graph.graph_revision} · ` +
       `${state.graph.nodes.length} 节点 / ${state.graph.edges.length} 边` +
+      ` · 净空半径 ${clearance.toFixed(2)} m` +
       (state.active
         ? ` · 原点 (${Number(state.active.origin_x).toFixed(2)}, ` +
           `${Number(state.active.origin_y).toFixed(2)}) @ ` +
           `${Number(state.active.resolution).toFixed(3)} m/px`
         : "");
     const nodes = new Map(state.graph.nodes.map((node) => [node.id, node]));
-    for (const edge of state.graph.edges) {
-      const from = nodes.get(edge.from_node);
-      const to = nodes.get(edge.to_node);
-      if (!from || !to) continue;
-      const a = worldToCanvas(from.x, from.y);
-      const b = worldToCanvas(to.x, to.y);
-      context.strokeStyle = edge.enabled ? "#d9e8df" : "#53635a";
-      context.lineWidth = 2;
-      context.beginPath();
-      context.moveTo(a.x, a.y);
-      context.lineTo(b.x, b.y);
-      context.stroke();
-      const angle = Math.atan2(b.y - a.y, b.x - a.x);
-      context.beginPath();
-      context.moveTo(b.x, b.y);
-      context.lineTo(b.x - 10 * Math.cos(angle - 0.4),
-        b.y - 10 * Math.sin(angle - 0.4));
-      context.lineTo(b.x - 10 * Math.cos(angle + 0.4),
-        b.y - 10 * Math.sin(angle + 0.4));
-      context.closePath();
-      context.fillStyle = edge.enabled ? "#d9e8df" : "#53635a";
-      context.fill();
-    }
+    drawClearance(context);
+    drawEdges(context, nodes);
     if (state.plan?.route?.points) {
       context.strokeStyle = "#f6c85f";
       context.lineWidth = 3;
@@ -1150,7 +1160,7 @@
     for (const node of state.graph.nodes) {
       const position = worldToCanvas(node.x, node.y);
       context.beginPath();
-      context.arc(position.x, position.y, 8, 0, Math.PI * 2);
+      context.arc(position.x, position.y, NODE_DRAW_RADIUS, 0, Math.PI * 2);
       context.fillStyle = node.enabled
         ? (node.kind === "station" ? "#5fb38a" : "#8bb8d8")
         : "#65736b";
@@ -1172,9 +1182,10 @@
       const payload = await api("/api/v1/graph");
       state.graph = payload.graph;
       state.map = payload.map;
-      el("wbGraphInfo").textContent =
-        `图 revision ${payload.graph.graph_revision} · ` +
-        `${payload.graph.nodes.length} 节点 / ${payload.graph.edges.length} 边`;
+      if (payload.limits) state.limits = payload.limits;
+      clearanceCache.clear();
+      clearSelection();
+      clearPlan("图已重新加载：请重新预览路线。");
       fillNodeSelects();
       await loadMapImage();
       drawGraph();
@@ -1212,6 +1223,216 @@
       }
     }
     return best;
+  }
+
+  const NODE_DRAW_RADIUS = 8;
+  const EDGE_TRIM_PX = 12;
+  const EDGE_PARALLEL_OFFSET = 6;
+  const EDGE_HIT_PX = 9;
+  const clearanceCache = new Map();
+
+  function clearanceRadius() {
+    return Number(state.limits.robot_radius)
+      + Number(state.limits.clearance_margin);
+  }
+
+  function freePixelFloor() {
+    const threshold = Number(state.active?.thresholds?.free ?? 0.25);
+    return Math.ceil((1 - threshold) * 255);
+  }
+
+  // Mirrors map_data.circle_clear: an axis-aligned square of cells around the
+  // node must be entirely free; unknown cells and map edges count as blocked.
+  function clearanceBlocked(node) {
+    if (!state.image || !state.active) return null;
+    const key = `${Number(node.x).toFixed(3)},${Number(node.y).toFixed(3)}`;
+    if (clearanceCache.has(key)) return clearanceCache.get(key);
+    const resolution = Number(state.active.resolution);
+    const cells = Math.max(0, Math.ceil(clearanceRadius() / resolution));
+    const col = Math.floor(
+      (Number(node.x) - state.active.origin_x) / resolution);
+    const row = state.image.height - 1 - Math.floor(
+      (Number(node.y) - state.active.origin_y) / resolution);
+    const left = col - cells;
+    const top = row - cells;
+    const side = 2 * cells + 1;
+    let blocked = false;
+    if (left < 0 || top < 0
+        || left + side > state.image.width
+        || top + side > state.image.height) {
+      blocked = true;
+    } else {
+      const data = state.image.getContext("2d")
+        .getImageData(left, top, side, side).data;
+      const minFree = freePixelFloor();
+      for (let index = 0; index < side * side; index += 1) {
+        if (data[index * 4] < minFree) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    clearanceCache.set(key, blocked);
+    return blocked;
+  }
+
+  function drawClearance(context) {
+    if (!state.graph || !state.image || !state.active) return;
+    const transform = mapTransform();
+    const resolution = Number(state.active.resolution);
+    // The backend checks ceil(radius / resolution) cells in every direction,
+    // so draw that exact square (slightly larger than the nominal radius).
+    const cells = Math.max(0, Math.ceil(clearanceRadius() / resolution));
+    const half = (cells + 0.5) * transform.scale;
+    if (!(half > 0)) return;
+    for (const node of state.graph.nodes) {
+      const position = worldToCanvas(node.x, node.y);
+      const selected = state.selected?.type === "node"
+        && state.selected.node.id === node.id;
+      const blocked = node.enabled ? clearanceBlocked(node) : null;
+      context.save();
+      if (selected || blocked === true) {
+        context.fillStyle = blocked
+          ? "rgba(214, 86, 74, 0.20)" : "rgba(95, 179, 138, 0.14)";
+        context.fillRect(
+          position.x - half, position.y - half, half * 2, half * 2);
+      }
+      context.setLineDash([4, 3]);
+      context.lineWidth = selected ? 2 : 1;
+      context.strokeStyle = blocked ? "#d6564a"
+        : (node.enabled ? "#5fb38a" : "#65736b");
+      context.strokeRect(
+        position.x - half, position.y - half, half * 2, half * 2);
+      context.beginPath();
+      context.arc(position.x, position.y, half, 0, Math.PI * 2);
+      context.setLineDash([2, 4]);
+      context.strokeStyle = blocked ? "rgba(214, 86, 74, 0.85)"
+        : "rgba(95, 179, 138, 0.65)";
+      context.stroke();
+      context.restore();
+    }
+  }
+
+  function edgeCanvasGeometry(edge, nodes) {
+    const from = nodes.get(edge.from_node);
+    const to = nodes.get(edge.to_node);
+    if (!from || !to) return null;
+    const a = worldToCanvas(from.x, from.y);
+    const b = worldToCanvas(to.x, to.y);
+    const reciprocal = state.graph.edges.some((other) =>
+      other.id !== edge.id
+      && other.from_node === edge.to_node
+      && other.to_node === edge.from_node);
+    const seg = window.S100Geometry
+      ? window.S100Geometry.offsetSegment(
+        a.x, a.y, b.x, b.y, reciprocal ? EDGE_PARALLEL_OFFSET : 0)
+      : { ax: a.x, ay: a.y, bx: b.x, by: b.y };
+    const dx = seg.bx - seg.ax;
+    const dy = seg.by - seg.ay;
+    const length = Math.hypot(dx, dy);
+    if (!length) return null;
+    const ux = dx / length;
+    const uy = dy / length;
+    const trim = Math.min(EDGE_TRIM_PX, length / 2);
+    return {
+      ax: seg.ax + ux * trim,
+      ay: seg.ay + uy * trim,
+      bx: seg.bx - ux * trim,
+      by: seg.by - uy * trim,
+      ux,
+      uy,
+      reciprocal,
+    };
+  }
+
+  function drawEdges(context, nodes) {
+    for (const edge of state.graph.edges) {
+      const seg = edgeCanvasGeometry(edge, nodes);
+      if (!seg) continue;
+      const selected = state.selected?.type === "edge"
+        && state.selected.edge.id === edge.id;
+      const touching = state.selected?.type === "node"
+        && (edge.from_node === state.selected.node.id
+          || edge.to_node === state.selected.node.id);
+      const color = selected ? "#f6c85f"
+        : (!edge.enabled ? "#53635a" : (touching ? "#a8e3c4" : "#d9e8df"));
+      context.strokeStyle = color;
+      context.lineWidth = selected ? 4 : (touching ? 2.5 : 2);
+      if (!edge.enabled) context.setLineDash([5, 4]);
+      context.beginPath();
+      context.moveTo(seg.ax, seg.ay);
+      context.lineTo(seg.bx, seg.by);
+      context.stroke();
+      context.setLineDash([]);
+      const angle = Math.atan2(seg.uy, seg.ux);
+      const size = selected ? 12 : 9;
+      context.beginPath();
+      context.moveTo(seg.bx, seg.by);
+      context.lineTo(seg.bx - size * Math.cos(angle - 0.42),
+        seg.by - size * Math.sin(angle - 0.42));
+      context.lineTo(seg.bx - size * Math.cos(angle + 0.42),
+        seg.by - size * Math.sin(angle + 0.42));
+      context.closePath();
+      context.fillStyle = color;
+      context.fill();
+    }
+  }
+
+  function nearestEdge(px, py) {
+    if (!state.graph || !window.S100Geometry) return null;
+    const nodes = new Map(state.graph.nodes.map((node) => [node.id, node]));
+    let best = null;
+    let distance = EDGE_HIT_PX;
+    for (const edge of state.graph.edges) {
+      const seg = edgeCanvasGeometry(edge, nodes);
+      if (!seg) continue;
+      const current = window.S100Geometry.pointSegmentDistance(
+        px, py, seg.ax, seg.ay, seg.bx, seg.by);
+      if (current < distance) {
+        best = edge;
+        distance = current;
+      }
+    }
+    return best;
+  }
+
+  function clearPlan(message) {
+    if (!state.plan) return;
+    state.plan = null;
+    el("wbPlan").textContent =
+      message || "图已修改：请重新预览路线。";
+  }
+
+  function clearSelection() {
+    state.selected = null;
+    state.connectFrom = null;
+    const title = el("wbInspectorTitle");
+    if (title) title.textContent = "节点属性";
+    el("wbNodeForm").hidden = true;
+    el("wbEdgeForm").hidden = true;
+    el("wbNodeHint").textContent = "选择一个节点或边";
+    el("wbNodeClearance").textContent = "";
+    el("wbNodeClearance").classList.remove("error");
+  }
+
+  function selectEdge(edge) {
+    state.selected = { type: "edge", edge };
+    const nodes = new Map(state.graph.nodes.map((node) => [node.id, node]));
+    const from = nodes.get(edge.from_node);
+    const to = nodes.get(edge.to_node);
+    const length = from && to
+      ? Math.hypot(to.x - from.x, to.y - from.y) : 0;
+    el("wbInspectorTitle").textContent = "边属性";
+    el("wbNodeHint").textContent = `${edge.from_node} → ${edge.to_node}`
+      + ` · ${length.toFixed(2)} m` + (edge.enabled ? "" : " · 已停用");
+    el("wbNodeClearance").textContent = "";
+    el("wbNodeClearance").classList.remove("error");
+    el("wbNodeForm").hidden = true;
+    el("wbEdgeForm").hidden = false;
+    el("wbEdgeHint").textContent = edge.enabled
+      ? "有向边：车只会从起点直线驶向终点；反向请另加一条。"
+      : "这条边已停用，规划时不会使用。";
+    drawGraph();
   }
 
   const graphCanvas = el("wbGraphCanvas");
@@ -1420,7 +1641,7 @@
         return;
       }
       const node = {
-        id: `n${state.counter++}`,
+        id: nextId("n"),
         kind: "station",
         label: "",
         x: Number(world.x.toFixed(2)),
@@ -1431,6 +1652,7 @@
         enabled: true,
       };
       state.graph.nodes.push(node);
+      clearPlan();
       selectNode(node);
       drawGraph();
       return;
@@ -1448,11 +1670,12 @@
           edge.from_node === state.connectFrom && edge.to_node === node.id);
         if (!exists) {
           state.graph.edges.push({
-            id: `e${state.counter++}`,
+            id: nextId("e"),
             from_node: state.connectFrom,
             to_node: node.id,
             enabled: true,
           });
+          clearPlan();
         }
       }
       state.connectFrom = null;
@@ -1460,16 +1683,23 @@
       return;
     }
     const node = nearestNode(px, py);
-    if (node) selectNode(node);
-    else {
-      state.selected = null;
-      el("wbNodeForm").hidden = true;
-      drawGraph();
+    if (node) {
+      selectNode(node);
+      return;
     }
+    const edge = nearestEdge(px, py);
+    if (edge) {
+      selectEdge(edge);
+      return;
+    }
+    clearSelection();
+    drawGraph();
   });
 
   function selectNode(node) {
     state.selected = { type: "node", node };
+    el("wbInspectorTitle").textContent = "节点属性";
+    el("wbEdgeForm").hidden = true;
     el("wbNodeForm").hidden = false;
     el("wbNodeHint").textContent = `节点 ${node.id}`;
     el("wbNodeId").value = node.id;
@@ -1485,12 +1715,24 @@
       node.dock_distance === null || node.dock_distance === undefined
         ? "" : node.dock_distance;
     el("wbNodeEnabled").checked = Boolean(node.enabled);
+    const radius = clearanceRadius();
+    const resolution = Number(state.active?.resolution || 0.05);
+    const cells = Math.max(0, Math.ceil(radius / resolution));
+    const span = (2 * cells + 1) * resolution;
+    const blocked = clearanceBlocked(node);
+    el("wbNodeClearance").textContent =
+      `旋转净空 ${radius.toFixed(2)} m（${2 * cells + 1}×${2 * cells + 1} 格 `
+      + `≈ ${span.toFixed(2)}×${span.toFixed(2)} m；车体 `
+      + `${Number(state.limits.robot_radius).toFixed(2)} + 余量 `
+      + `${Number(state.limits.clearance_margin).toFixed(2)}）`
+      + (blocked === null ? "" : blocked ? " · 不足" : " · 充足");
+    el("wbNodeClearance").classList.toggle("error", blocked === true);
     drawGraph();
   }
 
   el("wbNodeForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!state.selected) return;
+    if (state.selected?.type !== "node") return;
     const node = state.selected.node;
     const previousId = node.id;
     const nextId = el("wbNodeId").value.trim();
@@ -1511,19 +1753,31 @@
     const distance = el("wbNodeDockDistance").value;
     node.dock_distance = distance === "" ? null : Number(distance);
     node.enabled = el("wbNodeEnabled").checked;
+    clearanceCache.clear();
+    clearPlan();
     fillNodeSelects();
-    drawGraph();
+    selectNode(node);
   });
 
   el("wbNodeDelete").addEventListener("click", () => {
-    if (!state.selected) return;
+    if (state.selected?.type !== "node") return;
     const id = state.selected.node.id;
     state.graph.nodes = state.graph.nodes.filter((node) => node.id !== id);
     state.graph.edges = state.graph.edges.filter((edge) =>
       edge.from_node !== id && edge.to_node !== id);
-    state.selected = null;
-    el("wbNodeForm").hidden = true;
+    clearanceCache.clear();
+    clearSelection();
+    clearPlan("节点已删除：请重新预览路线。");
     fillNodeSelects();
+    drawGraph();
+  });
+
+  el("wbEdgeDelete").addEventListener("click", () => {
+    if (state.selected?.type !== "edge") return;
+    const id = state.selected.edge.id;
+    state.graph.edges = state.graph.edges.filter((edge) => edge.id !== id);
+    clearSelection();
+    clearPlan("边已删除：请重新预览路线。");
     drawGraph();
   });
 

@@ -105,8 +105,11 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
 
         graph = await self.client.get('/api/v1/graph')
         self.assertEqual(graph.status, 200)
-        graph_payload = (await graph.json())['graph']
+        graph_body = await graph.json()
+        graph_payload = graph_body['graph']
         self.assertEqual(graph_payload['graph_revision'], 1)
+        self.assertEqual(graph_body['limits']['robot_radius'], 0.22)
+        self.assertEqual(graph_body['limits']['clearance_margin'], 0.05)
 
         plan = await self.client.post('/api/v1/routes/plan', json={
             'start_node': 'a', 'goal_node': 'b'})

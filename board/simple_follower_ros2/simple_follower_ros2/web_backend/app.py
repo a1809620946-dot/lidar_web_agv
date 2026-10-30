@@ -20,7 +20,12 @@ from simple_follower_ros2.teleop import (
     TeleopManager,
     TeleopRateLimiter,
 )
-from simple_follower_ros2.topology import graph_to_dict
+from simple_follower_ros2.topology import (
+    DEFAULT_CLEARANCE_MARGIN,
+    DEFAULT_MIN_EDGE_LENGTH,
+    DEFAULT_ROBOT_RADIUS,
+    graph_to_dict,
+)
 from simple_follower_ros2.waypoint_pilot import (
     RouteError,
     load_route,
@@ -846,6 +851,11 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
         return web.json_response({
             'map': result['map'],
             'graph': graph_to_dict(result['graph']),
+            'limits': {
+                'robot_radius': DEFAULT_ROBOT_RADIUS,
+                'clearance_margin': DEFAULT_CLEARANCE_MARGIN,
+                'min_edge_length': DEFAULT_MIN_EDGE_LENGTH,
+            },
         })
 
     async def put_graph(request):

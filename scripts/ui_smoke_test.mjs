@@ -94,6 +94,13 @@ async function fetchBoardStatus() {
   }
 }
 
+function parseGraphInfo(text) {
+  const match = /(\d+) 节点 \/ (\d+) 边/.exec(text || "");
+  return match
+    ? { nodes: Number(match[1]), edges: Number(match[2]) }
+    : { nodes: 0, edges: 0 };
+}
+
 const browser = spawn(BROWSER, [
   "--headless=new",
   `--remote-debugging-port=${DEBUG_PORT}`,
@@ -319,6 +326,78 @@ try {
       `got (${nodeForm.x}, ${nodeForm.y}) expected (${expectedX.toFixed(2)}, ${expectedY.toFixed(2)})`,
     );
   }
+
+  // ---- edges: add, select, delete, and node-clearance display ----------
+  const baseCounts = parseGraphInfo(await evaluate(
+    "document.getElementById('wbGraphInfo').textContent"));
+  const clickCanvas = (dx, dy) => `(() => {
+    const canvas = document.getElementById('wbGraphCanvas');
+    const rect = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new MouseEvent('click', {
+      bubbles: true, cancelable: true,
+      clientX: rect.left + rect.width / 2 + ${dx},
+      clientY: rect.top + rect.height / 2 + ${dy},
+    }));
+    return true;
+  })()`;
+
+  await evaluate("document.querySelector('[data-wb-tool=\"add\"]').click()");
+  await evaluate(clickCanvas(140, 0));
+  await sleep(300);
+  const afterSecond = parseGraphInfo(await evaluate(
+    "document.getElementById('wbGraphInfo').textContent"));
+  check("a second node can be added",
+    afterSecond.nodes === baseCounts.nodes + 1, JSON.stringify(afterSecond));
+
+  await evaluate("document.querySelector('[data-wb-tool=\"connect\"]').click()");
+  await evaluate(clickCanvas(0, 0));
+  await evaluate(clickCanvas(140, 0));
+  await sleep(300);
+  const afterEdge = parseGraphInfo(await evaluate(
+    "document.getElementById('wbGraphInfo').textContent"));
+  check("a directed edge can be added",
+    afterEdge.edges === baseCounts.edges + 1, JSON.stringify(afterEdge));
+
+  await evaluate("document.querySelector('[data-wb-tool=\"select\"]').click()");
+  await evaluate(clickCanvas(70, 0));
+  await sleep(300);
+  const edgeForm = await evaluate(`(() => ({
+    hidden: document.getElementById('wbEdgeForm').hidden,
+    title: document.getElementById('wbInspectorTitle').textContent,
+    hint: document.getElementById('wbEdgeHint').textContent,
+  }))()`);
+  check("an edge can be selected and shows its direction",
+    edgeForm.hidden === false && edgeForm.title === "边属性"
+      && edgeForm.hint.includes("有向边"), JSON.stringify(edgeForm));
+
+  await evaluate("document.getElementById('wbEdgeDelete').click()");
+  await sleep(300);
+  const afterEdgeDelete = parseGraphInfo(await evaluate(
+    "document.getElementById('wbGraphInfo').textContent"));
+  check("deleting the selected edge removes it",
+    afterEdgeDelete.edges === baseCounts.edges, JSON.stringify(afterEdgeDelete));
+  check("the edge inspector closes",
+    (await evaluate("document.getElementById('wbEdgeForm').hidden")) === true);
+
+  await evaluate(clickCanvas(140, 0));
+  await sleep(300);
+  const clearanceText = await evaluate(
+    "document.getElementById('wbNodeClearance').textContent");
+  check("a selected node shows its rotation clearance in metres",
+    clearanceText.includes("旋转净空") && clearanceText.includes("m"),
+    clearanceText);
+
+  await evaluate("document.getElementById('wbNodeDelete').click()");
+  await sleep(300);
+  const afterNodeDelete = parseGraphInfo(await evaluate(
+    "document.getElementById('wbGraphInfo').textContent"));
+  const resetHint = await evaluate(
+    "document.getElementById('wbNodeHint').textContent");
+  check("deleting a node also cleans its edges and resets the inspector",
+    afterNodeDelete.nodes === baseCounts.nodes
+      && afterNodeDelete.edges === baseCounts.edges
+      && resetHint.includes("选择一个节点或边"),
+    `${JSON.stringify(afterNodeDelete)} hint=${resetHint}`);
 
   // ---- live overlay: one shared /ws/visual, calibration UI -------------
   const boardStatus = await fetchBoardStatus();

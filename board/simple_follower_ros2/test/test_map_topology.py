@@ -227,8 +227,9 @@ class TopologyTest(unittest.TestCase):
                 (Edge('ab', 'a', 'b'),),
             )
             compiled = compile_route(graph, 'a', 'b', 'warehouse', 3)
-            with self.assertRaises(TopologyError):
+            with self.assertRaises(TopologyError) as caught:
                 validate_route_geometry(grid, compiled, 0.1, 0.0)
+            self.assertIn('净空不足', str(caught.exception))
 
     def test_graph_dict_round_trip_and_legacy_import(self):
         graph = make_graph()

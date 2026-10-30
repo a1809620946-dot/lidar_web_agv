@@ -251,6 +251,11 @@
   line-height: 1.5;
 }
 
+.hint.error {
+  color: #b23b35;
+  font-weight: 600;
+}
+
 .event-item time {
   color: #6b7b70;
   font-size: 11px;
