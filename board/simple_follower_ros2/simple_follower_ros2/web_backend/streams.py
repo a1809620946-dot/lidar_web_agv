@@ -4,6 +4,8 @@ import math
 import threading
 import time
 
+from simple_follower_ros2.web_backend.map_image import shades_png_base64
+
 
 # LSLidar N10Plus publishes 540 points per frame.  560 keeps stride=1 for the
 # whole frame (ceil(540 / 560) == 1) and only decimates a denser sensor.
@@ -137,13 +139,22 @@ class PoseBuffer:
 
 
 class MapBuffer:
-    """Latest /map frame, serialized once and only while a client is attached."""
+    """Latest /map grid, encoded to PNG lazily for the one allowed client.
+
+    The grid is kept even with no client attached: /map is a latched
+    (transient-local) topic, so a page that opens later would otherwise never
+    see the current map until the next map update.  Only the PNG encode is
+    gated by the client count and cached per sequence number.
+    """
 
     def __init__(self):
         self._lock = threading.Lock()
         self._clients = 0
         self._seq = 0
-        self._frame = None
+        self._grid = None
+        self._png_seq = 0
+        self._png = ''
+        self._png_scale = 1
 
     def add_client(self):
         with self._lock:
@@ -156,30 +167,69 @@ class MapBuffer:
         with self._lock:
             self._clients = max(0, self._clients - 1)
 
-    def update(self, message):
+    @property
+    def client_count(self):
         with self._lock:
-            if self._clients == 0:
-                return False
+            return self._clients
+
+    def update(self, message):
         data = getattr(message, 'data', None)
         if data is None:
             return False
-        values = tuple(
-            100 if int(value) > 50 else (0 if int(value) == 0 else -1)
-            for value in data
-        )
+        width = int(message.info.width)
+        height = int(message.info.height)
+        if width <= 0 or height <= 0 or len(data) != width * height:
+            return False
+        shades = bytearray(len(data))
+        for index, value in enumerate(data):
+            number = int(value)
+            if number > 50:
+                shades[index] = 0
+            elif number == 0:
+                shades[index] = 254
+            else:
+                shades[index] = 205
         with self._lock:
             self._seq += 1
-            self._frame = {
+            self._grid = {
                 'seq': self._seq,
-                'width': int(message.info.width),
-                'height': int(message.info.height),
+                'width': width,
+                'height': height,
                 'resolution': float(message.info.resolution),
                 'origin_x': float(message.info.origin.position.x),
                 'origin_y': float(message.info.origin.position.y),
-                'data': values,
+                'shades': bytes(shades),
             }
+            self._png_seq = 0
         return True
 
-    def latest(self):
+    def snapshot(self):
+        """Metadata plus the raw shade rows, for tests and diagnostics."""
         with self._lock:
-            return dict(self._frame) if self._frame is not None else None
+            return dict(self._grid) if self._grid is not None else None
+
+    def latest(self):
+        """Metadata plus a PNG (base64) of the newest grid, encoded on demand."""
+        with self._lock:
+            grid = dict(self._grid) if self._grid is not None else None
+            if grid is None:
+                return None
+            if self._png_seq == grid['seq']:
+                grid['png'] = self._png
+                grid['scale'] = self._png_scale
+                grid.pop('shades', None)
+                return grid
+            png_seq = grid['seq']
+        try:
+            png, scale = shades_png_base64(
+                grid.pop('shades'), grid['width'], grid['height'])
+        except Exception:
+            png, scale = '', 1
+        with self._lock:
+            if self._png_seq != png_seq:
+                self._png = png
+                self._png_scale = scale
+                self._png_seq = png_seq
+        grid['png'] = png
+        grid['scale'] = scale
+        return grid

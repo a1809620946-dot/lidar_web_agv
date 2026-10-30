@@ -8,6 +8,7 @@ writer of controller state.
 import asyncio
 import json
 from pathlib import Path
+import re
 import tempfile
 import time
 import uuid
@@ -480,28 +481,42 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             return blocked
         if map_buffer is None:
             return _json_error('地图流服务未启动', 503)
-        if not map_buffer.add_client():
+        busy_payload = {
+            'type': 'error',
+            'code': 'map_client_full',
+            'message': '地图客户端已满（同时只允许 1 个），5 秒后重试',
+        }
+        if map_buffer.client_count >= 1:
             # Accept the handshake, explain, and close cleanly: a rejected
             # handshake shows up as a hard error in every browser console.
             busy = web.WebSocketResponse(heartbeat=15)
             await busy.prepare(request)
             try:
-                await busy.send_json({
-                    'type': 'error',
-                    'code': 'map_client_full',
-                    'message': '地图客户端已满（同时只允许 1 个），5 秒后重试',
-                })
+                await busy.send_json(busy_payload)
             finally:
                 await busy.close(code=1013, message=b'busy')
             return busy
         socket = web.WebSocketResponse(heartbeat=15, receive_timeout=45)
+        # Count the client only after the handshake succeeded.  Counting first
+        # leaked the slot whenever prepare() raised (page reload / dropped
+        # connection), and the board then reported "地图客户端已满" forever.
         await socket.prepare(request)
+        if not map_buffer.add_client():
+            await socket.send_json(busy_payload)
+            await socket.close(code=1013, message=b'busy')
+            return socket
         previous_seq = None
         try:
             while not socket.closed:
                 frame = map_buffer.latest()
                 if frame is not None and frame['seq'] != previous_seq:
-                    await socket.send_json({'type': 'map', **frame})
+                    # The PNG is what the browser draws; the raw occupancy
+                    # tuple would add hundreds of KB per frame to the socket.
+                    payload = {
+                        key: value for key, value in frame.items()
+                        if key not in ('data', 'shades')
+                    }
+                    await socket.send_json({'type': 'map', **payload})
                     previous_seq = frame['seq']
                 try:
                     message = await socket.receive(timeout=0.2)
@@ -838,6 +853,47 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             'public, max-age=31536000, immutable')
         return response
 
+    async def map_preview(request):
+        blocked = require(request, 'viewer')
+        if blocked:
+            return blocked
+        if site_service is None:
+            return site_unavailable()
+        try:
+            png = await asyncio.to_thread(
+                site_service.map_preview_png,
+                request.match_info['map_id'],
+                int(request.match_info['revision']))
+        except (ValueError, ApiError) as error:
+            return _api_error(error)
+        response = web.Response(body=png, content_type='image/png')
+        response.headers['Cache-Control'] = 'public, max-age=60'
+        return response
+
+    async def map_download(request):
+        blocked = require(request, 'viewer')
+        if blocked:
+            return blocked
+        if site_service is None:
+            return site_unavailable()
+        try:
+            revision = int(request.match_info['revision'])
+            archive = await asyncio.to_thread(
+                site_service.map_archive,
+                request.match_info['map_id'], revision)
+        except (ValueError, ApiError) as error:
+            return _api_error(error)
+        map_id = re.sub(r'[^A-Za-z0-9_-]', '_',
+                        request.match_info['map_id'])
+        filename = f'{map_id}-r{revision}.zip'
+        return web.Response(
+            body=archive,
+            content_type='application/zip',
+            headers={
+                'Content-Disposition': f'attachment; filename="{filename}"',
+            },
+        )
+
     async def get_graph(request):
         blocked = require(request, 'viewer')
         if blocked:
@@ -1085,6 +1141,8 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
                 'max_clients': MAX_VISUAL_CLIENTS,
                 'scan_clients': scan_buffer.client_count,
                 'pose_clients': pose_buffer.client_count,
+                'map_clients': (
+                    map_buffer.client_count if map_buffer is not None else 0),
             },
             'status': shared_status.get(),
             'mode': site_service.modes.snapshot(),
@@ -1149,6 +1207,10 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
         '/api/v1/maps/{map_id}/{revision}/activate', activate_map)
     app.router.add_get(
         '/api/v1/maps/{map_id}/{revision}/image', map_image)
+    app.router.add_get(
+        '/api/v1/maps/{map_id}/{revision}/preview.png', map_preview)
+    app.router.add_get(
+        '/api/v1/maps/{map_id}/{revision}/download', map_download)
     app.router.add_get('/api/v1/graph', get_graph)
     app.router.add_put('/api/v1/graph', put_graph)
     app.router.add_post('/api/v1/routes/plan', plan_route)

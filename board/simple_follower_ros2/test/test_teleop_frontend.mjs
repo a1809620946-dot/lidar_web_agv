@@ -20,7 +20,11 @@ const stationWeb = fs.readFileSync(
   ),
   "utf8",
 );
-const frontendVersion = "20261030-6";
+// Derive the cache-busting version instead of hardcoding it, so bumping the
+// assets after a frontend change cannot break this test.
+const versionMatches = [...html.matchAll(/\/static\/[\w.-]+\?v=([\w.-]+)/g)]
+  .map((match) => match[1]);
+const frontendVersion = versionMatches[0] || "";
 
 test("manual controls are outside the Three.js stage", () => {
   const stage = html.indexOf('id="visualStage"');
@@ -81,6 +85,10 @@ test("control strip has stable desktop and mobile dimensions", () => {
 });
 
 test("frontend code bypasses stale browser caches without disabling asset caches", () => {
+  assert.ok(frontendVersion.length > 0, "no ?v= cache-buster in index.html");
+  assert.equal(
+    new Set(versionMatches).size, 1,
+    `mixed asset versions: ${[...new Set(versionMatches)].join(", ")}`);
   for (const asset of [
     "app.css",
     "geometry.js",

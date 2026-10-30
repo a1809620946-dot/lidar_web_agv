@@ -5,8 +5,14 @@ topology compiler, mode state machine, command bus, and systemd profile
 gateway.  HTTP handlers are thin adapters over these methods.
 """
 
+import io
 import math
+from pathlib import Path
+import zipfile
 
+import yaml
+
+from simple_follower_ros2.map_data import MAP_ID_PATTERN, read_pgm
 from simple_follower_ros2.topology import (
     DEFAULT_CLEARANCE_MARGIN,
     DEFAULT_ROBOT_RADIUS,
@@ -17,9 +23,11 @@ from simple_follower_ros2.topology import (
 )
 from simple_follower_ros2.web_backend.commands import CommandError
 from simple_follower_ros2.web_backend.control import (
+    PROFILE_UNITS,
     ControlError,
     profile_ready,
 )
+from simple_follower_ros2.web_backend.map_image import pgm_to_png
 from simple_follower_ros2.web_backend.modules import ModuleControlError
 
 
@@ -63,6 +71,43 @@ class SiteService:
                 'active_map_id': active['id'],
                 'active_map_revision': active['revision'],
             })
+        self._restore_mode_from_units()
+
+    def _restore_mode_from_units(self):
+        """Recover the mode a restarted station_web lost from memory.
+
+        The mode lives in this process; systemd keeps running the profile unit.
+        Without this, a restart leaves the UI on IDLE while s100-slam or
+        s100-localization is still active, so the next start request plans from
+        the wrong state and the readiness/ownership checks lie.
+        """
+        if self.modes.mode != 'IDLE':
+            return
+        probe = getattr(self.gateway, 'service_properties', None)
+        if probe is None:
+            return
+        for profile in ('mapping', 'localization', 'legacy_nav'):
+            units = PROFILE_UNITS.get(profile, ())
+            states = []
+            for unit in units:
+                try:
+                    states.append(probe(unit).get('ActiveState'))
+                except Exception:
+                    states = []
+                    break
+            if states and all(
+                    state in ('active', 'activating') for state in states):
+                mode = PROFILE_TO_MODE[profile]
+                self.modes.commit(mode, profile)
+                self.shared_status.update(
+                    {'mode': mode, 'profile': profile})
+                try:
+                    self.store.add_event(
+                        'info', 'mode_restored', 'system', None,
+                        {'profile': profile})
+                except Exception:
+                    pass
+                return
 
     def _status(self):
         return self.shared_status.get()
@@ -124,16 +169,55 @@ class SiteService:
             raise ApiError(str(error), 400, 'map_invalid') from error
         return record
 
+    def map_record(self, map_id, revision=None):
+        try:
+            return self.store.get_map(map_id, revision)
+        except Exception as error:
+            raise ApiError(str(error), 404, 'map_not_found') from error
+
+    def map_preview_png(self, map_id, revision=None):
+        """Render a stored map as PNG so the browser needs no PGM parser."""
+        record = self.map_record(map_id, revision)
+        image = read_pgm(record['image_path'])
+        return pgm_to_png(image)
+
+    def map_archive(self, map_id, revision=None):
+        """Return a zip holding map.yaml + map.pgm, ready to keep locally."""
+        record = self.map_record(map_id, revision)
+        thresholds = record.get('thresholds') or {}
+        descriptor = {
+            'image': 'map.pgm',
+            'mode': thresholds.get('mode', 'trinary'),
+            'resolution': record['resolution'],
+            'origin': [record['origin_x'], record['origin_y'],
+                       record['origin_yaw']],
+            'negate': thresholds.get('negate', 0),
+            'occupied_thresh': thresholds.get('occupied', 0.65),
+            'free_thresh': thresholds.get('free', 0.25),
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(
+                'map.yaml', yaml.safe_dump(descriptor, sort_keys=False))
+            archive.writestr(
+                'map.pgm', Path(record['image_path']).read_bytes())
+        return buffer.getvalue()
+
     def activate_map(self, map_id, revision, actor='system'):
         status = self._status()
         if status.get('state') in ('COARSE', 'FINE', 'CANCELING'):
             raise ApiError('车辆有活动任务，不能切换地图', 409, 'robot_busy')
         if self.arbiter.snapshot().get('owner'):
             raise ApiError('运动控制被占用，不能切换地图', 409, 'control_busy')
-        if status.get('mode') not in ('IDLE', 'LOCALIZATION', 'TOPOLOGY'):
+        mode = status.get('mode')
+        if mode not in ('IDLE', 'LOCALIZATION'):
+            # TOPOLOGY shares the localization unit but also owns the pilot;
+            # restarting it behind the operator's back would silently drop the
+            # mode.  Make the operator stop the profile explicitly instead.
             raise ApiError(
-                '切图前先停止 MAPPING/LEGACY_NAV profile', 409,
-                'profile_running')
+                '切图前先停止当前 profile（MAPPING/TOPOLOGY/LEGACY_NAV）'
+                '，回到 IDLE 或 LOCALIZATION 再激活',
+                409, 'profile_running')
         try:
             active = self.store.activate_map(map_id, revision, actor=actor)
         except Exception as error:
@@ -145,7 +229,23 @@ class SiteService:
             'active_map_id': active['id'],
             'active_map_revision': active['revision'],
         })
-        if (status.get('mode') == 'IDLE'
+        # map_server reads the map once at start, so an activation while
+        # localization is already running must reload the unit, otherwise the
+        # running map keeps answering /map and /initialpose is judged against
+        # the old image.
+        if mode == 'LOCALIZATION':
+            try:
+                self.stop_profile(actor)
+                self.start_profile('localization', actor)
+            except (ApiError, ControlError) as error:
+                self.store.add_event(
+                    'warn', 'localization_reload_failed', actor, None,
+                    {'message': str(error)})
+                raise ApiError(
+                    f'地图已激活，但 localization 重载失败：{error}。'
+                    '请手动停止并重新启动 localization',
+                    500, 'localization_reload_failed') from error
+        elif (status.get('mode') == 'IDLE'
                 and status.get('base_available')
                 and status.get('lidar_available')):
             try:
@@ -356,6 +456,13 @@ class SiteService:
             'start_units': list(plan.start_units),
             'stop_units': list(plan.stop_units),
         })
+        if profile == 'mapping':
+            # Clear the previous session's "saved" state so the UI warns before
+            # stopping an unsaved map.
+            try:
+                self.command_bus.submit('mapping_started')
+            except CommandError:
+                pass
         return state
 
     def stop_profile(self, actor='admin'):
@@ -397,6 +504,10 @@ class SiteService:
         name = str(name or '').strip()
         if not name:
             raise ApiError('缺少地图名称', 400)
+        if not MAP_ID_PATTERN.fullmatch(name):
+            raise ApiError(
+                '地图名称只能包含字母、数字、下划线和连字符，'
+                '并以字母或数字开头（最长 64）', 400, 'invalid_name')
         try:
             command = self.command_bus.submit('save_map', name)
         except CommandError as error:

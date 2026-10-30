@@ -41,6 +41,13 @@ DEFAULT_STATUS = {
     'route_point_count': 0,
     'route_active': False,
     'route_blocked': False,
+    'map_save_state': 'idle',
+    'map_save_name': None,
+    'map_save_message': '',
+    'map_saved_map_id': None,
+    'map_saved_map_revision': None,
+    'map_saved_at': 0.0,
+    'slam_pose': None,
     'last_message': '服务启动中',
 }
 

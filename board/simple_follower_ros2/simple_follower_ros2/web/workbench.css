@@ -500,3 +500,141 @@
 .pose-error[hidden] {
   display: none;
 }
+
+/* --- mapping tab (SLAM build / save / activate) -------------------------- */
+.mapping-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.mapping-live-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mapping-live-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.mapping-live-head h3 {
+  margin: 0;
+}
+
+.mapping-badge {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #e7eee9;
+  color: #4a5f52;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.mapping-badge[data-state="live"] {
+  background: #244a39;
+  color: #fff;
+}
+
+#wbLiveMap {
+  width: 100%;
+  height: auto;
+  background: #101814;
+  border: 1px solid #22352b;
+  border-radius: 14px;
+}
+
+.mapping-live-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mapping-side {
+  display: grid;
+  gap: 14px;
+}
+
+.mapping-steps {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  color: #4a5f52;
+  font-size: 12px;
+  line-height: 1.75;
+}
+
+.profile-list.compact {
+  margin-top: 10px;
+}
+
+.profile-list.compact .profile-row {
+  padding: 5px 8px;
+  font-size: 12px;
+  background: #f2f6f1;
+}
+
+.map-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.map-grid .map-item {
+  align-items: flex-start;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+}
+
+.map-thumb {
+  flex: 0 0 92px;
+  width: 92px;
+  height: 92px;
+  object-fit: contain;
+  background: #101814;
+  border: 1px solid #d4ddd6;
+  border-radius: 10px;
+  image-rendering: pixelated;
+}
+
+.map-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.map-body strong {
+  min-width: 0;
+  word-break: break-all;
+}
+
+.map-body span {
+  color: #6b7b70;
+  font-size: 12px;
+}
+
+.map-actions {
+  margin-top: 2px;
+  gap: 8px;
+}
+
+.map-item[data-fresh="true"] {
+  border-color: #2f7d55;
+  box-shadow: 0 0 0 2px rgba(47, 125, 85, 0.18);
+}
+
+.mapping-maps-card {
+  margin-top: 16px;
+}
+
+@media (max-width: 980px) {
+  .mapping-layout {
+    grid-template-columns: 1fr;
+  }
+}

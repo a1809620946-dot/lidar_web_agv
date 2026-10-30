@@ -176,5 +176,50 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await events.json())['events'])
 
 
+@unittest.skipUnless(TestClient is not None, 'aiohttp is not installed')
+class MapSocketTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import asyncio
+        from simple_follower_ros2.web_backend.app import create_app
+        from simple_follower_ros2.web_backend.streams import MapBuffer
+        self.asyncio = asyncio
+        self.buffer = MapBuffer()
+        app = create_app(
+            CommandBus(), SharedStatus(), ScanBuffer(), PoseBuffer(),
+            map_buffer=self.buffer,
+        )
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+
+    async def wait_for_release(self):
+        for _ in range(60):
+            if self.buffer.client_count == 0:
+                return True
+            await self.asyncio.sleep(0.05)
+        return False
+
+    async def test_one_client_and_a_clean_release(self):
+        first = await self.client.ws_connect('/ws/map')
+        self.assertEqual(self.buffer.client_count, 1)
+        second = await self.client.ws_connect('/ws/map')
+        payload = await second.receive_json(timeout=5)
+        self.assertEqual(payload['code'], 'map_client_full')
+        await second.close()
+        self.assertEqual(self.buffer.client_count, 1)
+        await first.close()
+        self.assertTrue(
+            await self.wait_for_release(),
+            'map client slot was never released')
+        # A reconnect after the release must be accepted, otherwise a page
+        # reload leaves the mapping tab stuck on "地图客户端已满".
+        again = await self.client.ws_connect('/ws/map')
+        self.assertEqual(self.buffer.client_count, 1)
+        await again.close()
+        self.assertTrue(await self.wait_for_release())
+
+
 if __name__ == '__main__':
     unittest.main()

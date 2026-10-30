@@ -26,6 +26,7 @@ COMMAND_ACTIONS = frozenset((
     'reset_estop',
     'initial_pose',
     'save_map',
+    'mapping_started',
 ))
 DEFAULT_NORMAL_CAPACITY = 32
 DEFAULT_HIGH_CAPACITY = 8

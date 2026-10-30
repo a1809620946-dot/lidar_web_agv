@@ -1,5 +1,6 @@
 """Tests for bounded camera frames and diagnostics parsing."""
 
+import base64
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,32 +12,59 @@ from simple_follower_ros2.web_backend.diagnostics import (
     read_meminfo,
     resource_snapshot,
 )
+from simple_follower_ros2.web_backend.map_image import PNG_SIGNATURE
 from simple_follower_ros2.web_backend.streams import MapBuffer
 
 
 class MapBufferTest(unittest.TestCase):
-    def test_client_gate_and_occupancy_conversion(self):
-        buffer = MapBuffer()
-        message = SimpleNamespace(
+    def message(self, data=(0, 100), width=2, height=1):
+        return SimpleNamespace(
             info=SimpleNamespace(
-                width=2,
-                height=1,
+                width=width,
+                height=height,
                 resolution=0.05,
                 origin=SimpleNamespace(
                     position=SimpleNamespace(x=-1.0, y=-2.0)),
             ),
-            data=[0, 100],
+            data=list(data),
         )
-        self.assertFalse(buffer.update(message))
-        self.assertTrue(buffer.add_client())
-        self.assertFalse(buffer.add_client())
+
+    def test_client_cap_and_occupancy_conversion(self):
+        buffer = MapBuffer()
+        message = self.message()
         self.assertTrue(buffer.update(message))
+        # /map is latched: keep the grid even with no client so a page that
+        # opens later still sees the current map.
+        self.assertEqual(buffer.snapshot()['shades'], bytes([254, 0]))
         frame = buffer.latest()
-        self.assertEqual(frame['data'], (0, 100))
         self.assertEqual((frame['width'], frame['height']), (2, 1))
         self.assertEqual((frame['origin_x'], frame['origin_y']), (-1.0, -2.0))
+        self.assertEqual(frame['scale'], 1)
+        self.assertEqual(base64.b64decode(frame['png'])[:8], PNG_SIGNATURE)
+        self.assertNotIn('shades', frame)
+        self.assertTrue(buffer.add_client())
+        self.assertFalse(buffer.add_client())
+        self.assertEqual(buffer.client_count, 1)
         buffer.remove_client()
-        self.assertFalse(buffer.update(message))
+        self.assertEqual(buffer.client_count, 0)
+
+    def test_late_client_gets_the_latched_map(self):
+        buffer = MapBuffer()
+        self.assertTrue(buffer.update(self.message(data=(0, 100, 0, 100), width=2, height=2)))
+        sequence = buffer.latest()['seq']
+        self.assertTrue(buffer.add_client())
+        frame = buffer.latest()
+        self.assertEqual(frame['seq'], sequence)
+        self.assertEqual(base64.b64decode(frame['png'])[:8], PNG_SIGNATURE)
+        # Re-encoding is cached per sequence number.
+        self.assertEqual(buffer.latest()['png'], frame['png'])
+        buffer.remove_client()
+
+    def test_rejects_inconsistent_grid(self):
+        buffer = MapBuffer()
+        self.assertFalse(buffer.update(self.message(data=(0, 100), width=3, height=1)))
+        self.assertIsNone(buffer.snapshot())
+        self.assertIsNone(buffer.latest())
 
 
 class FrameBufferTest(unittest.TestCase):

@@ -185,7 +185,18 @@ class StationController(Node):
             PoseWithCovarianceStamped, '/initialpose', 10)
         self.save_map_client = self.create_client(
             SaveMap, '/map_saver/save_map')
+        # Older mapping launches named the node map_saver_server, which puts the
+        # service at /map_saver_server/save_map.  Accept either so a board with
+        # the previous unit file still saves instead of saying "not ready".
+        self.save_map_alt_client = self.create_client(
+            SaveMap, '/map_saver_server/save_map')
         self.save_map_future = None
+        self.map_save_state = 'idle'
+        self.map_save_name = None
+        self.map_save_message = ''
+        self.map_save_map_id = None
+        self.map_save_map_revision = None
+        self.map_saved_at = 0.0
         self.create_service(Trigger, '~/reload_stations', self.on_reload_stations)
 
         self.state = 'IDLE'
@@ -406,6 +417,8 @@ class StationController(Node):
                 self.set_initial_pose(value)
             elif action == 'save_map':
                 self.save_map(value)
+            elif action == 'mapping_started':
+                self.reset_map_session()
 
     def start_nav(self, name):
         if name not in self.stations:
@@ -527,19 +540,41 @@ class StationController(Node):
             f'等待新的 AMCL 位姿')
         return True
 
+    def reset_map_session(self):
+        """A new MAPPING session starts with no saved map of its own.
+
+        Without this the previous session's "saved" state survives, so the Web
+        page would neither warn before stopping nor show that this run is still
+        unsaved.
+        """
+        self.map_save_state = 'idle'
+        self.map_save_name = None
+        self.map_save_message = ''
+        self.map_save_map_id = None
+        self.map_save_map_revision = None
+        self.map_saved_at = 0.0
+        self.save_map_future = None
+        self._info('开始建图：本次地图尚未保存')
+
     def save_map(self, name):
         if self.site_store is None:
-            self._warn('地图保存失败，数据存储未就绪')
+            self._map_save_failed('地图保存失败，数据存储未就绪')
             return False
         name = str(name or 'candidate').strip()
         if not ROUTE_NAME_PATTERN.fullmatch(name):
-            self._warn('地图名称只能包含字母、数字、下划线和连字符')
+            self._map_save_failed('地图名称只能包含字母、数字、下划线和连字符')
             return False
-        if not self.save_map_client.service_is_ready():
-            self._warn('地图保存服务未就绪，请先启动 mapping profile')
+        client = None
+        for candidate in (self.save_map_client, self.save_map_alt_client):
+            if candidate is not None and candidate.service_is_ready():
+                client = candidate
+                break
+        if client is None:
+            self._map_save_failed(
+                '地图保存服务未就绪：请确认 MAPPING 模式已启动且 map_saver 为 active')
             return False
         if self.save_map_future is not None and not self.save_map_future.done():
-            self._warn('已有地图保存在进行中')
+            self._map_save_failed('已有地图保存在进行中，请等待完成')
             return False
         base = (self.site_store.exports_dir
                 / f'candidate-{name}-{int(time.time())}')
@@ -549,12 +584,28 @@ class StationController(Node):
         request.map_mode = 'trinary'
         request.free_thresh = 0.25
         request.occupied_thresh = 0.65
-        self.save_map_future = self.save_map_client.call_async(request)
-        self.save_map_future.add_done_callback(
+        self.map_save_state = 'saving'
+        self.map_save_name = name
+        self.map_save_message = f'正在保存候选地图 {name}'
+        self.map_save_future = client.call_async(request)
+        self.map_save_future.add_done_callback(
             lambda future, target=base, map_name=name:
             self._save_map_cb(future, target, map_name))
-        self._info(f'正在保存候选地图 {name}')
+        self._info(self.map_save_message)
         return True
+
+    def _map_save_failed(self, message):
+        self.map_save_state = 'failed'
+        self.map_save_message = message
+        self.map_saved_at = time.time()
+        self._warn(message)
+        if self.site_store is not None:
+            try:
+                self.site_store.add_event(
+                    'warn', 'map_save_failed', None, None,
+                    {'message': message, 'name': self.map_save_name})
+            except Exception:
+                pass
 
     def _save_map_cb(self, future, target, name):
         try:
@@ -562,14 +613,20 @@ class StationController(Node):
             if result is None or not result.result:
                 raise RuntimeError('map_saver 返回失败')
             yaml_path = target.with_suffix('.yaml')
+            # Keep the operator's name as the map id so saving the same name
+            # again becomes r2/r3 of that map instead of a new id per save.
             record = self.site_store.import_map(
-                yaml_path, name=f'{name} {int(time.time())}',
-                actor='map_saver')
-            self._info(
-                f"候选地图已保存: {record['id']} revision "
-                f"{record['revision']}，需在 Web 中校验并激活")
+                yaml_path, name=name, map_id=name, actor='map_saver')
+            self.map_save_state = 'saved'
+            self.map_save_map_id = record['id']
+            self.map_save_map_revision = record['revision']
+            self.map_saved_at = time.time()
+            self.map_save_message = (
+                f"候选地图已保存: {record['id']} r"
+                f"{record['revision']}，需在 Web 中激活替换")
+            self._info(self.map_save_message)
         except Exception as error:
-            self._warn(f'地图保存失败: {error}')
+            self._map_save_failed(f'地图保存失败: {error}')
         finally:
             self.save_map_future = None
 
@@ -1025,6 +1082,32 @@ class StationController(Node):
             -self.marker_y * ANGULAR_GAIN, -MAX_ANGULAR, MAX_ANGULAR)
         self.cmd_pub.publish(twist)
 
+    def _slam_pose(self):
+        """map -> base_footprint for the mapping page.
+
+        MAPPING mode runs slam_toolbox, not AMCL, so /amcl_pose is empty and the
+        browser has no other way to know where the car is on the growing map.
+        Values are quantized so a moving robot does not bump the status
+        revision 10 times per second.
+        """
+        try:
+            if not self.tf_buffer.can_transform('map', 'base_footprint', Time()):
+                return None
+            transform = self.tf_buffer.lookup_transform(
+                'map', 'base_footprint', Time())
+        except Exception:
+            return None
+        translation = transform.transform.translation
+        rotation = transform.transform.rotation
+        yaw = math.atan2(
+            2.0 * (rotation.w * rotation.z + rotation.x * rotation.y),
+            1.0 - 2.0 * (rotation.y ** 2 + rotation.z ** 2))
+        return {
+            'x': round(translation.x / 0.05) * 0.05,
+            'y': round(translation.y / 0.05) * 0.05,
+            'yaw': round(yaw / 0.1) * 0.1,
+        }
+
     def status_snapshot(self):
         marker_age = (self.get_clock().now() - self.last_marker_time).nanoseconds / 1e9
         camera_available, aruco_available = self._vision_readiness()
@@ -1073,6 +1156,13 @@ class StationController(Node):
             'route_active': self.pilot is not None and self.pilot.active,
             'route_blocked': self.route_blocked,
             'mission_id': self.mission_id,
+            'map_save_state': self.map_save_state,
+            'map_save_name': self.map_save_name,
+            'map_save_message': self.map_save_message,
+            'map_saved_map_id': self.map_save_map_id,
+            'map_saved_map_revision': self.map_save_map_revision,
+            'map_saved_at': self.map_saved_at,
+            'slam_pose': self._slam_pose(),
             'amcl_fresh': (
                 self.last_amcl_mono > 0.0
                 and time.monotonic() - self.last_amcl_mono

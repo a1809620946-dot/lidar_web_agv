@@ -24,31 +24,67 @@
     <p id="wbMessage" class="workbench-message" role="status"></p>
 
     <section data-wb-panel="mapping" class="workbench-panel">
-      <div class="workbench-columns">
-        <div class="workbench-card">
-          <h3>Profile</h3>
-          <div id="wbProfiles" class="profile-list"></div>
-          <h3>保存候选地图</h3>
-          <form id="wbSaveMapForm" class="inline-form">
-            <input id="wbSaveMapName" placeholder="地图名称，例如 warehouse" required>
-            <button class="compact-button primary" type="submit">保存当前 SLAM 地图</button>
-          </form>
-          <p class="hint">仅 MAPPING 模式可用；保存后是 candidate，必须校验并激活。</p>
-          <h3>上传地图</h3>
-          <form id="wbUploadForm" class="stack-form">
-            <input id="wbUploadName" placeholder="地图名称">
-            <label>map.yaml<input id="wbUploadYaml" type="file" accept=".yaml,.yml" required></label>
-            <label>map.pgm<input id="wbUploadPgm" type="file" accept=".pgm" required></label>
-            <button class="compact-button primary" type="submit">上传候选地图</button>
-          </form>
+      <div class="mapping-layout">
+        <div class="workbench-card mapping-live-card">
+          <div class="mapping-live-head">
+            <h3>实时建图</h3>
+            <span id="wbMappingState" class="mapping-badge" data-state="idle">未建图</span>
+          </div>
+          <canvas id="wbLiveMap" width="720" height="540"
+                  aria-label="SLAM 实时地图"></canvas>
+          <div class="mapping-live-foot">
+            <span id="wbLiveMapStatus" class="hint">等待 /map：先点「开始建图」</span>
+            <span id="wbLiveMapStats" class="hint"></span>
+          </div>
         </div>
-        <div class="workbench-card">
-          <h3>地图版本</h3>
-          <div id="wbMapList" class="map-list"></div>
-          <h3>实时 /map</h3>
-          <canvas id="wbLiveMap" width="480" height="360"></canvas>
-          <p id="wbLiveMapStatus" class="hint">等待 SLAM / map_server</p>
+        <div class="mapping-side">
+          <div class="workbench-card">
+            <h3>建图控制</h3>
+            <p id="wbMappingHint" class="hint">当前模式 IDLE</p>
+            <div class="button-row">
+              <button id="wbStartMapping" class="compact-button primary"
+                      type="button">开始建图</button>
+              <button id="wbStopMapping" class="compact-button"
+                      type="button">停止建图</button>
+            </div>
+            <ol class="mapping-steps">
+              <li>开始建图会先停 localization，模式切到 MAPPING</li>
+              <li>让车低速走一圈，左边实时出图（车头箭头是当前位置）</li>
+              <li>走完先「保存到板卡」，再停建图（停止会丢未保存的图）</li>
+              <li>保存成功后到下面「地图版本」点「激活替换」</li>
+              <li>激活后要重新初始定位，拓扑点位要在新图上重标</li>
+            </ol>
+            <div id="wbProfiles" class="profile-list compact"></div>
+          </div>
+          <div class="workbench-card">
+            <h3>保存地图</h3>
+            <form id="wbSaveMapForm" class="stack-form">
+              <label>地图名称
+                <input id="wbSaveMapName" placeholder="site_20261030"
+                       pattern="[A-Za-z0-9][A-Za-z0-9_-]*" required>
+              </label>
+              <button class="compact-button primary" type="submit">保存到板卡</button>
+            </form>
+            <p id="wbSaveState" class="hint">保存后是 candidate，激活才会被定位使用。</p>
+          </div>
+          <div class="workbench-card">
+            <h3>导入外部地图</h3>
+            <form id="wbUploadForm" class="stack-form">
+              <input id="wbUploadName" placeholder="地图名称（可选）">
+              <label>map.yaml<input id="wbUploadYaml" type="file"
+                     accept=".yaml,.yml" required></label>
+              <label>map.pgm<input id="wbUploadPgm" type="file"
+                     accept=".pgm" required></label>
+              <button class="compact-button primary" type="submit">上传候选地图</button>
+            </form>
+          </div>
         </div>
+      </div>
+      <div class="workbench-card mapping-maps-card">
+        <h3>地图版本</h3>
+        <p class="hint">激活会把板卡当前的定位地图换成这一版（<code>active_map.yaml</code>），
+          旧图仍保留在列表里可切回。</p>
+        <div id="wbMapList" class="map-grid"></div>
       </div>
     </section>
 
@@ -229,6 +265,21 @@
       pointCount: 0,
       points: new Float32Array(560 * 2),
     },
+    mapping: {
+      wantSocket: false,
+      socket: null,
+      retryTimer: null,
+      busy: false,
+      frame: null,
+      loaded: null,
+      view: null,
+      stats: { occupied: 0, free: 0, unknown: 0, area: 0 },
+      saveName: "",
+      saveStartedAt: 0,
+      watchTimer: null,
+      newMapKey: "",
+      lastSaveState: "idle",
+    },
   };
   let suppressClick = false;
   let dragState = null;
@@ -269,10 +320,13 @@
       else if (tab === "mapping") {
         refreshMaps();
         refreshProfiles();
+        updateMappingPanel();
+        if (state.mapping.loaded) renderLiveMap();
       } else if (tab === "missions") refreshMissions();
       else if (tab === "diagnostics") refreshDiagnostics();
     }
     syncVisualSubscription();
+    syncMapSocket();
     updateAlignGate();
     if (tab === "topology") drawGraph();
   }
@@ -293,6 +347,8 @@
       setMessage("地图已切换：需要发布新的初始定位并等待 AMCL 位姿。", false);
     }
     updateAlignGate();
+    updateMappingPanel();
+    if (state.tab === "mapping" && state.mapping.loaded) renderLiveMap();
   }
 
   window.addEventListener("s100:status-update", (event) => {
@@ -304,70 +360,205 @@
     el("wbLogout").hidden = !event.detail?.enabled;
   });
 
-  function drawLiveMap(frame) {
-    const canvas = el("wbLiveMap");
-    if (!canvas || !frame) return;
-    const context = canvas.getContext("2d");
-    const source = document.createElement("canvas");
-    source.width = frame.width;
-    source.height = frame.height;
-    const sourceContext = source.getContext("2d");
-    const image = sourceContext.createImageData(frame.width, frame.height);
-    for (let index = 0; index < frame.data.length; index += 1) {
-      const value = frame.data[index];
-      const shade = value === 0 ? 245 : (value === 100 ? 25 : 128);
-      image.data[index * 4] = shade;
-      image.data[index * 4 + 1] = shade;
-      image.data[index * 4 + 2] = shade;
-      image.data[index * 4 + 3] = 255;
-    }
-    // The /map data is bottom-up; draw it flipped so north is up.
-    const flipped = document.createElement("canvas");
-    flipped.width = frame.width;
-    flipped.height = frame.height;
-    const flippedContext = flipped.getContext("2d");
-    sourceContext.putImageData(image, 0, 0);
-    flippedContext.translate(0, frame.height);
-    flippedContext.scale(1, -1);
-    flippedContext.drawImage(source, 0, 0);
+  function formatTimestamp(value) {
+    if (!value) return "—";
+    const date = new Date(Number(value) * 1000);
+    if (Number.isNaN(date.getTime())) return "—";
+    return date.toLocaleString("zh-CN", { hour12: false });
+  }
 
-    const scale = Math.min(
-      canvas.width / frame.width, canvas.height / frame.height);
-    context.clearRect(0, 0, canvas.width, canvas.height);
+  // Match the canvas backing store to the map aspect ratio: a 400x562 grid in
+  // a 4:3 canvas wastes half the area on black bars.
+  function sizeLiveCanvas(image) {
+    const canvas = el("wbLiveMap");
+    if (!canvas || !image || !image.width || !image.height) return;
+    const factor = Math.min(
+      1.8, 760 / image.width, 900 / image.height);
+    const width = Math.max(240, Math.round(image.width * factor));
+    const height = Math.max(240, Math.round(image.height * factor));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+  }
+
+  function renderLiveMap() {
+    const canvas = el("wbLiveMap");
+    if (!canvas) return;
+    const context = canvas.getContext("2d");
     context.fillStyle = "#101814";
     context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(
-      flipped,
-      (canvas.width - frame.width * scale) / 2,
-      (canvas.height - frame.height * scale) / 2,
-      frame.width * scale,
-      frame.height * scale,
-    );
+    const mapping = state.mapping;
+    const loaded = mapping.loaded;
+    if (!loaded) {
+      mapping.view = null;
+      return;
+    }
+    const { image, frame } = loaded;
+    sizeLiveCanvas(image);
+    const scale = Math.min(
+      canvas.width / image.width, canvas.height / image.height);
+    const dx = (canvas.width - image.width * scale) / 2;
+    const dy = (canvas.height - image.height * scale) / 2;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(image, dx, dy, image.width * scale, image.height * scale);
+    mapping.view = {
+      dx,
+      dy,
+      scale,
+      image,
+      frame,
+      step: Math.max(1, Number(frame.scale) || 1),
+    };
+    drawSlamPose(context, mapping.view);
+  }
+
+  // SLAM pose (map -> base_footprint) comes from the backend status; AMCL is
+  // not running in MAPPING mode, so /ws/visual has no pose to draw.
+  function drawSlamPose(context, view) {
+    const pose = state.status?.slam_pose;
+    if (!pose || !view) return;
+    const { frame, step, dx, dy, scale } = view;
+    const cols = Math.max(1, Math.floor(frame.width / step));
+    const rows = Math.max(1, Math.floor(frame.height / step));
+    if (cols < 1 || rows < 1) return;
+    const px = dx + ((pose.x - frame.origin_x) / (frame.resolution * step)) * scale;
+    const py = dy + (rows - (pose.y - frame.origin_y) / (frame.resolution * step)) * scale;
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+    if (px < dx - 20 || px > dx + cols * scale + 20
+        || py < dy - 20 || py > dy + rows * scale + 20) {
+      return;
+    }
+    const radius = Math.min(22, Math.max(11,
+      (0.30 / (frame.resolution * step)) * scale));
+    context.save();
+    context.translate(px, py);
+    context.rotate(-(Number(pose.yaw) || 0));
+    context.fillStyle = "rgba(255, 214, 102, 0.94)";
+    context.beginPath();
+    context.moveTo(radius * 1.15, 0);
+    context.lineTo(-radius * 0.7, radius * 0.7);
+    context.lineTo(-radius * 0.35, 0);
+    context.lineTo(-radius * 0.7, -radius * 0.7);
+    context.closePath();
+    context.fill();
+    context.strokeStyle = "#1b2a22";
+    context.lineWidth = 1.5;
+    context.stroke();
+    context.restore();
+    context.font = "12px system-ui, sans-serif";
+    context.fillStyle = "rgba(255, 214, 102, 0.94)";
+    context.fillText("车", px + radius + 4, py - radius);
+  }
+
+  function updateLiveMapStats(frame, image) {
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, image.width, image.height).data;
+    let occupied = 0;
+    let free = 0;
+    let unknown = 0;
+    for (let index = 0; index < pixels.length; index += 4) {
+      const shade = pixels[index];
+      if (shade === 0) occupied += 1;
+      else if (shade === 254) free += 1;
+      else unknown += 1;
+    }
+    const step = Math.max(1, Number(frame.scale) || 1);
+    const cell = Number(frame.resolution) * step;
+    const area = free * cell * cell;
+    state.mapping.stats = { occupied, free, unknown, area };
+    el("wbLiveMapStats").textContent = [
+      `空闲 ${area.toFixed(1)} m²`,
+      `墙 ${occupied} 格`,
+      `未知 ${unknown} 格`,
+    ].join(" · ");
     el("wbLiveMapStatus").textContent =
-      `seq ${frame.seq} · ${frame.width}×${frame.height} · ` +
-      `${Number(frame.resolution).toFixed(3)} m/px`;
+      `seq ${frame.seq} · ${frame.width}×${frame.height} 格 · `
+      + `更新 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+  }
+
+  function drawLiveMap(frame) {
+    if (!frame || frame.type === "error") return;
+    if (!frame.png) {
+      el("wbLiveMapStatus").textContent = "地图帧没有图像数据";
+      return;
+    }
+    const mapping = state.mapping;
+    mapping.frame = frame;
+    const image = new Image();
+    image.addEventListener("load", () => {
+      mapping.loaded = { image, frame };
+      renderLiveMap();
+      updateLiveMapStats(frame, image);
+    });
+    image.addEventListener("error", () => {
+      el("wbLiveMapStatus").textContent = "地图图像解码失败";
+    });
+    image.src = `data:image/png;base64,${frame.png}`;
   }
 
   function connectMapSocket() {
+    const mapping = state.mapping;
     if (!("WebSocket" in window)) return;
+    if (!mapping.wantSocket || mapping.socket) return;
     const protocol = location.protocol === "https:" ? "wss" : "ws";
     const socket = new WebSocket(`${protocol}://${location.host}/ws/map`);
+    mapping.socket = socket;
     socket.addEventListener("message", (event) => {
       try {
         const frame = JSON.parse(event.data);
-        if (frame.type === "map") drawLiveMap(frame);
+        if (frame.type === "map") {
+          mapping.busy = false;
+          drawLiveMap(frame);
+        }
         if (frame.type === "error") {
-          el("wbLiveMapStatus").textContent = frame.message || "地图流繁忙";
+          // The board allows one map client.  Right after a page refresh the
+          // previous socket can still be counted for a moment, so retry fast
+          // instead of showing "busy" for five seconds.
+          mapping.busy = frame.code === "map_client_full";
+          el("wbLiveMapStatus").textContent = mapping.busy
+            ? "地图流被旧页面占用，正在重试…"
+            : (frame.message || "地图流繁忙");
         }
       } catch (error) {
         el("wbLiveMapStatus").textContent = "地图数据解析失败";
       }
     });
     socket.addEventListener("close", () => {
-      el("wbLiveMapStatus").textContent = "地图流断开，5 秒后重连";
-      setTimeout(connectMapSocket, 5000);
+      mapping.socket = null;
+      if (mapping.wantSocket && document.visibilityState === "visible") {
+        const delay = mapping.busy ? 700 : 5000;
+        mapping.busy = false;
+        if (delay > 1000) {
+          el("wbLiveMapStatus").textContent = "地图流断开，5 秒后重连";
+        }
+        mapping.retryTimer = setTimeout(connectMapSocket, delay);
+      }
     });
     socket.addEventListener("error", () => socket.close());
+  }
+
+  // /ws/map allows one client and every frame costs board CPU, so only hold it
+  // while the mapping tab is actually visible.
+  function syncMapSocket() {
+    const mapping = state.mapping;
+    const should = state.tab === "mapping"
+      && document.visibilityState === "visible";
+    mapping.wantSocket = should;
+    if (mapping.retryTimer) {
+      clearTimeout(mapping.retryTimer);
+      mapping.retryTimer = null;
+    }
+    if (should) {
+      connectMapSocket();
+    } else if (mapping.socket) {
+      mapping.socket.close();
+      mapping.socket = null;
+    }
   }
 
   async function refreshMaps(forceGraph = false) {
@@ -392,42 +583,217 @@
 
   function renderMaps() {
     const list = el("wbMapList");
+    // The list is refreshed every 6 s; rebuilding identical DOM would swallow
+    // a click that lands mid-render.
+    const signature = state.maps
+      .map((map) => `${map.id}:${map.revision}:${map.status}`)
+      .join("|") + `#${state.mapping.newMapKey}`;
+    if (list.dataset.signature === signature) return;
+    list.dataset.signature = signature;
     list.replaceChildren();
     if (!state.maps.length) {
       const empty = document.createElement("p");
       empty.className = "hint";
-      empty.textContent = "还没有导入地图。";
+      empty.textContent = "还没有地图：建图后保存，或上传外部 PGM/YAML。";
       list.append(empty);
       return;
     }
+    const role = window.S100_AUTH?.role || "admin";
     for (const map of state.maps) {
       const item = document.createElement("article");
       item.className = "map-item";
       item.dataset.active = String(Boolean(map.active));
+      item.dataset.fresh = String(
+        state.mapping.newMapKey === `${map.id}:${map.revision}`);
+
+      const thumb = document.createElement("img");
+      thumb.className = "map-thumb";
+      thumb.alt = `${map.name} r${map.revision}`;
+      thumb.src = `/api/v1/maps/${map.id}/${map.revision}/preview.png`;
+
+      const body = document.createElement("div");
+      body.className = "map-body";
       const title = document.createElement("strong");
       title.textContent = `${map.name} · r${map.revision}`;
       const detail = document.createElement("span");
-      detail.textContent = `${map.status} · ${Number(map.resolution).toFixed(3)} m/px`;
-      const button = document.createElement("button");
-      button.className = "compact-button";
-      button.type = "button";
-      button.textContent = map.active ? "活动地图" : "激活";
-      button.disabled = Boolean(map.active) ||
-        !["admin", "operator"].includes(window.S100_AUTH?.role || "admin");
-      button.addEventListener("click", async () => {
+      detail.textContent =
+        `${map.status} · ${Number(map.resolution).toFixed(3)} m/px · `
+        + `${formatTimestamp(map.created_at)}`;
+
+      const actions = document.createElement("div");
+      actions.className = "button-row map-actions";
+
+      const activate = document.createElement("button");
+      activate.className = "compact-button";
+      activate.type = "button";
+      activate.textContent = map.active ? "活动地图" : "激活替换";
+      activate.disabled = Boolean(map.active) || !["admin", "operator"].includes(role);
+      activate.addEventListener("click", async () => {
+        const question = map.active
+          ? ""
+          : `把板卡当前地图换成 ${map.name} r${map.revision}？\n\n`
+            + "1) 会先停掉当前 profile；\n"
+            + "2) 激活后必须重新初始定位；\n"
+            + "3) 拓扑点位绑定旧图，需要在新图上重新标定。";
+        if (question && !window.confirm(question)) return;
+        activate.disabled = true;
         try {
           await api(`/api/v1/maps/${map.id}/${map.revision}/activate`, {
             method: "POST",
             body: {},
           });
-          setMessage(`已激活 ${map.name} r${map.revision}，请重新初始定位`);
+          setMessage(
+            `已激活 ${map.name} r${map.revision}：请在拓扑页重新初始定位，`
+            + "再重建拓扑点位。");
           await refreshMaps(true);
         } catch (error) {
           setMessage(error.message, true);
+          activate.disabled = false;
         }
       });
-      item.append(title, detail, button);
+
+      const download = document.createElement("a");
+      download.className = "compact-button";
+      download.href = `/api/v1/maps/${map.id}/${map.revision}/download`;
+      download.textContent = "下载";
+      download.title = "下载 map.yaml + map.pgm 到本机备份";
+
+      actions.append(activate, download);
+      body.append(title, detail, actions);
+      item.append(thumb, body);
       list.append(item);
+    }
+  }
+
+  function updateMappingPanel() {
+    const status = state.status || {};
+    const mode = status.mode || "IDLE";
+    const mapping = mode === "MAPPING";
+    const role = window.S100_AUTH?.role || "admin";
+    const canAdmin = role === "admin";
+    const baseReady = status.base_available !== false;
+    const lidarReady = status.lidar_available !== false;
+    const estop = Boolean(status.estop_active);
+
+    const start = el("wbStartMapping");
+    const stop = el("wbStopMapping");
+    if (start) {
+      start.disabled = mapping || !canAdmin || !baseReady || !lidarReady || estop;
+      start.title = canAdmin ? "启动 s100-slam（AMCL/Nav2 会先停止）"
+        : "需要 admin 角色";
+    }
+    if (stop) {
+      stop.disabled = !mapping || !canAdmin;
+      stop.title = canAdmin ? "停止 s100-slam" : "需要 admin 角色";
+    }
+
+    const badge = el("wbMappingState");
+    if (badge) {
+      badge.textContent = mapping ? "建图中" : mode;
+      badge.dataset.state = mapping ? "live" : "idle";
+    }
+
+    const reasons = [];
+    if (!baseReady) reasons.push("底盘未就绪（/odom 无发布者）");
+    if (!lidarReady) reasons.push("雷达未就绪（/scan 无发布者）");
+    if (estop) reasons.push("急停锁定中");
+    if (!canAdmin) reasons.push("需要 admin 角色才能切换 profile");
+    if (mapping) {
+      reasons.push("低速行驶；先保存再停止，停止后未保存的图会丢");
+    }
+    const hint = el("wbMappingHint");
+    if (hint) {
+      hint.textContent = reasons.length
+        ? reasons.join("；")
+        : `当前模式 ${mode}`;
+      hint.classList.toggle(
+        "error", !mapping && (!baseReady || !lidarReady || estop));
+    }
+
+    const saveState = status.map_save_state || "idle";
+    const line = el("wbSaveState");
+    if (line) {
+      if (saveState === "saving") {
+        line.textContent =
+          `正在保存 ${status.map_save_name || ""}（map_saver 最多等 20 s）…`;
+      } else if (saveState === "saved") {
+        line.textContent =
+          `已保存 ${status.map_saved_map_id} r${status.map_saved_map_revision}`
+          + `（${formatTimestamp(status.map_saved_at)}）：到底下「地图版本」激活替换。`;
+      } else if (saveState === "failed") {
+        line.textContent = `保存失败：${status.map_save_message || "未知错误"}`;
+      } else {
+        line.textContent = "保存后是 candidate，激活才会被定位使用。";
+      }
+      line.classList.toggle("error", saveState === "failed");
+    }
+
+    const form = el("wbSaveMapForm");
+    if (form) {
+      const submit = form.querySelector("button");
+      if (submit) submit.disabled = !mapping || saveState === "saving";
+    }
+    if (state.mapping.lastSaveState !== saveState) {
+      state.mapping.lastSaveState = saveState;
+      if (saveState === "saved") handleMapSaved();
+    }
+  }
+
+  function defaultMapName() {
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, "0");
+    return `site_${now.getFullYear()}${pad(now.getMonth() + 1)}`
+      + `${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+  }
+
+  function handleMapSaved() {
+    const status = state.status || {};
+    if (!status.map_saved_map_id) return;
+    state.mapping.newMapKey =
+      `${status.map_saved_map_id}:${status.map_saved_map_revision}`;
+    setMessage(
+      `地图已保存：${status.map_saved_map_id} r${status.map_saved_map_revision}。`
+      + "可以停止建图，然后在地图版本里激活替换。");
+    refreshMaps(true);
+  }
+
+  async function startMapping() {
+    const name = el("wbSaveMapName");
+    if (name && !name.value.trim()) name.value = defaultMapName();
+    state.mapping.loaded = null;
+    state.mapping.frame = null;
+    el("wbSaveState").textContent = "开始建图后，走一圈再保存。";
+    try {
+      await api("/api/v1/profiles/mapping/start", {
+        method: "POST",
+        body: {},
+      });
+      setMessage("已请求开始建图：等 slam_toolbox 起来，左侧出现地图即成功");
+      await refreshProfiles();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  }
+
+  async function stopMapping() {
+    const saved = (state.status?.map_save_state || "idle") === "saved";
+    if (!saved && !window.confirm(
+      "这次建的图还没保存。停止建图后未保存的地图会丢失，确定停止？")) {
+      return;
+    }
+    try {
+      await api("/api/v1/profiles/active/stop", {
+        method: "POST",
+        body: {},
+      });
+      setMessage("已请求停止建图");
+      state.mapping.loaded = null;
+      state.mapping.frame = null;
+      renderLiveMap();
+      el("wbLiveMapStatus").textContent = "已停止建图";
+      await refreshProfiles();
+    } catch (error) {
+      setMessage(error.message, true);
     }
   }
 
@@ -1109,6 +1475,7 @@
 
   document.addEventListener("visibilitychange", () => {
     syncVisualSubscription();
+    syncMapSocket();
     if (document.visibilityState === "visible" && state.tab === "topology") {
       requestGraphDraw();
     }
@@ -1877,17 +2244,34 @@
     }
   }
 
+  const PROFILE_LABELS = {
+    mapping: "建图",
+    localization: "定位",
+    topology: "拓扑任务",
+    legacy_nav: "旧 Nav2",
+  };
+
   async function refreshProfiles() {
     try {
       const payload = await api("/api/v1/profiles");
       const list = el("wbProfiles");
+      if (!list) return;
+      const signature = payload.profiles
+        .map((profile) => `${profile.name}:${profile.active}:${profile.ready}`)
+        .join("|");
+      if (list.dataset.signature === signature) {
+        updateMappingPanel();
+        return;
+      }
+      list.dataset.signature = signature;
       list.replaceChildren();
       for (const profile of payload.profiles) {
         const isAdmin = window.S100_AUTH?.role === "admin";
         const row = document.createElement("div");
         row.className = "profile-row";
         const name = document.createElement("strong");
-        name.textContent = profile.name;
+        name.textContent = PROFILE_LABELS[profile.name] || profile.name;
+        name.title = profile.name;
         const status = document.createElement("span");
         status.textContent = profile.ready ? "ready"
           : (profile.active ? "starting" : "stopped");
@@ -1912,19 +2296,30 @@
         empty.textContent = "profile 状态不可用";
         list.append(empty);
       }
+      updateMappingPanel();
     } catch (error) {
       setMessage(error.message, true);
     }
   }
 
+  el("wbStartMapping").addEventListener("click", startMapping);
+  el("wbStopMapping").addEventListener("click", stopMapping);
+
   el("wbSaveMapForm").addEventListener("submit", async (event) => {
     event.preventDefault();
+    const name = el("wbSaveMapName").value.trim();
+    if (!name) {
+      setMessage("先填一个地图名称", true);
+      return;
+    }
     try {
       await api("/api/v1/mapping/save", {
         method: "POST",
-        body: { name: el("wbSaveMapName").value.trim() },
+        body: { name },
       });
-      setMessage("已请求保存候选地图，完成后刷新地图列表");
+      state.mapping.saveStartedAt = Date.now();
+      el("wbSaveState").textContent = `正在保存 ${name}…`;
+      setMessage("已请求保存：等 map_saver 写完会出现在「地图版本」里");
     } catch (error) {
       setMessage(error.message, true);
     }
@@ -2156,13 +2551,17 @@
     refreshMaps();
     refreshProfiles();
     refreshMissions();
+    updateMappingPanel();
     if (state.tab === "diagnostics") refreshDiagnostics();
   }
 
   refreshAll();
   updateAlignControls();
-  connectMapSocket();
-  setInterval(refreshAll, 6000);
   setTab("mapping");
-  if (window.S100_AUTH?.loaded) updateStatusHeader({ mode: "IDLE" });
+  syncMapSocket();
+  setInterval(refreshAll, 6000);
+  if (window.S100_AUTH?.loaded) {
+    el("wbRole").textContent = window.S100_AUTH.role || "viewer";
+  }
+  updateMappingPanel();
 })();
