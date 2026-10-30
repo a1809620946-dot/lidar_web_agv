@@ -34,6 +34,51 @@ foreach ($directory in $sourceDirectories) {
 
 $target = "${BoardUser}@${BoardHost}"
 $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+
+# Drift gate (2026-10-29 incident): a map rebuilt on the board was never pulled
+# back into the repository, so this deploy silently overwrote it and RViz kept
+# showing the old map. Same risk applies to station coordinates and routes,
+# which are taught on the board. Rule: any file present BOTH in the repo and on
+# the board must be byte-identical, otherwise stop before touching anything.
+# Files that exist only on the board (runtime reports, freshly taught routes)
+# are left alone: scp merges, it does not delete.
+# Keep this file ASCII-only; Windows PowerShell 5.1 reads BOM-less .ps1 as ANSI.
+$protectedDirs = @(
+    @{ Local = "wheeltec_robot_nav2\map"; Remote = "wheeltec_robot_nav2/map" },
+    @{ Local = "wheeltec_robot_nav2\routes"; Remote = "wheeltec_robot_nav2/routes" }
+)
+$remoteRoot = "/home/wheeltec/wheeltec_ros2/src"
+$drifted = @()
+foreach ($dir in $protectedDirs) {
+    $localDir = Join-Path $sourceRoot $dir.Local
+    if (-not (Test-Path -LiteralPath $localDir)) { continue }
+    $remoteList = & ssh -i $KeyPath -o BatchMode=yes -o ConnectTimeout=5 $target "cd $remoteRoot/$($dir.Remote) 2>/dev/null && find . -maxdepth 1 -type f ! -name '*.bak.*' -exec md5sum {} +"
+    $remoteHashes = @{}
+    foreach ($line in @($remoteList)) {
+        if ("$line" -match '^([0-9a-f]{32})\s+\./(.+)$') {
+            $remoteHashes[$Matches[2]] = $Matches[1]
+        }
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $localDir -File) {
+        if ($file.Name -like "*.bak.*") { continue }
+        if (-not $remoteHashes.ContainsKey($file.Name)) { continue }
+        $localHash = (Get-FileHash -Algorithm MD5 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+        $remoteHash = $remoteHashes[$file.Name]
+        if ($remoteHash -ne $localHash) {
+            $drifted += "  $($dir.Local)\$($file.Name) : board=$remoteHash repo=$localHash"
+        }
+    }
+}
+if ($drifted.Count -gt 0) {
+    $detail = $drifted -join [Environment]::NewLine
+    throw ("Board files differ from the repository; deployment aborted so board-side work is not overwritten." +
+        [Environment]::NewLine + $detail + [Environment]::NewLine +
+        "These are taught on the board (map / station coordinates / routes). Pick one:" + [Environment]::NewLine +
+        "  1) pull the board copies back, commit, then deploy:" + [Environment]::NewLine +
+        "       .\scripts\backup-from-board.ps1 -BoardHost $BoardHost -Force" + [Environment]::NewLine +
+        "  2) the board copies are junk and the repo is right: delete those files on the board, then deploy.")
+}
+
 $backupCommand = "mkdir -p ~/s100-backups && tar -czf ~/s100-backups/source-$timestamp.tar.gz -C ~/wheeltec_ros2/src simple_follower_ros2 wheeltec_robot_nav2"
 & ssh -i $KeyPath -o BatchMode=yes -o ConnectTimeout=5 $target $backupCommand
 if ($LASTEXITCODE -ne 0) {

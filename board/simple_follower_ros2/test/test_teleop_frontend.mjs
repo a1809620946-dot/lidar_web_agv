@@ -11,10 +11,16 @@ const css = fs.readFileSync(path.join(webRoot, "app.css"), "utf8");
 const app = fs.readFileSync(path.join(webRoot, "app.js"), "utf8");
 const teleop = fs.readFileSync(path.join(webRoot, "teleop.js"), "utf8");
 const stationWeb = fs.readFileSync(
-  path.join(testRoot, "..", "simple_follower_ros2", "station_web.py"),
+  path.join(
+    testRoot,
+    "..",
+    "simple_follower_ros2",
+    "web_backend",
+    "app.py",
+  ),
   "utf8",
 );
-const frontendVersion = "20260728-2";
+const frontendVersion = "20261030-1";
 
 test("manual controls are outside the Three.js stage", () => {
   const stage = html.indexOf('id="visualStage"');
@@ -80,7 +86,7 @@ test("frontend code bypasses stale browser caches without disabling asset caches
     assert.ok(stationWeb.includes(`'/static/${asset}'`));
   }
 
-  assert.match(stationWeb, /middlewares=\[_frontend_cache_control\]/);
+  assert.match(stationWeb, /middlewares=\[.*_frontend_cache_control.*\]/);
   assert.match(
     stationWeb,
     /response\.headers\['Cache-Control'\] = 'no-store'/,

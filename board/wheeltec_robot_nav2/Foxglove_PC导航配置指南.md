@@ -346,3 +346,15 @@ gdb /opt/ros/humble/lib/rclcpp_components/component_container_isolated core.* -b
 - controller 掉帧严重（`Control loop missed 20Hz` 800 次/2.5min），板卡 CPU 吃紧。
 
 **下一步真正要做的是先升级 Nav2**，UAF 修好后才能安全调整 AMCL 参数；在此之前漂移只能靠频繁重发 initialpose + 减速运行缓解。
+
+---
+
+## 12. RViz 目标工具必须用 `2D Goal Pose`（2026-10-29）
+
+- `nav2_rviz_plugins/GoalTool`（界面上的 "Nav2 Goal"）在本项目**发不出目标**：
+  `/navigate_to_pose` 的 action client 里没有 `/rviz`，`/goal_pose` 也没有 rviz 发布者。
+- 已把 `rviz/wheeltec.rviz` 的工具从 `nav2_rviz_plugins/GoalTool` 换成
+  `rviz_default_plugins/SetGoal`（话题 `/goal_pose`），`bt_navigator` 直接订阅这个 topic。
+- 旧配置备份：`rviz/wheeltec.rviz.bak.20261029-acc-test`。
+- 精度测试节点 `acc_test` 只**旁听** `/goal_pose`（另见 HANDOFF_20261029 §3.4），
+  它不发目标、不发速度，改它不影响导航行为。

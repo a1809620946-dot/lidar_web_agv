@@ -302,7 +302,8 @@ class TestTeleopManager(unittest.TestCase):
         source = (
             Path(__file__).parents[1]
             / 'simple_follower_ros2'
-            / 'station_web.py'
+            / 'web_backend'
+            / 'app.py'
         )
         text = source.read_text(encoding='utf-8')
         handler_start = text.index('    async def teleop_socket')
@@ -328,7 +329,8 @@ class TestTeleopManager(unittest.TestCase):
         source = (
             Path(__file__).parents[1]
             / 'simple_follower_ros2'
-            / 'station_web.py'
+            / 'web_backend'
+            / 'app.py'
         )
         text = source.read_text(encoding='utf-8')
         task_handler = text[
@@ -347,7 +349,8 @@ class TestTeleopManager(unittest.TestCase):
         source = (
             Path(__file__).parents[1]
             / 'simple_follower_ros2'
-            / 'station_web.py'
+            / 'web_backend'
+            / 'app.py'
         )
         text = source.read_text(encoding='utf-8')
         module_handler = text[

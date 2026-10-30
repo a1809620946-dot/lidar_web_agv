@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#eef1ed">
   <title>S100 控制台</title>
-  <link rel="stylesheet" href="/static/app.css?v=20260728-2">
+  <link rel="stylesheet" href="/static/app.css?v=20261030-1">
+  <link rel="stylesheet" href="/static/workbench.css?v=20261030-1">
   <script type="importmap">
     { "imports": { "three": "/static/vendor/three.module.min.js" } }
   </script>
@@ -186,6 +187,9 @@
         </div>
       </section>
 
+      <section id="workbenchSection" class="workbench-section" hidden
+               aria-label="模式、地图、拓扑与任务工作台"></section>
+
       <section class="station-section" aria-labelledby="stationTitle">
         <div class="section-heading horizontal">
           <div>
@@ -254,8 +258,10 @@
       <button id="refreshLogButton" class="compact-button primary" type="button">刷新</button>
     </div>
   </dialog>
-  <script src="/static/app.js?v=20260728-2" defer></script>
-  <script src="/static/teleop.js?v=20260728-2" defer></script>
-  <script type="module" src="/static/visualization.js?v=20260728-2"></script>
+  <script src="/static/auth.js?v=20261030-1" defer></script>
+  <script src="/static/app.js?v=20261030-1" defer></script>
+  <script src="/static/workbench.js?v=20261030-1" defer></script>
+  <script src="/static/teleop.js?v=20261030-1" defer></script>
+  <script type="module" src="/static/visualization.js?v=20261030-1"></script>
 </body>
 </html>

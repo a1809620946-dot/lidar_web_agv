@@ -74,8 +74,12 @@ def main():
 
     command = [
         'ros2', 'launch', 'aruco_ros', 'single.launch.py',
-        'marker_size:=0.1', 'marker_id:=582',
+        'marker_size:=' + os.environ.get('ARUCO_MARKER_SIZE', '0.1'),
+        'marker_id:=' + os.environ.get('ARUCO_MARKER_ID', '582'),
     ]
+    print('[station_test] ArUco marker_size={} marker_id={}'.format(
+        os.environ.get('ARUCO_MARKER_SIZE', '0.1'),
+        os.environ.get('ARUCO_MARKER_ID', '582')))
     print('[station_test] Starting ArUco marker detection...')
     aruco_process = subprocess.Popen(command, start_new_session=True)
 

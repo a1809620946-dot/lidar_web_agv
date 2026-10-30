@@ -34,11 +34,15 @@ S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web �
 | NAV-only | 已包含 | 避免 Web 已启动硬件后，NAV 再次启动底盘和雷达。 |
 | Web 3D 可视化 | 已包含 | 地图、依据 URDF 变换配置的 S100 STL 模型、最多 360 个雷达点、AMCL 位姿、跟随和地图视角。 |
 | Web 手动驾驶 | 已包含 | 单客户端、低速、死人开关、300 ms 看门狗；只允许底盘在线且 NAV2 停止时使用。 |
+| 模式与 profile | 已包含（离线） | IDLE/MAPPING/LOCALIZATION/TOPOLOGY/LEGACY_NAV；SLAM、localization-only、可选 Nav2 独立 systemd 单元。 |
+| 角色与认证 | 已包含（离线） | viewer/operator/admin、HttpOnly 会话、CSRF/Origin/Host 校验；配置文件不进 Git。 |
+| 统一数据与地图 | 已包含（离线） | `s100_data` SQLite、地图 revision、图 revision、不可变任务快照、导入/导出/备份。 |
+| 拓扑与任务 | 已包含（离线） | 有向图校验、Dijkstra、路线预览、occupancy 走廊/旋转净空校验、WaypointPilot 任务快照。 |
+| 诊断与相机 | 已包含（离线） | 事件、资源、导出；独立低码率 MJPEG 服务，不阻塞控制入口。 |
 | PC 校时与 DDS 诊断 | 已包含 | 部署配置和工具在仓库中，计划任务/系统状态需在目标机安装。 |
-| 相机 Web 视频 | 未实现 | 已有低负载 MJPEG、硬件 H.264/WebRTC 的后续设计。 |
-| 整车安全与极端场景验收 | 未完成 | 本地功能测试不能替代板卡 DDS/CPU 和实车运动验收。 |
+| 整车安全与极端场景验收 | 未完成 | 本地功能测试不能替代板卡 DDS/CPU、浏览器流程和实车运动验收。 |
 
-当前审计仍有软件急停速度仲裁、NAV 回调代次隔离、无界命令队列等 P0 风险。Web 上的“急停”只能视为软件停止请求，不能替代车辆实体急停。详见 [稳定性与安全审计](docs/S100_AGV_AUDIT_2026-07-25.md)。
+P0–P4 代码骨架均已在仓库实现并完成离线测试，但**没有在板卡上执行 colcon build、systemd 实装、浏览器端到端或实车运动验收**。软件急停依然不能替代车辆实体急停。详见 [稳定性与安全审计](docs/S100_AGV_AUDIT_2026-07-25.md)。
 
 ## 系统架构
 
@@ -50,7 +54,9 @@ PC / 手机浏览器
           |
           v
 station-web.service
-  `-- station_web.py + StationController
+  `-- station_web.py（ROS 线程 + 组合根）
+        |-- web_backend: aiohttp / CommandBus / revisioned SharedStatus
+        |-- web_backend: SystemdGateway（固定白名单、可注入 runner）
         |-- /navigate_to_pose (Nav2 Action)
         |-- /cmd_vel (视觉精停和软件零速请求)
         |-- /aruco_single/marker
@@ -62,8 +68,15 @@ ROS 2 / DDS
   |-- s100-base.service: 底盘、里程计、TF
   |-- s100-lidar.service: 激光雷达 /scan
   |-- s100-camera.service: Astra 相机
+  |-- s100-aruco.service: 可选、独立的 ArUco 精停检测
   `-- 手工启动的 NAV2 + AMCL
 ```
+
+HTTP/WebSocket 线程只向有界 `CommandBus` 投递命令，只有 ROS spin 线程修改
+`StationController`。普通命令按 tick 限量消费，cancel/estop/reset 走独立
+高优先级通道。`SharedStatus` 只在业务字段变化时递增 revision，WebSocket 状态
+推送不再因为 `server_time` 持续刷新。ArUco 不再是 `station_web.py` 的子进程；
+它由可选的 `s100-aruco.service` 管理，Web 只观察 `/aruco_single/marker` 是否就绪。
 
 Web 不是通用 ROS 网关，也不引入 rosbridge 或 Foxglove Bridge。地图解析、STL 加载、坐标投影和 WebGL 渲染都在浏览器执行；板卡只保留最新一帧数据并限流发送，避免可视化挤占 ROS/DDS 资源。
 
@@ -76,7 +89,7 @@ S100_AGV/
 |   `-- wheeltec_robot_nav2/        ROS 包名 wheeltec_nav2，含 NAV2 参数和地图
 |-- config/                         PC/RViz 配置
 |-- deployment/
-|   |-- systemd/                    Web、底盘、雷达、相机服务及 sudoers
+|   |-- systemd/                    Web、底盘、雷达、相机、ArUco 服务及 sudoers
 |   `-- time-sync/                  板卡校时配置
 |-- pc/
 |   |-- diagnostics/                DDS/抓包及遗留远程操作工具，使用前审查
@@ -212,6 +225,11 @@ for file in \
   /etc/systemd/system/s100-base.service \
   /etc/systemd/system/s100-lidar.service \
   /etc/systemd/system/s100-camera.service \
+  /etc/systemd/system/s100-aruco.service \
+  /etc/systemd/system/s100-localization.service \
+  /etc/systemd/system/s100-slam.service \
+  /etc/systemd/system/s100-nav2.service \
+  /etc/systemd/system/s100-camera-stream.service \
   /etc/sudoers.d/s100-module-control; do
   if [ -e "$file" ]; then
     sudo cp -a "$file" "$backup_dir/"
@@ -223,13 +241,23 @@ sudo systemd-analyze verify \
   /tmp/s100-systemd/station-web.service \
   /tmp/s100-systemd/s100-base.service \
   /tmp/s100-systemd/s100-lidar.service \
-  /tmp/s100-systemd/s100-camera.service
+  /tmp/s100-systemd/s100-camera.service \
+  /tmp/s100-systemd/s100-aruco.service \
+  /tmp/s100-systemd/s100-localization.service \
+  /tmp/s100-systemd/s100-slam.service \
+  /tmp/s100-systemd/s100-nav2.service \
+  /tmp/s100-systemd/s100-camera-stream.service
 
 sudo install -o root -g root -m 0644 \
   /tmp/s100-systemd/station-web.service \
   /tmp/s100-systemd/s100-base.service \
   /tmp/s100-systemd/s100-lidar.service \
   /tmp/s100-systemd/s100-camera.service \
+  /tmp/s100-systemd/s100-aruco.service \
+  /tmp/s100-systemd/s100-localization.service \
+  /tmp/s100-systemd/s100-slam.service \
+  /tmp/s100-systemd/s100-nav2.service \
+  /tmp/s100-systemd/s100-camera-stream.service \
   /etc/systemd/system/
 
 sudo install -o root -g root -m 0440 \
@@ -241,14 +269,21 @@ sudo systemd-analyze verify \
   /etc/systemd/system/station-web.service \
   /etc/systemd/system/s100-base.service \
   /etc/systemd/system/s100-lidar.service \
-  /etc/systemd/system/s100-camera.service
+  /etc/systemd/system/s100-camera.service \
+  /etc/systemd/system/s100-aruco.service \
+  /etc/systemd/system/s100-localization.service \
+  /etc/systemd/system/s100-slam.service \
+  /etc/systemd/system/s100-nav2.service \
+  /etc/systemd/system/s100-camera-stream.service
 sudo systemctl daemon-reload
 sudo systemctl disable \
-  s100-base.service s100-lidar.service s100-camera.service
+  s100-base.service s100-lidar.service s100-camera.service s100-aruco.service \
+  s100-localization.service s100-slam.service s100-nav2.service \
+  s100-camera-stream.service
 sudo systemctl enable station-web.service
 ```
 
-只启用 `station-web.service`。上述 `disable` 没有使用 `--now`，只移除底盘、雷达和相机的开机启动链接，不会停止当前正在运行的进程；三个模块后续由操作者确认现场安全后按需启动。`station-web.service` 还要求系统存在 `systemd-journal` 组，并会在启动时拉起 `aruco_ros single.launch.py`；缺少 `aruco_ros` 会导致服务反复重启。
+只启用 `station-web.service`。上述 `disable` 没有使用 `--now`，只移除底盘、雷达、相机、ArUco、profile 和视频服务的开机启动链接，不会停止当前正在运行的进程；这些模块后续由操作者确认现场安全后按需启动。**ArUco 不再由 `station_web.py` 启动或监控**：需要视觉精停时，先启动相机，再执行 `sudo systemctl start s100-aruco.service`（或 `ros2 run simple_follower_ros2 aruco_service`）。ArUco 启动失败或崩溃只会影响精停就绪状态，不会拖垮 Web 控制入口；未运行时精停接口返回 `409`。profile 单元和视频服务同样按需启动，Web 只通过固定白名单或 readiness 观察它们。
 
 ### 5. 启动 Web 并做静态验收
 
@@ -272,7 +307,7 @@ http://192.168.100.1:8088
 
 ### 6. 启动底盘、雷达与 NAV2
 
-1. 在 Web 模块区启动 `base` 和 `lidar`。如果要让 A/B/C 完成完整的粗导航加视觉精停，`camera` 必须在粗导航成功前已经就绪；只观察地图/NAV 时可保持关闭，精停结束后也应关闭以降低图像和 ArUco 负载。
+1. 在 Web 模块区启动 `base` 和 `lidar`。如果要让 A/B/C 完成完整的粗导航加视觉精停，`camera` 必须在粗导航成功前已经就绪；只观察地图/NAV 时可保持关闭。需要精停时再单独执行 `sudo systemctl start s100-aruco.service`（或 `ros2 run simple_follower_ros2 aruco_service`），`station-web` 不会再代为启动；精停结束后应停止 ArUco 和相机以降低图像负载。
 2. 等待模块显示 `running` 且 `ready`。
 3. 在板卡验证雷达和 TF：
 
@@ -390,9 +425,80 @@ Web 地图解析器目前只支持二进制 PGM `P5` 且 `maxval=255`，对异�
 | `GET /api/modules/{name}/logs` | 获取最多 300 行、64 KiB 的服务日志。 |
 | `WS /ws/status` | 状态变化推送。 |
 | `WS /ws/visual` | 有界的雷达与 AMCL 位姿帧。 |
+| `WS /ws/map` | 建图模式下的最新 `/map` 栅格（单客户端、仅订阅时更新）。 |
 | `WS /ws/teleop` | 单客户端、带看门狗和限流的手动驾驶协议。 |
+| `POST /api/v1/auth/login` | 登录并签发 HttpOnly 会话；配置启用时必需。 |
+| `GET /api/v1/auth/session` | 当前用户、角色和 CSRF token。 |
+| `GET/POST /api/v1/maps` | 地图列表 / multipart 上传候选地图。 |
+| `POST /api/v1/maps/{id}/{revision}/activate` | 激活地图并使旧定位失效。 |
+| `GET/PUT /api/v1/graph` | 读取/保存当前活动地图的整图，PUT 必须带 `base_graph_revision`。 |
+| `POST /api/v1/routes/plan` | 编译并预览 A→B 路线；几何不安全时只返回预览标记。 |
+| `GET/POST /api/v1/missions` | 任务列表 / 创建并投递任务快照。 |
+| `POST /api/v1/missions/{id}/cancel` | 取消任务。 |
+| `POST /api/v1/localization/initial-pose` | 绑定活动地图/revision 的新初始位姿。 |
+| `GET /api/v1/profiles` | MAPPING/LOCALIZATION/TOPOLOGY/LEGACY_NAV profile 状态。 |
+| `POST /api/v1/profiles/{profile}/start` 或 `/stop` | 走固定 systemd 白名单切换 profile。 |
+| `GET /api/v1/events` | 事件查询。 |
+| `GET /api/v1/diagnostics` | 资源、模式、控制权状态。 |
+| `GET /api/v1/export`、`POST /api/v1/backup` | 导出数据快照 / 生成备份归档。 |
 
-这些控制接口目前没有认证，不应当作跨网络开放 API。
+兼容旧接口 `/api/*` 仍保留。启用认证后，除 `/api/v1/auth/login`、`/api/health` 和静态资源外均需要会话；修改请求还需要 `X-CSRF-Token` 和受信任的 `Origin`。不再有“无认证开放 API”的默认假设。
+
+## P1–P4 工作台、模式与现场数据
+
+### 认证与角色
+
+认证配置是板卡本地文件，不进入 Git。生成或更新管理员：
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/wheeltec_ros2/install/setup.bash
+python -m simple_follower_ros2.auth_tool set-user admin admin
+# 或安装后使用：auth_tool set-user admin admin
+```
+
+默认路径是 `~/.config/s100/auth.json`，权限 0600；可用 `STATION_AUTH_FILE` 指定。没有配置文件时 `STATION_AUTH_MODE` 默认为 `disabled`，`/api/v1/health` 会显示 `auth_enabled:false`。要强制登录，在 `station-web.service` 添加：
+
+```ini
+Environment=STATION_AUTH_MODE=required
+```
+
+角色：`viewer` 只读和软件急停；`operator` 可操作任务、拓扑、初始定位和手动驾驶；`admin` 可管理模块、profile、备份和急停复位。浏览器前端会读取会话并在修改请求中自动带 CSRF token。
+
+### 模式与 profile
+
+模式：`IDLE`、`MAPPING`、`LOCALIZATION`、`TOPOLOGY`、`LEGACY_NAV`。
+
+| 模式 | 单元 | 用途 |
+|---|---|---|
+| `MAPPING` | `s100-slam.service` | SLAM Toolbox + map saver，只允许建图和保存候选地图。 |
+| `LOCALIZATION` | `s100-localization.service` | map_server + AMCL，不含 planner/controller，不发布 `/cmd_vel`。 |
+| `TOPOLOGY` | 同 localization | 拓扑任务、WaypointPilot、精停。 |
+| `LEGACY_NAV` | `s100-nav2.service` | 旧 Nav2 模式；`waypoint_cycle` 默认不启动。 |
+
+先启动 `base` 和 `lidar`，再在 Web 工作台或 API 启动 profile。profile 单元只通过固定 sudo 白名单启停，命令在 `deployment/systemd/s100-module-control`。地图激活前 `LOCALIZATION` 单元会读取 `~/s100_data/exports/active_map.yaml`，因此首次使用必须先上传并激活地图。
+
+### 数据、地图与任务
+
+运行期现场数据默认在 `~/s100_data`，可用 `S100_DATA_DIR` 覆盖：
+
+```text
+s100_data/
+├── state.db                 SQLite：maps/graphs/nodes/edges/missions/events/settings
+├── maps/<id>/<revision>/    map.yaml + map.pgm（不可变）
+├── exports/active_map.yaml  当前活动地图描述
+└── backups/                 手动备份归档
+```
+
+建图流程：启动 base/lidar → 启动 MAPPING → 保存候选地图 → 停止 MAPPING → 激活候选地图 → 启动 LOCALIZATION/TOPOLOGY → 设置初始位姿 → 等待新的 AMCL 位姿 → 编辑拓扑 → 预览 A→B → 创建任务。
+
+地图激活会清空定位确认；初始位姿请求必须带活动地图 id、revision、x/y/yaw 和 `confirm:true`。只有激活和 `/initialpose` 之后的新 `/amcl_pose` 才会解锁任务，旧定位不能直接放行。
+
+图保存使用整图 + `base_graph_revision`；冲突返回 409。任务保存编译后的完整快照并绑定地图 revision、图 revision 和路线 hash。路线预检查包括节点旋转净空和逐段 occupancy 走廊，穿墙/unknown 路线只能预览、不能启动。旧 `stations.yaml` 可在已有活动地图且图为空时通过 `SiteStore.import_legacy_stations()` 只读导入为站点节点，边仍需人工确认。
+
+### 诊断与相机
+
+`GET /api/v1/events`、`GET /api/v1/diagnostics`、`GET /api/v1/export` 和 `POST /api/v1/backup` 提供事件、资源、导出和备份。`s100-camera-stream.service` 是可选的独立 MJPEG 服务，默认读取 `/camera/color/image_raw/compressed`，端口 8090，最多 2 个客户端；没有客户端时不解码/不编码。它和控制 Web、StationController 不在同一进程，视频卡顿不能阻塞控制入口。
 
 ## 日常开发与部署
 
@@ -413,8 +519,11 @@ python -m py_compile board\simple_follower_ros2\simple_follower_ros2\station_web
 node --check board\simple_follower_ros2\simple_follower_ros2\web\app.js
 node --check board\simple_follower_ros2\simple_follower_ros2\web\teleop.js
 node --check board\simple_follower_ros2\simple_follower_ros2\web\visualization.js
+node --check board\simple_follower_ros2\simple_follower_ros2\web\workbench.js
+node --check board\simple_follower_ros2\simple_follower_ros2\web\auth.js
 Push-Location board\simple_follower_ros2
-python -m unittest test.test_teleop
+python -m pytest test -q --ignore=test\test_flake8.py --ignore=test\test_pep257.py --ignore=test\test_copyright.py
+node --test test\test_teleop_frontend.mjs test\test_teleop_runtime.mjs
 Pop-Location
 ```
 
@@ -454,7 +563,7 @@ find /tmp/s100-restore-check -maxdepth 2 -type f | head
 
 | 现象 | 优先检查 |
 |---|---|
-| Web 服务反复重启 | `journalctl -u station-web.service`；检查 `aruco_ros` 和 Python 依赖。 |
+| Web 服务反复重启 | `journalctl -u station-web.service`；检查 Python/ROS 依赖。ArUco 问题单独看 `journalctl -u s100-aruco.service`，不再拖垮 Web。 |
 | 页面无法打开 | `systemctl status station-web.service`、`ss -ltn`、AP 地址和防火墙。 |
 | 模块操作提示权限失败 | `sudo visudo -cf /etc/sudoers.d/s100-module-control`，核对 sudoers 与 unit 名称。 |
 | 地图可见但没有雷达点 | `ros2 topic info /scan`，检查雷达服务和 QoS。 |
@@ -471,11 +580,11 @@ find /tmp/s100-restore-check -maxdepth 2 -type f | head
 
 ## 安全、稳定性与许可
 
-- 实体急停是最终安全层；当前 Web 软件停止请求没有速度仲裁器，不能保证独占 `/cmd_vel`。
-- 板卡当前没有 `twist_mux`；Web 手动驾驶只允许在 NAV2 未运行时使用，测试期间不得启动其他 `/cmd_vel` 发布者。
+- 实体急停是最终安全层；ControlArbiter 只约束 Web 侧的运动所有者，板卡仍没有 `twist_mux`，软件停止请求不能保证在驱动层独占 `/cmd_vel`。
+- 板卡当前没有 `twist_mux`；Web 手动驾驶只允许在 NAV2 未运行时使用，测试期间不得启动其他 `/cmd_vel` 发布者。profile 隔离和发布者计数只降低风险，不能替代硬件安全回路。
 - 不允许无人值守运动测试。NAV、精停、服务重启和任何 `/cmd_vel` 测试都需要现场看护。
 - `pc/diagnostics/` 中的遗留工具包含远程启动、强制结束 ROS 进程和抓包能力，不是纯只读监视器；活动车辆上禁止使用其 start/kill 快捷操作，抓包和日志不得提交仓库。
-- Web 控制面无认证，只能运行在受信任隔离 AP；复位停止状态尤其不能暴露给未授权客户端。
+- 认证配置未创建时 Web 仍会以 `auth_enabled:false` 启动，只能运行在受信任隔离 AP；生产部署应执行 `auth_tool set-user` 并设置 `STATION_AUTH_MODE=required`。复位停止状态只能给 admin。
 - 可视化优先级低于底盘、雷达、定位、NAV2 和 DDS 稳定性。不要提高队列深度、改成可靠扫描传输或启动全话题桥来追求显示效果。
 - 未经批准不要向公开远程仓库提交现场地图、日志、抓包或相机图像。
 - 仓库目前没有根级 `LICENSE`，部分厂商源码、模型资产和 ROS 包许可证字段仍待确认；不要仅凭本 README 推定可自由再分发全部内容。
@@ -487,4 +596,5 @@ find /tmp/s100-restore-check -maxdepth 2 -type f | head
 - [Web 3D 可视化指南（2026-07-23）](docs/WEB_3D_VISUALIZATION.md)：设计背景；资源打包、地图 yaw 和模型边界以总技术文档为准。
 - [当前状态（2026-07-23）](docs/CURRENT_STATE.md)：历史快照，其中“雷达为下一任务”已不再是当前状态。
 - [稳定性与安全审计](docs/S100_AGV_AUDIT_2026-07-25.md)：已发现问题、测试结果和优先级。
+- [P1–P4 工作台实现说明](docs/P1_P4_WORKBENCH.md)：模式/profile、认证、数据、拓扑任务、诊断相机和离线验收边界。
 - [传感器可视化交接](docs/HANDOFF_2026-07-23_SENSOR_VISUALIZATION.md)：雷达和相机方案背景。

@@ -272,6 +272,12 @@ function renderStatus(status) {
 }
 
 async function api(path, options = {}) {
+  if (window.s100Api) {
+    return window.s100Api(path, {
+      ...options,
+      method: options.method ?? "POST",
+    });
+  }
   const response = await fetch(path, {
     method: options.method ?? "POST",
     headers: { "Content-Type": "application/json" },

@@ -1,4 +1,4 @@
-from setuptools import setup
+from setuptools import find_packages, setup
 
 package_name = 'simple_follower_ros2'
 data_files = []
@@ -11,13 +11,14 @@ data_files.append(('share/' + package_name, ['launch/adjust_hsv.launch.py']))
 data_files.append(('share/' + package_name, ['launch/aruco_follower.launch.py']))
 data_files.append(('share/' + package_name, ['launch/radar_follower.launch.py']))
 data_files.append(('share/' + package_name, ['launch/radar_tracker.launch.py']))
+data_files.append(('share/' + package_name, ['launch/acc_test.launch.py']))
 
 data_files.append(('share/' + package_name, ['package.xml']))
 
 setup(
     name=package_name,
     version='0.0.0',
-    packages=[package_name],
+    packages=find_packages(exclude=['test', 'test.*']),
     data_files=data_files,
     install_requires=['setuptools', 'launch', 'aiohttp'],
     package_data={package_name: [
@@ -47,9 +48,16 @@ setup(
             'radarTracker = simple_follower_ros2.radarTracker:main',
             'line_follow_model = simple_follower_ros2.line_follow_model:main',
             'station_demo = simple_follower_ros2.station_demo:main',
+            'route_teach = simple_follower_ros2.route_teach:main',
+            'route_runner = simple_follower_ros2.route_runner:main',
+            'pose_capture = simple_follower_ros2.pose_capture:main',
+            'acc_test = simple_follower_ros2.acc_test:main',
+            'station_teach = simple_follower_ros2.station_teach:main',
             'station_test = simple_follower_ros2.station_test:main',
             'station_web = simple_follower_ros2.station_web:main',
-    
+            'aruco_service = simple_follower_ros2.aruco_service:main',
+            'auth_tool = simple_follower_ros2.auth_tool:main',
+            'camera_stream = simple_follower_ros2.camera_stream:main',
         ],
     },
 )

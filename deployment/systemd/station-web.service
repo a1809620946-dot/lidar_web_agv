@@ -14,6 +14,7 @@ Environment=PYTHONUNBUFFERED=1
 Environment=STATION_TELEOP_OUTPUT=enabled
 Environment=STATION_TELEOP_LINEAR_SPEED=0.10
 Environment=STATION_TELEOP_ANGULAR_SPEED=0.35
+Environment=STATION_AUTH_FILE=/home/wheeltec/.config/s100/auth.json
 ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && exec ros2 run simple_follower_ros2 station_web'
 Restart=always
 RestartSec=2

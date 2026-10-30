@@ -4,6 +4,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch_ros.actions import Node
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 
@@ -42,10 +43,16 @@ def generate_launch_description():
             'params',
             default_value=param_file,
             description='Full path to param file to load'),
+        DeclareLaunchArgument(
+            'start_waypoint_cycle',
+            default_value='False',
+            description='Legacy cyclic waypoint follower; off by default.'),
         Node(
             name='waypoint_cycle',
             package='nav2_waypoint_cycle',
             executable='nav2_waypoint_cycle',
+            condition=IfCondition(
+                LaunchConfiguration('start_waypoint_cycle')),
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -54,7 +61,7 @@ def generate_launch_description():
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 [wheeltec_launch_dir, '/turn_on_wheeltec_robot.launch.py']),
-            launch_arguments={'carto_slam': 'false','robot_nav':'true'}.items(),
+            launch_arguments={'carto_slam': 'False','robot_nav':'true'}.items(),
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(

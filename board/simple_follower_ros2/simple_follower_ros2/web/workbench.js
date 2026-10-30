@@ -1,0 +1,970 @@
+/* Mode/map/topology/mission/diagnostics workbench. */
+(function buildWorkbench() {
+  const root = document.querySelector("#workbenchSection");
+  if (!root) return;
+  root.hidden = false;
+  root.innerHTML = `
+    <div class="workbench-head">
+      <div>
+        <span class="eyebrow">一体化工作台</span>
+        <h2>模式、地图、拓扑与任务</h2>
+      </div>
+      <div class="workbench-mode">
+        <span id="wbMode">IDLE</span>
+        <span id="wbProfile">无 profile</span>
+        <span id="wbRole">viewer</span>
+      </div>
+    </div>
+    <nav class="workbench-tabs" role="tablist">
+      <button data-wb-tab="mapping" class="is-selected" type="button">建图与地图</button>
+      <button data-wb-tab="topology" type="button">拓扑编辑器</button>
+      <button data-wb-tab="missions" type="button">任务</button>
+      <button data-wb-tab="diagnostics" type="button">诊断</button>
+    </nav>
+    <p id="wbMessage" class="workbench-message" role="status"></p>
+
+    <section data-wb-panel="mapping" class="workbench-panel">
+      <div class="workbench-columns">
+        <div class="workbench-card">
+          <h3>Profile</h3>
+          <div id="wbProfiles" class="profile-list"></div>
+          <h3>保存候选地图</h3>
+          <form id="wbSaveMapForm" class="inline-form">
+            <input id="wbSaveMapName" placeholder="地图名称，例如 warehouse" required>
+            <button class="compact-button primary" type="submit">保存当前 SLAM 地图</button>
+          </form>
+          <p class="hint">仅 MAPPING 模式可用；保存后是 candidate，必须校验并激活。</p>
+          <h3>上传地图</h3>
+          <form id="wbUploadForm" class="stack-form">
+            <input id="wbUploadName" placeholder="地图名称">
+            <label>map.yaml<input id="wbUploadYaml" type="file" accept=".yaml,.yml" required></label>
+            <label>map.pgm<input id="wbUploadPgm" type="file" accept=".pgm" required></label>
+            <button class="compact-button primary" type="submit">上传候选地图</button>
+          </form>
+        </div>
+        <div class="workbench-card">
+          <h3>地图版本</h3>
+          <div id="wbMapList" class="map-list"></div>
+          <h3>实时 /map</h3>
+          <canvas id="wbLiveMap" width="480" height="360"></canvas>
+          <p id="wbLiveMapStatus" class="hint">等待 SLAM / map_server</p>
+        </div>
+      </div>
+    </section>
+
+    <section data-wb-panel="topology" class="workbench-panel" hidden>
+      <div class="workbench-toolbar">
+        <button class="compact-button is-selected" data-wb-tool="select" type="button">选择</button>
+        <button class="compact-button" data-wb-tool="add" type="button">添加节点</button>
+        <button class="compact-button" data-wb-tool="connect" type="button">连接有向边</button>
+        <button class="compact-button" id="wbGraphSave" type="button">保存图</button>
+        <button class="compact-button" id="wbGraphReload" type="button">重新加载</button>
+        <button class="compact-button" id="wbImportLegacy" type="button">导入旧站点</button>
+        <span id="wbGraphInfo" class="hint"></span>
+      </div>
+      <div class="topology-layout">
+        <canvas id="wbGraphCanvas" width="760" height="520"
+                aria-label="拓扑图编辑画布"></canvas>
+        <div class="workbench-card inspector">
+          <h3>节点属性</h3>
+          <p id="wbNodeHint" class="hint">选择一个节点</p>
+          <form id="wbNodeForm" class="stack-form" hidden>
+            <label>ID<input id="wbNodeId" required></label>
+            <label>标签<input id="wbNodeLabel"></label>
+            <label>类型
+              <select id="wbNodeKind"><option value="station">station</option><option value="junction">junction</option></select>
+            </label>
+            <label>X<input id="wbNodeX" type="number" step="0.01" required></label>
+            <label>Y<input id="wbNodeY" type="number" step="0.01" required></label>
+            <label>终点朝向 yaw<input id="wbNodeYaw" type="number" step="0.01"></label>
+            <label>精停方式
+              <select id="wbNodeDock"><option value="">默认</option><option value="nav">nav</option><option value="aruco">aruco</option></select>
+            </label>
+            <label>精停距离 m<input id="wbNodeDockDistance" type="number" step="0.01"></label>
+            <label class="checkbox-row"><input id="wbNodeEnabled" type="checkbox" checked>启用</label>
+            <div class="button-row">
+              <button class="compact-button primary" type="submit">应用</button>
+              <button class="compact-button danger" id="wbNodeDelete" type="button">删除节点</button>
+            </div>
+          </form>
+        </div>
+      </div>
+      <p class="hint">边是有向直线；需要反向请单独添加。保存前后端会校验 ID、端点、自环、重复边和过短边。</p>
+    </section>
+
+    <section data-wb-panel="missions" class="workbench-panel" hidden>
+      <div class="workbench-card">
+        <div class="mission-form">
+          <label>起点<select id="wbStartNode"></select></label>
+          <label>终点<select id="wbGoalNode"></select></label>
+          <button class="compact-button primary" id="wbPlanRoute" type="button">预览路线</button>
+          <button class="compact-button" id="wbCreateMission" type="button">创建并启动</button>
+          <button class="compact-button" id="wbCancelMission" type="button">取消当前任务</button>
+        </div>
+        <pre id="wbPlan" class="plan-output">选择起点和终点后预览。</pre>
+      </div>
+      <div class="workbench-card">
+        <h3>任务历史</h3>
+        <div id="wbMissionList" class="mission-list"></div>
+      </div>
+      <div class="workbench-card">
+        <h3>初始定位（切图后必须）</h3>
+        <form id="wbPoseForm" class="inline-form">
+          <input id="wbPoseX" type="number" step="0.01" placeholder="x" required>
+          <input id="wbPoseY" type="number" step="0.01" placeholder="y" required>
+          <input id="wbPoseYaw" type="number" step="0.01" placeholder="yaw" required>
+          <button class="compact-button primary" type="submit">发布并确认</button>
+        </form>
+      </div>
+    </section>
+
+    <section data-wb-panel="diagnostics" class="workbench-panel" hidden>
+      <div class="workbench-columns">
+        <div class="workbench-card">
+          <h3>资源</h3>
+          <pre id="wbResources" class="plan-output">加载中</pre>
+          <button class="compact-button" id="wbRefreshDiagnostics" type="button">刷新</button>
+          <button class="compact-button" id="wbLogout" type="button" hidden>退出登录</button>
+        </div>
+        <div class="workbench-card">
+          <h3>事件</h3>
+          <div id="wbEvents" class="event-list"></div>
+        </div>
+      </div>
+    </section>`;
+
+  const state = {
+    tab: "mapping",
+    profile: null,
+    graph: null,
+    map: null,
+    maps: [],
+    image: null,
+    imageKey: "",
+    tool: "select",
+    selected: null,
+    connectFrom: null,
+    plan: null,
+    status: null,
+    counter: 1,
+  };
+
+  const el = (id) => document.getElementById(id);
+
+  function setMessage(text, isError = false) {
+    const node = el("wbMessage");
+    node.textContent = text || "";
+    node.classList.toggle("error", Boolean(isError));
+  }
+
+  async function api(path, options = {}) {
+    if (window.s100Api) return window.s100Api(path, options);
+    const response = await fetch(path, {
+      method: options.method || "GET",
+      headers: options.body ? { "Content-Type": "application/json" } : {},
+      body: options.body ? JSON.stringify(options.body) : undefined,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.message || response.status);
+    return payload;
+  }
+
+  function setTab(tab) {
+    state.tab = tab;
+    document.querySelectorAll("[data-wb-tab]").forEach((button) => {
+      button.classList.toggle("is-selected", button.dataset.wbTab === tab);
+    });
+    document.querySelectorAll("[data-wb-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.wbPanel !== tab;
+    });
+    if (tab === "topology") drawGraph();
+  }
+
+  document.querySelectorAll("[data-wb-tab]").forEach((button) => {
+    button.addEventListener("click", () => setTab(button.dataset.wbTab));
+  });
+
+  function updateStatusHeader(status) {
+    state.status = status;
+    el("wbMode").textContent = status.mode || "IDLE";
+    el("wbProfile").textContent = status.profile || "无 profile";
+    el("wbRole").textContent = window.S100_AUTH?.role || "viewer";
+    if (status.pose_required && !status.pose_confirmed) {
+      setMessage("地图已切换：需要发布新的初始定位并等待 AMCL 位姿。", false);
+    }
+  }
+
+  window.addEventListener("s100:status-update", (event) => {
+    if (event.detail?.status) updateStatusHeader(event.detail.status);
+  });
+  window.addEventListener("s100:auth", (event) => {
+    const role = event.detail?.role || "viewer";
+    el("wbRole").textContent = role;
+    el("wbLogout").hidden = !event.detail?.enabled;
+  });
+
+  function drawLiveMap(frame) {
+    const canvas = el("wbLiveMap");
+    if (!canvas || !frame) return;
+    const context = canvas.getContext("2d");
+    const source = document.createElement("canvas");
+    source.width = frame.width;
+    source.height = frame.height;
+    const sourceContext = source.getContext("2d");
+    const image = sourceContext.createImageData(frame.width, frame.height);
+    for (let index = 0; index < frame.data.length; index += 1) {
+      const value = frame.data[index];
+      const shade = value === 0 ? 245 : (value === 100 ? 25 : 128);
+      image.data[index * 4] = shade;
+      image.data[index * 4 + 1] = shade;
+      image.data[index * 4 + 2] = shade;
+      image.data[index * 4 + 3] = 255;
+    }
+    // The /map data is bottom-up; draw it flipped so north is up.
+    const flipped = document.createElement("canvas");
+    flipped.width = frame.width;
+    flipped.height = frame.height;
+    const flippedContext = flipped.getContext("2d");
+    sourceContext.putImageData(image, 0, 0);
+    flippedContext.translate(0, frame.height);
+    flippedContext.scale(1, -1);
+    flippedContext.drawImage(source, 0, 0);
+
+    const scale = Math.min(
+      canvas.width / frame.width, canvas.height / frame.height);
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#101814";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(
+      flipped,
+      (canvas.width - frame.width * scale) / 2,
+      (canvas.height - frame.height * scale) / 2,
+      frame.width * scale,
+      frame.height * scale,
+    );
+    el("wbLiveMapStatus").textContent =
+      `seq ${frame.seq} · ${frame.width}×${frame.height} · ` +
+      `${Number(frame.resolution).toFixed(3)} m/px`;
+  }
+
+  function connectMapSocket() {
+    if (!("WebSocket" in window)) return;
+    const protocol = location.protocol === "https:" ? "wss" : "ws";
+    const socket = new WebSocket(`${protocol}://${location.host}/ws/map`);
+    socket.addEventListener("message", (event) => {
+      try {
+        const frame = JSON.parse(event.data);
+        if (frame.type === "map") drawLiveMap(frame);
+      } catch (error) {
+        el("wbLiveMapStatus").textContent = "地图数据解析失败";
+      }
+    });
+    socket.addEventListener("close", () => {
+      el("wbLiveMapStatus").textContent = "地图流断开，5 秒后重连";
+      setTimeout(connectMapSocket, 5000);
+    });
+    socket.addEventListener("error", () => socket.close());
+  }
+
+  async function refreshMaps(forceGraph = false) {
+    try {
+      const payload = await api("/api/v1/maps");
+      state.maps = payload.maps || [];
+      state.active = payload.active || null;
+      renderMaps();
+      const key = state.active
+        ? `${state.active.id}:${state.active.revision}` : "";
+      if (state.active && (forceGraph || key !== state.graphKey)) {
+        state.graphKey = key;
+        await loadGraph();
+      }
+    } catch (error) {
+      if (error.status !== 409) setMessage(error.message, true);
+    }
+  }
+
+  function renderMaps() {
+    const list = el("wbMapList");
+    list.replaceChildren();
+    if (!state.maps.length) {
+      const empty = document.createElement("p");
+      empty.className = "hint";
+      empty.textContent = "还没有导入地图。";
+      list.append(empty);
+      return;
+    }
+    for (const map of state.maps) {
+      const item = document.createElement("article");
+      item.className = "map-item";
+      item.dataset.active = String(Boolean(map.active));
+      const title = document.createElement("strong");
+      title.textContent = `${map.name} · r${map.revision}`;
+      const detail = document.createElement("span");
+      detail.textContent = `${map.status} · ${Number(map.resolution).toFixed(3)} m/px`;
+      const button = document.createElement("button");
+      button.className = "compact-button";
+      button.type = "button";
+      button.textContent = map.active ? "活动地图" : "激活";
+      button.disabled = Boolean(map.active) ||
+        !["admin", "operator"].includes(window.S100_AUTH?.role || "admin");
+      button.addEventListener("click", async () => {
+        try {
+          await api(`/api/v1/maps/${map.id}/${map.revision}/activate`, {
+            method: "POST",
+            body: {},
+          });
+          setMessage(`已激活 ${map.name} r${map.revision}，请重新初始定位`);
+          await refreshMaps(true);
+        } catch (error) {
+          setMessage(error.message, true);
+        }
+      });
+      item.append(title, detail, button);
+      list.append(item);
+    }
+  }
+
+  function parsePgmMap(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let index = 0;
+    const tokens = [];
+    function skipSpace() {
+      while (index < bytes.length) {
+        const byte = bytes[index];
+        if (byte === 35) {
+          while (index < bytes.length && bytes[index] !== 10) index += 1;
+        } else if (byte === 32 || byte === 9 || byte === 10 || byte === 13) {
+          index += 1;
+        } else {
+          break;
+        }
+      }
+    }
+    function readToken() {
+      skipSpace();
+      const start = index;
+      while (index < bytes.length &&
+             ![32, 9, 10, 13, 35].includes(bytes[index])) index += 1;
+      return new TextDecoder().decode(bytes.slice(start, index));
+    }
+    while (tokens.length < 4) tokens.push(readToken());
+    if (tokens[0] !== "P5") throw new Error("只支持 P5 PGM");
+    const width = Number(tokens[1]);
+    const height = Number(tokens[2]);
+    if (!width || !height) throw new Error("PGM 尺寸无效");
+    if (bytes[index] === 13) index += 1;
+    if (bytes[index] === 10) index += 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    const image = context.createImageData(width, height);
+    for (let offset = 0; offset < width * height; offset += 1) {
+      const value = bytes[index + offset] ?? 255;
+      image.data[offset * 4] = value;
+      image.data[offset * 4 + 1] = value;
+      image.data[offset * 4 + 2] = value;
+      image.data[offset * 4 + 3] = 255;
+    }
+    context.putImageData(image, 0, 0);
+    return canvas;
+  }
+
+  async function loadMapImage() {
+    if (!state.active) return;
+    const key = `${state.active.id}:${state.active.revision}`;
+    if (state.imageKey === key) return;
+    try {
+      const response = await fetch(
+        `/api/v1/maps/${state.active.id}/${state.active.revision}/image`,
+        { cache: "no-store" });
+      if (!response.ok) throw new Error("地图图像不可用");
+      state.image = parsePgmMap(await response.arrayBuffer());
+      state.imageKey = key;
+      drawGraph();
+    } catch (error) {
+      state.image = null;
+      setMessage(error.message, true);
+    }
+  }
+
+  function mapTransform() {
+    const canvas = el("wbGraphCanvas");
+    if (!state.image || !state.active) {
+      return { scale: 30, offsetX: 30, offsetY: 30, width: 0, height: 0 };
+    }
+    const scale = Math.min(
+      (canvas.width - 40) / state.image.width,
+      (canvas.height - 40) / state.image.height,
+    );
+    return {
+      scale,
+      offsetX: (canvas.width - state.image.width * scale) / 2,
+      offsetY: (canvas.height - state.image.height * scale) / 2,
+      width: state.image.width,
+      height: state.image.height,
+    };
+  }
+
+  function worldToCanvas(x, y) {
+    if (!state.active) return { x: 0, y: 0 };
+    const transform = mapTransform();
+    const col = (x - state.active.origin_x) / state.active.resolution;
+    const row = (y - state.active.origin_y) / state.active.resolution;
+    return {
+      x: transform.offsetX + col * transform.scale,
+      y: transform.offsetY + (transform.height - row) * transform.scale,
+    };
+  }
+
+  function canvasToWorld(px, py) {
+    if (!state.active || !state.image) return null;
+    const transform = mapTransform();
+    const col = (px - transform.offsetX) / transform.scale;
+    const row = transform.height - (py - transform.offsetY) / transform.scale;
+    return {
+      x: state.active.origin_x + col * state.active.resolution,
+      y: state.active.origin_y + row * state.active.resolution,
+    };
+  }
+
+  function drawGraph() {
+    const canvas = el("wbGraphCanvas");
+    const context = canvas.getContext("2d");
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#101814";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    if (!state.image) {
+      context.fillStyle = "#94a89c";
+      context.font = "14px sans-serif";
+      context.fillText("等待活动地图与图数据", 24, 32);
+    } else {
+      const transform = mapTransform();
+      context.globalAlpha = 0.55;
+      context.drawImage(
+        state.image, transform.offsetX, transform.offsetY,
+        transform.width * transform.scale, transform.height * transform.scale);
+      context.globalAlpha = 1;
+    }
+    if (!state.graph) return;
+    const nodes = new Map(state.graph.nodes.map((node) => [node.id, node]));
+    for (const edge of state.graph.edges) {
+      const from = nodes.get(edge.from_node);
+      const to = nodes.get(edge.to_node);
+      if (!from || !to) continue;
+      const a = worldToCanvas(from.x, from.y);
+      const b = worldToCanvas(to.x, to.y);
+      context.strokeStyle = edge.enabled ? "#d9e8df" : "#53635a";
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(a.x, a.y);
+      context.lineTo(b.x, b.y);
+      context.stroke();
+      const angle = Math.atan2(b.y - a.y, b.x - a.x);
+      context.beginPath();
+      context.moveTo(b.x, b.y);
+      context.lineTo(b.x - 10 * Math.cos(angle - 0.4),
+        b.y - 10 * Math.sin(angle - 0.4));
+      context.lineTo(b.x - 10 * Math.cos(angle + 0.4),
+        b.y - 10 * Math.sin(angle + 0.4));
+      context.closePath();
+      context.fillStyle = edge.enabled ? "#d9e8df" : "#53635a";
+      context.fill();
+    }
+    if (state.plan?.route?.points) {
+      context.strokeStyle = "#f6c85f";
+      context.lineWidth = 3;
+      context.beginPath();
+      state.plan.route.points.forEach((point, index) => {
+        const position = worldToCanvas(point.x, point.y);
+        if (index === 0) context.moveTo(position.x, position.y);
+        else context.lineTo(position.x, position.y);
+      });
+      context.stroke();
+    }
+    for (const node of state.graph.nodes) {
+      const position = worldToCanvas(node.x, node.y);
+      context.beginPath();
+      context.arc(position.x, position.y, 8, 0, Math.PI * 2);
+      context.fillStyle = node.enabled
+        ? (node.kind === "station" ? "#5fb38a" : "#8bb8d8")
+        : "#65736b";
+      context.fill();
+      if (state.selected?.type === "node" &&
+          state.selected.node.id === node.id) {
+        context.strokeStyle = "#f6c85f";
+        context.lineWidth = 3;
+        context.stroke();
+      }
+      context.fillStyle = "#eef1ed";
+      context.font = "12px sans-serif";
+      context.fillText(node.label || node.id, position.x + 10, position.y - 8);
+    }
+  }
+
+  async function loadGraph() {
+    try {
+      const payload = await api("/api/v1/graph");
+      state.graph = payload.graph;
+      state.map = payload.map;
+      el("wbGraphInfo").textContent =
+        `图 revision ${payload.graph.graph_revision} · ` +
+        `${payload.graph.nodes.length} 节点 / ${payload.graph.edges.length} 边`;
+      fillNodeSelects();
+      await loadMapImage();
+      drawGraph();
+    } catch (error) {
+      if (error.status !== 409) setMessage(error.message, true);
+    }
+  }
+
+  function fillNodeSelects() {
+    const stations = (state.graph?.nodes || [])
+      .filter((node) => node.kind === "station" && node.enabled);
+    for (const id of ["wbStartNode", "wbGoalNode"]) {
+      const select = el(id);
+      select.replaceChildren();
+      for (const node of stations) {
+        const option = document.createElement("option");
+        option.value = node.id;
+        option.textContent = `${node.label || node.id} (${node.id})`;
+        select.append(option);
+      }
+      if (stations.length > 1 && id === "wbGoalNode") select.selectedIndex = 1;
+    }
+  }
+
+  function nearestNode(px, py) {
+    if (!state.graph) return null;
+    let best = null;
+    let distance = 14;
+    for (const node of state.graph.nodes) {
+      const position = worldToCanvas(node.x, node.y);
+      const current = Math.hypot(position.x - px, position.y - py);
+      if (current < distance) {
+        best = node;
+        distance = current;
+      }
+    }
+    return best;
+  }
+
+  el("wbGraphCanvas").addEventListener("click", (event) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const px = (event.clientX - rect.left) * event.currentTarget.width / rect.width;
+    const py = (event.clientY - rect.top) * event.currentTarget.height / rect.height;
+    if (state.tool === "add") {
+      const world = canvasToWorld(px, py);
+      if (!world || !state.graph) {
+        setMessage("先激活地图并加载图", true);
+        return;
+      }
+      const node = {
+        id: `n${state.counter++}`,
+        kind: "station",
+        label: "",
+        x: Number(world.x.toFixed(2)),
+        y: Number(world.y.toFixed(2)),
+        approach_yaw: null,
+        dock_mode: null,
+        dock_distance: null,
+        enabled: true,
+      };
+      state.graph.nodes.push(node);
+      selectNode(node);
+      drawGraph();
+      return;
+    }
+    if (state.tool === "connect") {
+      const node = nearestNode(px, py);
+      if (!node) return;
+      if (!state.connectFrom) {
+        state.connectFrom = node.id;
+        setMessage(`已选择起点 ${node.id}，再点击终点`);
+        return;
+      }
+      if (state.connectFrom !== node.id) {
+        const exists = state.graph.edges.some((edge) =>
+          edge.from_node === state.connectFrom && edge.to_node === node.id);
+        if (!exists) {
+          state.graph.edges.push({
+            id: `e${state.counter++}`,
+            from_node: state.connectFrom,
+            to_node: node.id,
+            enabled: true,
+          });
+        }
+      }
+      state.connectFrom = null;
+      drawGraph();
+      return;
+    }
+    const node = nearestNode(px, py);
+    if (node) selectNode(node);
+    else {
+      state.selected = null;
+      el("wbNodeForm").hidden = true;
+      drawGraph();
+    }
+  });
+
+  function selectNode(node) {
+    state.selected = { type: "node", node };
+    el("wbNodeForm").hidden = false;
+    el("wbNodeHint").textContent = `节点 ${node.id}`;
+    el("wbNodeId").value = node.id;
+    el("wbNodeLabel").value = node.label || "";
+    el("wbNodeKind").value = node.kind;
+    el("wbNodeX").value = node.x;
+    el("wbNodeY").value = node.y;
+    el("wbNodeYaw").value =
+      node.approach_yaw === null || node.approach_yaw === undefined
+        ? "" : node.approach_yaw;
+    el("wbNodeDock").value = node.dock_mode || "";
+    el("wbNodeDockDistance").value =
+      node.dock_distance === null || node.dock_distance === undefined
+        ? "" : node.dock_distance;
+    el("wbNodeEnabled").checked = Boolean(node.enabled);
+    drawGraph();
+  }
+
+  el("wbNodeForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!state.selected) return;
+    const node = state.selected.node;
+    const previousId = node.id;
+    const nextId = el("wbNodeId").value.trim();
+    node.id = nextId;
+    if (previousId !== nextId) {
+      for (const edge of state.graph.edges) {
+        if (edge.from_node === previousId) edge.from_node = nextId;
+        if (edge.to_node === previousId) edge.to_node = nextId;
+      }
+    }
+    node.label = el("wbNodeLabel").value.trim();
+    node.kind = el("wbNodeKind").value;
+    node.x = Number(el("wbNodeX").value);
+    node.y = Number(el("wbNodeY").value);
+    const yaw = el("wbNodeYaw").value;
+    node.approach_yaw = yaw === "" ? null : Number(yaw);
+    node.dock_mode = el("wbNodeDock").value || null;
+    const distance = el("wbNodeDockDistance").value;
+    node.dock_distance = distance === "" ? null : Number(distance);
+    node.enabled = el("wbNodeEnabled").checked;
+    fillNodeSelects();
+    drawGraph();
+  });
+
+  el("wbNodeDelete").addEventListener("click", () => {
+    if (!state.selected) return;
+    const id = state.selected.node.id;
+    state.graph.nodes = state.graph.nodes.filter((node) => node.id !== id);
+    state.graph.edges = state.graph.edges.filter((edge) =>
+      edge.from_node !== id && edge.to_node !== id);
+    state.selected = null;
+    el("wbNodeForm").hidden = true;
+    fillNodeSelects();
+    drawGraph();
+  });
+
+  document.querySelectorAll("[data-wb-tool]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.tool = button.dataset.wbTool;
+      state.connectFrom = null;
+      document.querySelectorAll("[data-wb-tool]").forEach((item) => {
+        item.classList.toggle("is-selected", item === button);
+      });
+    });
+  });
+
+  el("wbGraphSave").addEventListener("click", async () => {
+    if (!state.graph) return;
+    try {
+      const saved = await api("/api/v1/graph", {
+        method: "PUT",
+        body: {
+          base_graph_revision: state.graph.graph_revision,
+          graph: {
+            ...state.graph,
+            graph_revision: state.graph.graph_revision,
+          },
+        },
+      });
+      state.graph = saved.graph;
+      setMessage(`图已保存为 revision ${saved.graph.graph_revision}`);
+      await loadGraph();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+  el("wbGraphReload").addEventListener("click", loadGraph);
+  el("wbImportLegacy").addEventListener("click", async () => {
+    try {
+      await api("/api/v1/legacy/stations/import", {
+        method: "POST", body: {},
+      });
+      setMessage("旧站点已导入为无向边的站点节点，请人工确认并连接");
+      await loadGraph();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  async function startProfile(name) {
+    try {
+      await api(`/api/v1/profiles/${name}/start`, { method: "POST", body: {} });
+      setMessage(`已请求启动 ${name} profile`);
+      await refreshProfiles();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  }
+
+  async function stopProfile() {
+    try {
+      await api("/api/v1/profiles/active/stop", { method: "POST", body: {} });
+      setMessage("已请求停止 profile");
+      await refreshProfiles();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  }
+
+  async function refreshProfiles() {
+    try {
+      const payload = await api("/api/v1/profiles");
+      const list = el("wbProfiles");
+      list.replaceChildren();
+      for (const profile of payload.profiles) {
+        const isAdmin = window.S100_AUTH?.role === "admin";
+        const row = document.createElement("div");
+        row.className = "profile-row";
+        const name = document.createElement("strong");
+        name.textContent = profile.name;
+        const status = document.createElement("span");
+        status.textContent = profile.ready ? "ready"
+          : (profile.active ? "starting" : "stopped");
+        const start = document.createElement("button");
+        start.className = "compact-button";
+        start.type = "button";
+        start.textContent = "启动";
+        start.disabled = profile.active || !isAdmin;
+        start.addEventListener("click", () => startProfile(profile.name));
+        const stop = document.createElement("button");
+        stop.className = "compact-button";
+        stop.type = "button";
+        stop.textContent = "停止";
+        stop.disabled = !profile.active || !isAdmin;
+        stop.addEventListener("click", stopProfile);
+        row.append(name, status, start, stop);
+        list.append(row);
+      }
+      if (!payload.profiles.length) {
+        const empty = document.createElement("p");
+        empty.className = "hint";
+        empty.textContent = "profile 状态不可用";
+        list.append(empty);
+      }
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  }
+
+  el("wbSaveMapForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await api("/api/v1/mapping/save", {
+        method: "POST",
+        body: { name: el("wbSaveMapName").value.trim() },
+      });
+      setMessage("已请求保存候选地图，完成后刷新地图列表");
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbUploadForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData();
+    form.append("name", el("wbUploadName").value.trim());
+    const yamlFile = el("wbUploadYaml").files[0];
+    const pgmFile = el("wbUploadPgm").files[0];
+    if (!yamlFile || !pgmFile) return;
+    form.append("yaml", yamlFile);
+    form.append("pgm", pgmFile);
+    try {
+      await api("/api/v1/maps", { method: "POST", body: form });
+      setMessage("地图已导入为 candidate；请激活并重新定位");
+      await refreshMaps();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbPlanRoute").addEventListener("click", async () => {
+    try {
+      const result = await api("/api/v1/routes/plan", {
+        method: "POST",
+        body: {
+          start_node: el("wbStartNode").value,
+          goal_node: el("wbGoalNode").value,
+        },
+      });
+      state.plan = result;
+      el("wbPlan").textContent = JSON.stringify({
+        safe: result.safe,
+        errors: result.errors,
+        total_length: result.route.total_length,
+        nodes: result.route.node_ids,
+      }, null, 2);
+      setTab("topology");
+      drawGraph();
+    } catch (error) {
+      el("wbPlan").textContent = error.message;
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbCreateMission").addEventListener("click", async () => {
+    try {
+      const result = await api("/api/v1/missions", {
+        method: "POST",
+        body: {
+          start_node: el("wbStartNode").value,
+          goal_node: el("wbGoalNode").value,
+        },
+      });
+      setMessage(`任务已接受: ${result.mission.id}`);
+      await refreshMissions();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbCancelMission").addEventListener("click", async () => {
+    if (!state.status?.mission_id) {
+      setMessage("当前没有运行中的任务", true);
+      return;
+    }
+    try {
+      await api(`/api/v1/missions/${state.status.mission_id}/cancel`, {
+        method: "POST",
+        body: {},
+      });
+      setMessage("已请求取消任务");
+      await refreshMissions();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbPoseForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.active) {
+      setMessage("没有活动地图", true);
+      return;
+    }
+    try {
+      await api("/api/v1/localization/initial-pose", {
+        method: "POST",
+        body: {
+          map_id: state.active.id,
+          map_revision: state.active.revision,
+          x: Number(el("wbPoseX").value),
+          y: Number(el("wbPoseY").value),
+          yaw: Number(el("wbPoseYaw").value),
+          confirm: true,
+        },
+      });
+      setMessage("初始位姿已发送，等待新的 AMCL 位姿");
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  async function refreshMissions() {
+    try {
+      const payload = await api("/api/v1/missions?limit=20");
+      const list = el("wbMissionList");
+      list.replaceChildren();
+      for (const mission of payload.missions) {
+        const row = document.createElement("article");
+        row.className = "mission-item";
+        const title = document.createElement("strong");
+        title.textContent = `${mission.id} · ${mission.start_node} → ${mission.goal_node}`;
+        const detail = document.createElement("span");
+        detail.textContent = `${mission.state} · graph r${mission.graph_revision}`;
+        const cancel = document.createElement("button");
+        cancel.className = "compact-button";
+        cancel.type = "button";
+        cancel.textContent = "取消";
+        cancel.disabled = ["SUCCEEDED", "CANCELED", "FAILED"].includes(mission.state);
+        cancel.addEventListener("click", async () => {
+          try {
+            await api(`/api/v1/missions/${mission.id}/cancel`, {
+              method: "POST", body: {},
+            });
+            await refreshMissions();
+          } catch (error) {
+            setMessage(error.message, true);
+          }
+        });
+        row.append(title, detail, cancel);
+        list.append(row);
+      }
+    } catch (error) {
+      if (error.status !== 503) setMessage(error.message, true);
+    }
+  }
+
+  async function refreshDiagnostics() {
+    try {
+      const [events, diagnostics] = await Promise.all([
+        api("/api/v1/events?limit=50"),
+        api("/api/v1/diagnostics"),
+      ]);
+      el("wbResources").textContent = JSON.stringify({
+        resources: diagnostics.resources,
+        mode: diagnostics.mode,
+        control: diagnostics.control,
+      }, null, 2);
+      const list = el("wbEvents");
+      list.replaceChildren();
+      for (const event of events.events || []) {
+        const row = document.createElement("article");
+        row.className = "event-item";
+        const time = document.createElement("time");
+        time.textContent = new Date(event.ts * 1000).toLocaleString("zh-CN");
+        const text = document.createElement("span");
+        text.textContent = `${event.kind} · ${event.actor}`;
+        row.append(time, text);
+        list.append(row);
+      }
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  }
+
+  el("wbRefreshDiagnostics").addEventListener("click", refreshDiagnostics);
+  el("wbLogout").addEventListener("click", async () => {
+    try {
+      await api("/api/v1/auth/logout", { method: "POST", body: {} });
+    } finally {
+      window.location.reload();
+    }
+  });
+
+  function refreshAll() {
+    if (document.visibilityState !== "visible") return;
+    refreshMaps();
+    refreshProfiles();
+    refreshMissions();
+    if (state.tab === "diagnostics") refreshDiagnostics();
+  }
+
+  refreshAll();
+  connectMapSocket();
+  setInterval(refreshAll, 6000);
+  setTab("mapping");
+  if (window.S100_AUTH?.loaded) updateStatusHeader({ mode: "IDLE" });
+})();
