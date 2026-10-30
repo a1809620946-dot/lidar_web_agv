@@ -293,10 +293,17 @@ test("workbench wires the calibration UI to the safe API", () => {
     "wbPoseConfirm",
     "wbPoseApply",
     "wbPoseCancel",
+    "wbPoseError",
+    "wbAlignGate",
+    "wbAlignGateText",
+    "wbStartLocalization",
   ]) {
     assert.ok(workbench.includes(`id="${id}"`), id);
   }
   assert.match(workbench, /\/api\/v1\/localization\/initial-pose/);
+  assert.match(workbench, /\/api\/v1\/profiles\/localization\/start/);
+  assert.match(workbench, /function poseGateReason\(\)/);
+  assert.match(workbench, /setPoseError\(/);
   assert.match(workbench, /confirm: true/);
   assert.match(workbench, /map_id: state\.active\.id/);
   assert.match(workbench, /map_revision: state\.active\.revision/);

@@ -148,8 +148,12 @@ node --test test\test_teleop_frontend.mjs test\test_teleop_runtime.mjs
   改为 30 s，避免标定页常驻“位姿已过期”。
 - **诊断**：`/api/v1/diagnostics` 增加 `visual.clients / scan_clients / pose_clients`，
   用于验收“页面关闭后客户端归零”。
+- **定位门控（现场反馈修复）**：localization 未启动时后端 409，错误原先只写页面顶部
+  且被 `/ws/status` 覆盖，看起来“点确认没反应”。现在拓扑页有定位门控条与一键
+  「启动 localization」，确认条内联报错，并在发送前拦掉注定失败的请求。
 
 验收见 `docs/WEB_LIDAR_OVERLAY.md` 与 `lidar_web/docs/06_实施记录.md`。
-浏览器端到端 22/22；真实雷达+AMCL 初始位姿闭环通过；双客户端 5 分钟 soak 9/9
-（9.2 fps/客户端、p95 114 ms、CPU +4.6% 单核、RSS 0 增长、9 次重连全恢复）。
+浏览器端到端 25/25（IDLE，含门控；localization 已启动时 22/22）；真实雷达+AMCL
+初始位姿闭环通过；双客户端 5 分钟 soak 9/9（9.2 fps/客户端、p95 114 ms、
+CPU +4.6% 单核、RSS 0 增长、9 次重连全恢复）。
 

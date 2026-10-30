@@ -13,6 +13,8 @@
    `amcl_available=true`）。
 3. 浏览器打开工作台 → 「拓扑编辑器」页签。
 
+> 没启动 localization 也没关系：拓扑页会显示黄色门控条，点「启动 localization」即可
+> （只启动服务，不会让车移动）。底盘/雷达没起时，门控条会直接说明缺哪一项。
 > 重启 `station_web` 后模式会回到 `IDLE`，AMCL 位姿缓存也会清空：
 > 需要重新启动 localization profile，再按第 2 节设一次初始位姿。
 
@@ -27,6 +29,7 @@
       ├─ 重合 → 直接标点
       └─ 不重合 → ③
 ③ 点「设置初始位姿」
+      ├─ 若工具栏下有黄色门控条：先点「启动 localization」，等门控条消失
       ├─ 在地图上“点住车实际所在位置”
       └─ 拖出车头方向（拖动 < 4 px 会提示重拖）
 ④ 浮条显示 (x, y, yaw°) → 点「确认」
@@ -53,10 +56,16 @@
 | 等待视觉流数据… | WebSocket 尚未收到帧 | 等 1 s；仍无则看诊断页 |
 | 视觉流断开，正在重连… | 网络/板卡断开，指数退避重连（0.5→10 s） | 等；检查 WiFi |
 | 等待雷达数据 | 没有 `/scan`，或超过 1 s 未更新 | 启动雷达 |
-| 等待 AMCL 位姿（无位姿无法投影） | 当前没有可用的 `map` 位姿 | 启动 localization 并设初始位姿 |
+| 无位姿：用「设置初始位姿」拖出车的位置与朝向 | 定位已就绪，但还没有 AMCL 位姿 | 按第 2 节第 ③ 步操作 |
+| 定位未启动：先启动 localization | 当前模式不是 LOCALIZATION/TOPOLOGY | 点黄色门控条的「启动 localization」 |
+| AMCL 尚未就绪，请稍等… | 服务刚起，AMCL 还在初始化 | 等几秒 |
 | 位姿 30 s 未更新（静止时可能正常） | AMCL 停车时不主动重发，属正常 | 需要时重设一次 |
 | 雷达帧是 laser_link（与 laser 相差 180°），已拒绝绘制 | 话题帧名被改错 | 改回 `laser`；不要用 URDF 的 `laser_link` |
 | 数据延迟（超过 2.5 s） | 客户端超过 2.5 s 没收到帧 | 检查网络/板卡负载 |
+
+黄色**门控条**（工具栏下方）说明当前为什么不能设位姿；确认条里的红字
+`#wbPoseError` 给出具体原因（409 模式不对、10 s 没等到 AMCL 等）。
+两者都不会被页面顶部的状态提示覆盖。
 
 ---
 
@@ -111,8 +120,8 @@ map_y = y + sin(yaw)·lx + cos(yaw)·ly
 |---|---|
 | 叠加层一直“等待雷达数据” | 模块页启动雷达；`ros2 topic hz /scan` |
 | 按钮「设置初始位姿」灰色 | 没有活动地图，或页面还没加载完图 |
-| 确认后提示 409 `mode_denied` | 当前是 `IDLE`：先启动 localization profile |
-| 确认后 10 s 没“已对齐” | `amcl_available` 是否为真；localization 是否真的起了 AMCL |
+| 确认条红字 409 `mode_denied` | 当前不是 LOCALIZATION/TOPOLOGY：点门控条的「启动 localization」 |
+| 确认条红字“10 s 内没有收到新的 AMCL 位姿” | `amcl_available` 是否为真；localization 是否真的起了 AMCL |
 | 点云整体偏移/旋转 | 先确认用的是 `laser` 帧；再重设初始位姿；最后看地图 revision 是否为活动图 |
 | 页面关掉后客户端不归零 | 诊断页 `visual.clients`；等 1–2 s（WS 关闭是异步的） |
 
@@ -139,7 +148,9 @@ node --test test\test_lidar_web_frontend.mjs test\test_teleop_frontend.mjs test\
 - 三维 + 拓扑只产生 **1 条** `/ws/visual`；
 - 板上 `visual.clients == 1`；
 - 关闭叠加层并暂停三维后 `visual.clients == 0`；
-- 拖拽能生成带 yaw 的确认条，取消后 **不产生** `/api/v1/localization/initial-pose` 请求。
+- 拖拽能生成带 yaw 的确认条，取消后 **不产生** `/api/v1/localization/initial-pose` 请求；
+- localization 未启动时，拓扑页显示门控原因，点“确认”得到**内联报错且不发请求**
+  （该 3 项在 localization 已启动时按条件跳过，因此 IDLE 下为 25 项、运行中为 22 项）。
 
 ---
 

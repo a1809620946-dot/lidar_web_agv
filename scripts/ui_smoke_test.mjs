@@ -84,6 +84,16 @@ async function fetchVisualClients() {
   }
 }
 
+async function fetchBoardStatus() {
+  try {
+    const response = await fetch(`${URL_BASE}/api/v1/status`);
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (error) {
+    return null;
+  }
+}
+
 const browser = spawn(BROWSER, [
   "--headless=new",
   `--remote-debugging-port=${DEBUG_PORT}`,
@@ -311,6 +321,23 @@ try {
   }
 
   // ---- live overlay: one shared /ws/visual, calibration UI -------------
+  const boardStatus = await fetchBoardStatus();
+  const gate = await evaluate(`(() => ({
+    hidden: document.getElementById('wbAlignGate').hidden,
+    text: document.getElementById('wbAlignGateText').textContent,
+    startHidden: document.getElementById('wbStartLocalization').hidden,
+  }))()`);
+  if (boardStatus?.mode === "IDLE" && boardStatus.base_available
+      && boardStatus.lidar_available) {
+    check("topology explains that localization must be started first",
+      gate.hidden === false && gate.text.includes("定位未启动")
+        && gate.startHidden === false, JSON.stringify(gate));
+  } else {
+    console.log(`SKIP localization gate banner (mode=${boardStatus?.mode}, `
+      + `base=${boardStatus?.base_available}, `
+      + `lidar=${boardStatus?.lidar_available})`);
+  }
+
   const legendHidden = await evaluate(
     "document.getElementById('wbCloudLegend')?.hidden ?? true");
   check("overlay legend stays hidden until enabled", legendHidden === true);
@@ -391,6 +418,23 @@ try {
   check("drag produces an initial-pose confirmation with yaw",
     confirm.hidden === false && confirm.text.includes('设置到')
       && confirm.text.includes('°'), JSON.stringify(confirm));
+
+  if (boardStatus?.mode === "IDLE") {
+    await evaluate("document.getElementById('wbPoseApply').click()");
+    await sleep(600);
+    const blocked = await evaluate(`(() => ({
+      errorHidden: document.getElementById('wbPoseError').hidden,
+      error: document.getElementById('wbPoseError').textContent,
+      confirmHidden: document.getElementById('wbPoseConfirm').hidden,
+    }))()`);
+    check("a blocked confirm explains why inline",
+      blocked.errorHidden === false && blocked.confirmHidden === false
+        && /定位|AMCL|雷达/.test(blocked.error), JSON.stringify(blocked));
+    check("a blocked confirm sends no initial-pose request",
+      poseRequests.length === 0, `${poseRequests.length} requests`);
+  } else {
+    console.log("SKIP blocked-confirm check (localization already running)");
+  }
 
   await evaluate("document.getElementById('wbPoseCancel').click()");
   await sleep(300);

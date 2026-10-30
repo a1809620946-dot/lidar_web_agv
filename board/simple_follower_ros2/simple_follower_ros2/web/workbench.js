@@ -85,6 +85,11 @@
         <span id="wbCursor" class="hint"></span>
         <span id="wbGraphInfo" class="hint"></span>
       </div>
+      <div id="wbAlignGate" class="align-gate" hidden>
+        <span id="wbAlignGateText"></span>
+        <button class="compact-button primary" id="wbStartLocalization"
+                type="button">启动 localization</button>
+      </div>
       <div class="topology-layout">
         <div class="topology-stage">
           <canvas id="wbGraphCanvas" width="760" height="520"
@@ -125,6 +130,7 @@
         <span id="wbPoseText"></span>
         <button class="compact-button primary" id="wbPoseApply" type="button">确认</button>
         <button class="compact-button" id="wbPoseCancel" type="button">取消</button>
+        <span id="wbPoseError" class="pose-error" hidden></span>
       </div>
       <p class="hint">边是有向直线；需要反向请单独添加。保存前后端会校验 ID、端点、自环、重复边和过短边。
         画布：滚轮缩放、按住拖拽平移、单击加点/选点。打开「实时对齐」可叠加激光点云与车体位姿；
@@ -252,6 +258,7 @@
       else if (tab === "diagnostics") refreshDiagnostics();
     }
     syncVisualSubscription();
+    updateAlignGate();
     if (tab === "topology") drawGraph();
   }
 
@@ -264,9 +271,13 @@
     el("wbMode").textContent = status.mode || "IDLE";
     el("wbProfile").textContent = status.profile || "无 profile";
     el("wbRole").textContent = window.S100_AUTH?.role || "viewer";
-    if (status.pose_required && !status.pose_confirmed) {
+    // The topology tab has its own gate banner and inline error area; a generic
+    // message here would overwrite the actionable text the operator needs.
+    if (status.pose_required && !status.pose_confirmed
+        && state.tab !== "topology") {
       setMessage("地图已切换：需要发布新的初始定位并等待 AMCL 位姿。", false);
     }
+    updateAlignGate();
   }
 
   window.addEventListener("s100:status-update", (event) => {
@@ -350,6 +361,7 @@
       state.maps = payload.maps || [];
       state.active = payload.active || null;
       renderMaps();
+      updateAlignGate();
       const key = state.active
         ? `${state.active.id}:${state.active.revision}` : "";
       if (state.active && (forceGraph || key !== state.graphKey)) {
@@ -591,7 +603,16 @@
     if (!geo) return "坐标模块未加载";
     const check = geo.frameCheck(visual.scan);
     if (!check.ok) return check.message;
-    if (!usablePose()) return "等待 AMCL 位姿（无位姿无法投影）";
+    if (!usablePose()) {
+      const status = state.status;
+      if (status && !["LOCALIZATION", "TOPOLOGY"].includes(status.mode)) {
+        return "定位未启动：先启动 localization";
+      }
+      if (status && status.amcl_available === false) {
+        return "AMCL 尚未就绪，请稍等…";
+      }
+      return "无位姿：用「设置初始位姿」拖出车的位置与朝向";
+    }
     if (visual.pose && visual.pose.stale) {
       return "位姿 30 s 未更新（静止时可能正常）";
     }
@@ -605,8 +626,8 @@
     const text = visualStatusText(Date.now());
     if (status.textContent !== text) status.textContent = text;
     status.dataset.state = text === "激光与位姿正常" ? "live"
-      : (/过期|未更新|拒绝|延迟|断开|AMCL 位姿/.test(text)
-        ? "warn" : "waiting");
+      : (/过期|未更新|拒绝|延迟|断开|AMCL 位姿|定位未启动|尚未就绪|无位姿/
+        .test(text) ? "warn" : "waiting");
     const lines = visual.scan ? visual.scan.ranges.length : 0;
     const countText =
       `${visual.pointCount} 点 · ${lines} 线 · `
@@ -618,6 +639,65 @@
     el("wbLocate").disabled = !visual.enabled || !usablePose();
   }
 
+  // What blocks an initial pose right now, in words the operator can act on.
+  function poseGateReason() {
+    if (!state.active) return "没有活动地图：先在「建图与地图」激活地图。";
+    const status = state.status;
+    if (!status) return "";
+    if (status.base_available === false || status.lidar_available === false) {
+      return "底盘或雷达未就绪：先在「系统模块」启动 base / lidar。";
+    }
+    const mode = status.mode || "IDLE";
+    if (mode === "MAPPING" || mode === "LEGACY_NAV") {
+      return `当前 ${mode}：请先停止该 profile，再启动 localization。`;
+    }
+    if (!["LOCALIZATION", "TOPOLOGY"].includes(mode)) {
+      return `定位未启动（当前 ${mode}），设置初始位姿会被拒绝。`;
+    }
+    if (status.amcl_available === false) {
+      return "AMCL 尚未就绪，请等 localization 启动完成。";
+    }
+    return "";
+  }
+
+  function updateAlignGate() {
+    const gate = el("wbAlignGate");
+    if (!gate) return;
+    const reason = poseGateReason();
+    gate.hidden = !reason;
+    const text = el("wbAlignGateText");
+    if (text.textContent !== reason) text.textContent = reason;
+    const mode = state.status?.mode || "IDLE";
+    const role = window.S100_AUTH?.role || "admin";
+    const canOfferStart = /定位未启动/.test(reason) && mode === "IDLE";
+    const button = el("wbStartLocalization");
+    button.hidden = !canOfferStart;
+    button.disabled = !canOfferStart || role !== "admin";
+    button.title = role === "admin"
+      ? "启动 localization（不会让车移动）" : "需要 admin 角色";
+  }
+
+  async function startLocalizationFromTopology() {
+    const button = el("wbStartLocalization");
+    button.disabled = true;
+    el("wbAlignGateText").textContent = "正在启动 localization…";
+    try {
+      await api("/api/v1/profiles/localization/start", {
+        method: "POST", body: {},
+      });
+      setMessage("已请求启动 localization，等待 AMCL 就绪（不会让车移动）");
+    } catch (error) {
+      el("wbAlignGateText").textContent = `启动失败：${error.message}`;
+      button.disabled = false;
+    }
+  }
+
+  function setPoseError(text) {
+    const node = el("wbPoseError");
+    node.textContent = text || "";
+    node.hidden = !text;
+  }
+
   function updateAlignControls() {
     const toggle = el("wbAlignToggle");
     toggle.classList.toggle("is-selected", state.visual.enabled);
@@ -625,6 +705,7 @@
     el("wbPoseMode").classList.toggle(
       "is-selected", state.visual.mode !== "idle");
     updateVisualStatus();
+    updateAlignGate();
   }
 
   function syncVisualSubscription() {
@@ -839,6 +920,7 @@
     visual.dragEnd = null;
     el("wbPoseConfirm").hidden = true;
     el("wbGraphCanvas").style.cursor = "crosshair";
+    setPoseError("");
     updateAlignControls();
     updateAlignHint();
     setMessage("点住车在地图上的位置，拖动给出车头方向");
@@ -856,6 +938,7 @@
     el("wbPoseConfirm").hidden = true;
     el("wbAlignHint").hidden = true;
     el("wbGraphCanvas").style.cursor = "";
+    setPoseError("");
     updateAlignControls();
     if (message) setMessage(message);
     drawGraph();
@@ -877,6 +960,7 @@
     el("wbPoseConfirm").hidden = false;
     el("wbPoseApply").disabled = false;
     el("wbPoseCancel").disabled = false;
+    setPoseError("");
     updateAlignControls();
     updateAlignHint();
     drawGraph();
@@ -899,9 +983,15 @@
   async function sendInitialPose() {
     const visual = state.visual;
     if (visual.mode !== "confirm" || !visual.pending || !state.active) return;
+    const blocked = poseGateReason();
+    if (blocked) {
+      setPoseError(`${blocked} 先点上方「启动 localization」。`);
+      return;
+    }
     const { x, y, yaw } = visual.pending;
     visual.baselineSeq = visual.pose ? visual.pose.seq : null;
     visual.mode = "sending";
+    setPoseError("");
     el("wbPoseApply").disabled = true;
     el("wbPoseCancel").disabled = true;
     el("wbPoseText").textContent = "正在发送初始位姿…";
@@ -925,10 +1015,17 @@
       clearPoseWaitTimer();
       visual.waitTimer = setTimeout(() => {
         if (state.visual.mode !== "waiting") return;
-        exitPoseMode();
-        setMessage(
-          "10 s 内没有收到新的 AMCL 位姿：请确认 localization 已启动，"
-          + "模式为 LOCALIZATION/TOPOLOGY", true);
+        const current = state.visual.pending;
+        state.visual.mode = "confirm";
+        el("wbPoseApply").disabled = false;
+        el("wbPoseCancel").disabled = false;
+        el("wbPoseText").textContent = current
+          ? `设置到 (${current.x.toFixed(2)}, ${current.y.toFixed(2)}, `
+            + `${deg(current.yaw)}°)？` : "设置初始位姿";
+        setPoseError(
+          "10 s 内没有收到新的 AMCL 位姿；请检查 localization 的 AMCL 是否正常，"
+          + "或再确认一次。");
+        updateAlignControls();
       }, POSE_WAIT_TIMEOUT_MS);
     } catch (error) {
       if (visual.mode !== "sending") return;
@@ -938,8 +1035,8 @@
       el("wbPoseText").textContent =
         `设置到 (${x.toFixed(2)}, ${y.toFixed(2)}, ${deg(yaw)}°)？`;
       const detail = error.payload?.code === "mode_denied"
-        ? `${error.message}（需要先启动 localization）` : error.message;
-      setMessage(detail, true);
+        ? `${error.message}：先启动 localization。` : error.message;
+      setPoseError(detail);
       updateAlignControls();
     }
   }
@@ -1271,6 +1368,8 @@
   el("wbAlignToggle").addEventListener("click", () => {
     setAlignEnabled(!state.visual.enabled);
   });
+  el("wbStartLocalization").addEventListener(
+    "click", startLocalizationFromTopology);
   el("wbCloudDensity").addEventListener("change", () => {
     state.visual.density =
       el("wbCloudDensity").value === "half" ? "half" : "full";
