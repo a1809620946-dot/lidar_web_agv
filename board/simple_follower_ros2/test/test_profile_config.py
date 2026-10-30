@@ -41,11 +41,42 @@ class ProfileConfigTest(unittest.TestCase):
         self.assertIn("'use_composition': 'False'", text)
         self.assertIn("'use_respawn': 'False'", text)
 
-    def test_mapping_launch_uses_slam_and_map_saver(self):
+    def test_mapping_launch_only_starts_slam_and_map_saver(self):
+        import re
         text = (NAV2 / 'launch' / 'mapping.launch.py').read_text(
             encoding='utf-8')
-        self.assertIn('online_async_launch.py', text)
-        self.assertIn('map_saver_server', text)
+        # Ignore the module docstring: it explains the outage and therefore
+        # mentions the forbidden files by name.
+        code = re.sub(r'""".*?"""', '', text, flags=re.S)
+        self.assertIn('async_slam_toolbox_node', code)
+        self.assertIn("executable='map_saver_server'", code)
+        # 2026-10-30 16:41 outage: wheeltec_slam_toolbox's online_async_launch.py
+        # starts turn_on_wheeltec_robot + wheeltec_lidar itself.  With s100-base
+        # and s100-lidar already running, the second wheeltec_robot_node opened
+        # the same /dev/ttyACM0 and killed the original (SerialException), so
+        # there was no odometry and no map.  This launch must never include it.
+        self.assertNotIn('online_async_launch.py', code)
+        self.assertNotIn('turn_on_wheeltec_robot', code)
+        self.assertNotIn('wheeltec_lidar', code)
+        # map_saver is a lifecycle node: without a manager it stays inactive and
+        # every /map_saver/save_map call fails, which is what "保存地图" hit.
+        self.assertIn('nav2_lifecycle_manager', code)
+        self.assertIn("name='map_saver'", code)
+        self.assertIn("'node_names': ['map_saver']", code)
+
+    def test_slam_mapping_params_match_this_robot(self):
+        import yaml
+        path = NAV2 / 'param' / 'slam_mapping.yaml'
+        params = yaml.safe_load(path.read_text(encoding='utf-8'))
+        slam = params['slam_toolbox']['ros__parameters']
+        # There is no plain `odom` frame on this chassis; the EKF publishes
+        # odom_combined -> base_footprint.
+        self.assertEqual(slam['odom_frame'], 'odom_combined')
+        self.assertEqual(slam['base_frame'], 'base_footprint')
+        self.assertEqual(slam['map_frame'], 'map')
+        self.assertEqual(slam['scan_topic'], '/scan')
+        self.assertEqual(slam['mode'], 'mapping')
+        self.assertLessEqual(slam['map_update_interval'], 2.0)
 
     def test_waypoint_cycle_is_opt_in(self):
         for name in ('wheeltec_nav2_only.launch.py',
