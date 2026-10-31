@@ -40,7 +40,7 @@ S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web �
 | 角色与认证 | 已包含 | viewer/operator/admin、HttpOnly 会话、CSRF/Origin/Host 校验；配置文件不进 Git。 |
 | 统一数据与地图 | 已包含 | `s100_data` SQLite、地图 revision、图 revision、不可变任务快照、导入/导出/备份。 |
 | 拓扑与任务 | 已包含 | 有向图校验、双向连线（自动接续/一次双向/拖拽/补反向边）、Dijkstra、路线预览、occupancy 走廊/旋转净空校验、WaypointPilot 任务快照。 |
-| 静止定位稳定 | 已包含 | EKF 只用车轮 `/odom` 的 `vyaw` 做 2D 航向，不再融合 IMU 偏置 yaw；静止 3 分钟 `odom_combined`/AMCL/TF 零漂移。见 `scripts/patch-ekf-heading.ps1` 与 `docs/WEB_LIDAR_OVERLAY.md`。 |
+| 静止定位稳定 | 已包含 | EKF 只用车轮 `/odom` 的 `vyaw` 做 2D 航向，不再融合 IMU 偏置 yaw；静止 30s/2min `odom_combined`/AMCL/TF 零漂移。见 `scripts/patch-ekf-heading.ps1` 与 `docs/WEB_LIDAR_OVERLAY.md`。 |
 | 诊断与相机 | 已包含 | 事件、资源、导出；独立低码率 MJPEG 服务，不阻塞控制入口。 |
 | PC 校时与 DDS 诊断 | 已包含 | `scripts/sync-board-time.ps1`（走板卡白名单）；RTC 已写入正确时间。 |
 | 整车安全与极端场景验收 | 未完成 | 实车运动（旋转/直行/逐点/障碍暂停/取消/急停/精停）仍需现场授权。 |
