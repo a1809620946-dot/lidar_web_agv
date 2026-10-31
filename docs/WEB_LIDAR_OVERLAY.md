@@ -86,40 +86,6 @@
 > 换地图后旧图的点位和任务**不会迁移**：任务绑定了 map id + revision，
 > 跨图会被 409 拒绝。需要在新图上重新标定。
 
-### 2.3 静止时点云漂移（2026-10-31 修复）
-
-**现象**：车停着不动，拓扑页点云会慢慢转/跳；停几分钟后发车报
-“车辆距起点 0.39m 超过 0.35m 容差”。
-
-**根因**：不是雷达，是 EKF。厂商 `ekf.yaml` 把 IMU 的绝对 yaw 和陀螺
-yaw 角速度都融合进 EKF，而 IMU z 轴有约 `+0.0008 rad/s` 零偏；轮式
-`/odom` 的 yaw 角速度虽然也融合，但被 IMU 的 `1e-6` 协方差压住。车静止时
-`odom_combined` 以约 `0.07 rad/min` 缓慢旋转，AMCL 跟着转，几分钟后位姿
-偏出几十厘米。
-
-**修复**：把 `imu0_config` 的 15 个量全部设为 `false`，保留
-`odom0_config` 的 `vx/vy/vyaw`。IMU 节点和话题不变，只是不再参与 2D 航向。
-用仓库脚本幂等应用（自动备份厂商文件）：
-
-```powershell
-cd C:\Users\ZSY\Desktop\agv开发\S100_AGV
-.\scripts\patch-ekf-heading.ps1 -Check      # 只检查
-.\scripts\patch-ekf-heading.ps1 -Restart    # 车停稳后应用并重启 base/localization
-```
-
-**验证**：修复后静止 30 s / 2 min，`/odom`、`/odom_combined`、
-`/amcl_pose`、`map -> base_footprint` 全部零漂移；n1 附近位姿距 n1 约
-`0.011 m`。静止时 AMCL 不重发 `/amcl_pose`，所以页面仍可能显示
-“位姿 30 s 未更新（静止时可能正常）”，但点云应保持不动。
-
-**注意**：修复把航向来源从 IMU 改成轮式里程计，静止已充分验证；小幅转向/
-直行需要现场确认。若转向时航向明显滞后，再考虑“轮式 + IMU 零偏补偿”。
-
-设置初始位姿后，状态栏会在收到第一个 `/amcl_pose` 时从“等待新的 AMCL 位姿”
-变为“AMCL 位姿已更新”；车静止时不会再有新消息，这是正常的。
-
-详见 `lidar_web/docs/12_静止定位漂移_20261031.md`。
-
 ---
 
 ## 3. 状态提示对照
@@ -132,7 +98,7 @@ cd C:\Users\ZSY\Desktop\agv开发\S100_AGV
 | 无位姿：用「设置初始位姿」拖出车的位置与朝向 | 定位已就绪，但还没有 AMCL 位姿 | 按第 2 节第 ③ 步操作 |
 | 定位未启动：先启动 localization | 当前模式不是 LOCALIZATION/TOPOLOGY | 点黄色门控条的「启动 localization」 |
 | AMCL 尚未就绪，请稍等… | 服务刚起，AMCL 还在初始化 | 等几秒 |
-| 位姿 30 s 未更新（静止时可能正常） | AMCL 停车时不主动重发；修复后点云应保持不动 | 若点云仍在漂，检查 `patch-ekf-heading.ps1 -Check` |
+| 位姿 30 s 未更新（静止时可能正常） | AMCL 停车时不主动重发，属正常 | 需要时重设一次 |
 | 雷达帧是 laser_link（与 laser 相差 180°），已拒绝绘制 | 话题帧名被改错 | 改回 `laser`；不要用 URDF 的 `laser_link` |
 | 数据延迟（超过 2.5 s） | 客户端超过 2.5 s 没收到帧 | 检查网络/板卡负载 |
 
