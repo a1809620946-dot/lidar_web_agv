@@ -326,21 +326,27 @@ try {
   await waitFor(
     "(document.getElementById('wbLiveMapStatus').textContent || '')"
     + ".includes('seq')", 20000);
-  const streamed = await evaluate(`(() => {
-    const status = document.getElementById('wbLiveMapStatus').textContent;
-    const canvas = document.getElementById('wbLiveMap');
-    const context = canvas.getContext('2d');
-    const pixels = context.getImageData(
-      0, 0, canvas.width, canvas.height).data;
-    let painted = 0;
-    for (let index = 0; index < pixels.length; index += 4) {
-      if (pixels[index] > 40 || pixels[index + 1] > 40
-          || pixels[index + 2] > 40) painted += 1;
-    }
-    return { status, painted };
-  })()`);
-  check("live map canvas paints real /map frames",
-    streamed.painted > 0, JSON.stringify(streamed));
+  if (mappingStatus?.map_available) {
+    const streamed = await evaluate(`(() => {
+      const status = document.getElementById('wbLiveMapStatus').textContent;
+      const canvas = document.getElementById('wbLiveMap');
+      const context = canvas.getContext('2d');
+      const pixels = context.getImageData(
+        0, 0, canvas.width, canvas.height).data;
+      let painted = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        if (pixels[index] > 40 || pixels[index + 1] > 40
+            || pixels[index + 2] > 40) painted += 1;
+      }
+      return { status, painted };
+    })()`);
+    check("live map canvas paints real /map frames",
+      streamed.painted > 0, JSON.stringify(streamed));
+  } else {
+    // Fresh boot: no profile runs, so nothing publishes /map yet.  The canvas
+    // and the "先点开始建图" hint are still checked above.
+    console.log("SKIP live map paint check (no /map publisher)");
+  }
 
   if (MAPPING_CYCLE) {
     // Parenthesize: without the outer parens `a || '' === 'x'` parses as
