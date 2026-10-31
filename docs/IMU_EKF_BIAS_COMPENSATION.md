@@ -58,10 +58,18 @@ odom0_config: [false, false, false,
                true,  true,  false,
                false, false, false,
                false, false, false]
+imu0_twist_rejection_threshold: 1.0e7
 ```
 
 即 IMU 绝对 yaw（索引 5）关闭、修正 gyro z（索引 11）开启、轮式 vyaw 关闭、
 轮式 vx/vy 保留；`imu0_differential` 保持 `false`。
+
+**`imu0_twist_rejection_threshold` 必须从厂商的 `1.542` 放开到 `1.0e7`。**
+厂商值是按“还融合绝对 yaw”调的；只留角速度时 `R_gz≈4e-7`、状态协方差被压到
+同一量级，真实转动的马氏距离约 `5e5`，会被整帧丢弃。实测：车手转 123°，
+EKF 只记 29°（比例 0.235），控制器因此反复“对准—偏离”并超时。
+放开后同样的手转测试 EKF 记 66.78°、轮式记 66.83°，比例 0.946 / 0.947。
+详见 `lidar_web/docs/18`。
 
 ---
 

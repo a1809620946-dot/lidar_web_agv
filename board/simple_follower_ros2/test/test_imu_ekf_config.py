@@ -11,6 +11,7 @@ from simple_follower_ros2.imu_ekf_config import (
     ConfigError,
     TARGET_IMU_CONFIG,
     TARGET_IMU_TOPIC,
+    TARGET_IMU_TWIST_REJECTION,
     TARGET_ODOM_CONFIG,
     apply,
     check,
@@ -34,6 +35,7 @@ ekf_filter_node:
                       false, false, false]
         imu0_differential: false
         imu0_relative: true
+        imu0_twist_rejection_threshold: 1.542 # 角速度异常过滤(如yaw_vel跳变)
         odom0: odom
         odom0_config: [false, false, false,
                        false, false, false,
@@ -80,11 +82,21 @@ class PatchTextTest(unittest.TestCase):
         self.assertEqual(parameters['odom0_config'], TARGET_ODOM_CONFIG)
         self.assertFalse(parameters['imu0_differential'])
         self.assertTrue(parameters['odom0_differential'])
+        self.assertEqual(
+            parameters['imu0_twist_rejection_threshold'],
+            TARGET_IMU_TWIST_REJECTION)
         self.assertEqual(parameters['frequency'], 10.0)
         self.assertEqual(parameters['process_noise_covariance'], [0.05])
         # The vendor comments survive the surgical text replacement.
         self.assertIn('### ekf config file ###', patched)
         self.assertIn('#/imu/data_filtered', patched)
+        self.assertIn('# 角速度异常过滤', patched)
+
+    def test_ekf_patch_refuses_missing_twist_threshold(self):
+        text = EKF_TEMPLATE.replace(
+            'imu0_twist_rejection_threshold:', 'imu0_rate_gate_broken:')
+        with self.assertRaises(ConfigError):
+            patch_ekf_text(text)
 
     def test_ekf_patch_is_idempotent(self):
         patched, _changed = patch_ekf_text(EKF_TEMPLATE)
@@ -164,6 +176,9 @@ class ApplyAndRollbackTest(unittest.TestCase):
         self.assertFalse(parameters['imu0_config'][5])
         self.assertTrue(parameters['imu0_config'][11])
         self.assertFalse(parameters['odom0_config'][11])
+        self.assertEqual(
+            parameters['imu0_twist_rejection_threshold'],
+            TARGET_IMU_TWIST_REJECTION)
 
         with open(self.ekf_path, 'rb') as handle:
             patched_ekf = handle.read()

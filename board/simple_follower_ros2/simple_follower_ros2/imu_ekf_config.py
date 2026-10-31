@@ -43,6 +43,16 @@ TARGET_ODOM_CONFIG[6] = True          # vx
 TARGET_ODOM_CONFIG[7] = True          # vy
 # odom zero-based index 11 (vyaw) stays False.
 
+# The vendor gate was tuned for a filter that also fused the IMU's absolute
+# yaw.  With only the gyro rate left, R_gz is ~4e-7, the state covariance of
+# the rate collapses to the same order, and every real rotation sample then
+# shows a Mahalanobis distance of 1e5..1e7 and is thrown away.  The EKF then
+# integrates only a fraction of the turn (measured: 29 deg out of 123 deg),
+# which is what makes the heading controller spin.  Open the gate wide enough
+# for any plausible rotation while still rejecting absurd gyro spikes
+# (>2.8 rad/s at R_gz = 4e-7).
+TARGET_IMU_TWIST_REJECTION = 1.0e7
+
 MANIFEST_NAME = 'manifest.json'
 
 NODE_BLOCK = """    imu_bias_filter = launch_ros.actions.Node(
@@ -179,6 +189,14 @@ def validate_target_parameters(parameters, source='ekf.yaml'):
             f'expected {TARGET_IMU_TOPIC!r}')
     if parameters.get('imu0_differential') is not False:
         raise ConfigError(f'{source}: imu0_differential must stay false')
+    threshold = parameters.get('imu0_twist_rejection_threshold')
+    if not isinstance(threshold, (int, float)):
+        raise ConfigError(
+            f'{source}: imu0_twist_rejection_threshold must be numeric')
+    if float(threshold) != TARGET_IMU_TWIST_REJECTION:
+        raise ConfigError(
+            f'{source}: imu0_twist_rejection_threshold is {threshold!r}, '
+            f'expected {TARGET_IMU_TWIST_REJECTION!r}')
     return imu_config, odom_config
 
 
@@ -219,9 +237,25 @@ def _replace_imu_topic(text):
             + text[match.end('value'):])
 
 
+def _replace_twist_threshold(text):
+    pattern = re.compile(
+        r'(?m)^(?P<indent>[ \t]*)imu0_twist_rejection_threshold:'
+        r'[ \t]*(?P<value>[0-9.eE+-]+)(?P<comment>[^\n]*)$')
+    matches = list(pattern.finditer(text))
+    if len(matches) != 1:
+        raise ConfigError(
+            'imu0_twist_rejection_threshold: expected exactly one entry, '
+            f'found {len(matches)}')
+    match = matches[0]
+    rendered = f'{TARGET_IMU_TWIST_REJECTION:.1e}'
+    return (text[:match.start('value')] + rendered
+            + text[match.end('value'):])
+
+
 def _parameters_without_inputs(parameters):
     copy = dict(parameters)
-    for key in ('imu0', 'imu0_config', 'odom0_config'):
+    for key in ('imu0', 'imu0_config', 'odom0_config',
+                'imu0_twist_rejection_threshold'):
         copy.pop(key, None)
     return copy
 
@@ -233,10 +267,13 @@ def patch_ekf_text(text, source='ekf.yaml'):
     _validate_bool_list(original, 'imu0_config')
     _validate_bool_list(original, 'odom0_config')
 
+    threshold = original.get('imu0_twist_rejection_threshold')
     already = (
         original.get('imu0') == TARGET_IMU_TOPIC
         and list(original.get('imu0_config')) == TARGET_IMU_CONFIG
-        and list(original.get('odom0_config')) == TARGET_ODOM_CONFIG)
+        and list(original.get('odom0_config')) == TARGET_ODOM_CONFIG
+        and isinstance(threshold, (int, float))
+        and float(threshold) == TARGET_IMU_TWIST_REJECTION)
     if already:
         validate_target_parameters(original, source)
         return text, False
@@ -246,6 +283,7 @@ def patch_ekf_text(text, source='ekf.yaml'):
         patched, 'imu0_config', TARGET_IMU_CONFIG)
     patched = _replace_config_block(
         patched, 'odom0_config', TARGET_ODOM_CONFIG)
+    patched = _replace_twist_threshold(patched)
 
     try:
         after = load_ekf_parameters(patched, source)
@@ -350,6 +388,12 @@ def diff_summary(ekf_plan, launch_plan):
                    if pair[0] != pair[1]]
         if changed:
             lines.append(f'{key}: changed indices [{", ".join(changed)}]')
+    if (before.get('imu0_twist_rejection_threshold')
+            != after.get('imu0_twist_rejection_threshold')):
+        lines.append(
+            'imu0_twist_rejection_threshold: '
+            f'{before.get("imu0_twist_rejection_threshold")} -> '
+            f'{after.get("imu0_twist_rejection_threshold")}')
     if launch_plan.changed:
         lines.append('launch: add imu_bias_filter Node before robot_ekf')
     return lines or ['already patched; no changes']

@@ -606,4 +606,5 @@ find /tmp/s100-restore-check -maxdepth 2 -type f | head
 - [网页建图](docs/WEB_MAPPING.md)：建图 → 保存候选图 → 下载 → 激活替换的完整操作。
 - [拓扑实时对齐与双向连线](docs/WEB_LIDAR_OVERLAY.md)：点云 + 车体位姿 + 2D Pose Estimate；有向/双向连线、拖拽、补反向边。
 - [开机自启动与板卡时钟](docs/BOOT_AND_TIME.md)：谁开机自启、`/status` 自检页、`/api/v1/health` 字段、校时。
+- [有线连接板卡](docs/WIRED_CONNECTION.md)：网线接上后怎么登录（`.100`/`.102` 多 profile 的坑）、怎么固定地址、怎么回退。
 - [传感器可视化交接](docs/HANDOFF_2026-07-23_SENSOR_VISUALIZATION.md)：雷达和相机方案背景。
