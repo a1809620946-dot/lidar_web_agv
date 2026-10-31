@@ -6,6 +6,7 @@ writer of controller state.
 """
 
 import asyncio
+import html
 import json
 from pathlib import Path
 import re
@@ -61,6 +62,7 @@ MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 BOOT_MONOTONIC = time.monotonic()
 PUBLIC_PATHS = frozenset((
     '/',
+    '/status',
     '/api/health',
     '/api/v1/health',
     '/api/v1/auth/login',
@@ -92,6 +94,12 @@ def _api_error(error):
         getattr(error, 'status', 400),
         getattr(error, 'code', None),
     )
+
+
+def _yn(value):
+    if value is None:
+        return '未知'
+    return '就绪' if value else '未就绪'
 
 
 def _live_teleop_block(status):
@@ -239,6 +247,70 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             'autostart_modules': list(autostart_modules),
             'build': build,
         })
+
+    async def selfcheck(request):
+        """Plain-HTML status page: works without JS modules or a modern browser.
+
+        Handy on a phone or when the workbench looks blank: it answers "is the
+        service alive, which build, and are the chassis/lidar up".
+        """
+        reconcile_arbiter()
+        status = shared_status.get()
+        active_map = (
+            f"{status.get('active_map_id') or '无'} "
+            f"r{status.get('active_map_revision') or '-'}")
+        if status.get('pose_confirmed'):
+            gate = '已确认'
+        elif status.get('pose_required'):
+            gate = '待重新定位'
+        else:
+            gate = '不需要'
+        rows = [
+            ('服务时间', time.strftime('%Y-%m-%d %H:%M:%S')),
+            ('运行时长', f"{time.monotonic() - BOOT_MONOTONIC:.0f} s"),
+            ('部署版本', build or '未知'),
+            ('模式 / 状态', f"{status.get('mode')} / {status['state']}"),
+            ('底盘 / 雷达', '{} / {}'.format(
+                _yn(status.get('base_available')),
+                _yn(status.get('lidar_available')))),
+            ('地图 / AMCL', '{} / {}'.format(
+                _yn(status.get('map_available')),
+                _yn(status.get('amcl_available')))),
+            ('活动地图', active_map),
+            ('定位门控', gate),
+            ('/cmd_vel 发布者', str(status.get('cmd_vel_publishers'))),
+            ('自动启动模块', ', '.join(autostart_modules) or '无'),
+            ('最近消息', status.get('last_message') or ''),
+        ]
+        body = ''.join(
+            f'<tr><th>{html.escape(str(name))}</th>'
+            f'<td>{html.escape(str(value))}</td></tr>'
+            for name, value in rows
+        )
+        page = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S100 服务自检</title>
+<style>
+body{{font-family:system-ui,-apple-system,sans-serif;margin:24px;
+     background:#f4f7f3;color:#20302a}}
+h1{{font-size:20px;margin:0 0 4px}}
+p.hint{{color:#6b7b70;font-size:13px;margin:0 0 16px}}
+table{{border-collapse:collapse;background:#fff;border-radius:12px;
+       overflow:hidden;min-width:320px;max-width:640px;width:100%}}
+th,td{{text-align:left;padding:9px 12px;font-size:14px;
+       border-bottom:1px solid #e3eae4}}
+th{{width:38%;color:#4a5f52;font-weight:600;background:#f8faf7}}
+tr:last-child th,tr:last-child td{{border-bottom:0}}
+.ok{{color:#2f7d55;font-weight:700}}
+a{{color:#244a39}}
+</style></head><body>
+<h1>S100 服务自检</h1>
+<p class="hint">这一页不需要 JavaScript。完整工作台：
+<a href="/">http://{html.escape(request.host)}/</a></p>
+<table>{body}</table>
+</body></html>"""
+        return web.Response(text=page, content_type='text/html')
 
     async def create_task(request):
         blocked = require(request, 'operator')
@@ -1204,6 +1276,7 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
         return await reset_emergency_stop(request)
 
     app.router.add_get('/', index)
+    app.router.add_get('/status', selfcheck)
     app.router.add_get('/api/health', health)
     app.router.add_get('/api/v1/health', health)
     app.router.add_get('/api/v1/status', get_status)

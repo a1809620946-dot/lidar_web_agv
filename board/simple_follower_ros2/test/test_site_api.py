@@ -175,6 +175,15 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events.status, 200)
         self.assertTrue((await events.json())['events'])
 
+    async def test_selfcheck_page_needs_no_javascript(self):
+        response = await self.client.get('/status')
+        self.assertEqual(response.status, 200)
+        self.assertIn('text/html', response.headers['Content-Type'])
+        body = await response.text()
+        self.assertIn('S100 服务自检', body)
+        self.assertIn('底盘 / 雷达', body)
+        self.assertIn('部署版本', body)
+
 
 @unittest.skipUnless(TestClient is not None, 'aiohttp is not installed')
 class MapSocketTest(unittest.IsolatedAsyncioTestCase):
