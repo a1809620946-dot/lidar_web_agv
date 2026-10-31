@@ -25,11 +25,13 @@ from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import Imu, LaserScan
+from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker
 
+from simple_follower_ros2.imu_bias import BiasHealthMonitor
 from simple_follower_ros2.teleop import TeleopVelocityController
 from simple_follower_ros2.topology import hash_route_payload
 from simple_follower_ros2.waypoint_pilot import (
@@ -138,6 +140,8 @@ MAX_LINEAR = 0.15
 CAMERA_IMAGE_TOPIC = '/camera/color/image_raw'
 ARUCO_MARKER_TOPIC = '/aruco_single/marker'
 AMCL_POSE_TOPIC = '/amcl_pose'
+IMU_BIAS_READY_TOPIC = '/imu/bias_ready'
+IMU_DATA_EKF_TOPIC = '/imu/data_ekf'
 AMCL_FRESH_SECONDS = 2.0
 MISSION_START_TOLERANCE = 0.35
 # A localization restart leaves AMCL without a pose for a few seconds; a start
@@ -184,6 +188,13 @@ class StationController(Node):
         self.amcl_sub = self.create_subscription(
             PoseWithCovarianceStamped, AMCL_POSE_TOPIC,
             self.amcl_cb, scan_qos)
+        self.imu_bias_sub = self.create_subscription(
+            Bool, IMU_BIAS_READY_TOPIC, self.imu_bias_cb,
+            QoSProfile(depth=10))
+        self.imu_data_sub = self.create_subscription(
+            Imu, IMU_DATA_EKF_TOPIC, self.imu_data_cb,
+            QoSProfile(depth=10))
+        self.imu_health = BiasHealthMonitor()
         self.initial_pose_pub = self.create_publisher(
             PoseWithCovarianceStamped, '/initialpose', 10)
         self.save_map_client = self.create_client(
@@ -531,6 +542,15 @@ class StationController(Node):
             return
         if self.state in ('COARSE', 'FINE', 'CANCELING'):
             return
+        now_mono = time.monotonic()
+        health = self.imu_health.snapshot(now_mono)
+        if not health.task_healthy:
+            if now_mono >= pending['deadline']:
+                self._drop_pending_start(
+                    'IMU 去偏数据未就绪，任务未启动。请保持车辆静止并执行 '
+                    'IMU 校准（/imu_bias/calibrate），或检查 imu_bias_filter。'
+                    f' [{self.imu_health.describe(now_mono)}]')
+            return
         pose, error = self._try_lookup_pose()
         if pose is None:
             if time.monotonic() >= pending['deadline']:
@@ -602,6 +622,13 @@ class StationController(Node):
 
     def amcl_cb(self, _message):
         self.last_amcl_mono = time.monotonic()
+
+    def imu_bias_cb(self, message):
+        self.imu_health.on_heartbeat(
+            bool(message.data), time.monotonic())
+
+    def imu_data_cb(self, _message):
+        self.imu_health.on_imu(time.monotonic())
 
     def set_initial_pose(self, value):
         if self.estop_active:
@@ -896,6 +923,13 @@ class StationController(Node):
         if self.pilot is None or not self.pilot.active or self.state != 'COARSE':
             return
         now_mono = time.monotonic()
+        health = self.imu_health.snapshot(now_mono)
+        if not health.task_healthy:
+            self.cmd_pub.publish(Twist())
+            self._abort_route(
+                '路线停止，IMU 去偏数据失效: '
+                f'{self.imu_health.describe(now_mono)}')
+            return
         try:
             pose, stamp = self._lookup_pose()
             now = self.get_clock().now().to_msg()
@@ -1207,6 +1241,7 @@ class StationController(Node):
             nav_available = self.nav_client.server_is_ready()
         except Exception:
             nav_available = False
+        imu_health = self.imu_health.snapshot()
 
         return {
             'state': self.state,
@@ -1225,6 +1260,9 @@ class StationController(Node):
             'cmd_vel_publishers': cmd_vel_publishers,
             'camera_available': camera_available,
             'aruco_available': aruco_available,
+            'imu_bias_ready': imu_health.ready,
+            'imu_bias_fresh': imu_health.heartbeat_fresh,
+            'imu_data_fresh': imu_health.imu_fresh,
             'teleop_output_enabled': bool(
                 self.web_teleop_manager
                 and self.web_teleop_manager.output_enabled),
