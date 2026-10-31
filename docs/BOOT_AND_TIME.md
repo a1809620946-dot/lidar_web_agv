@@ -15,7 +15,7 @@
 | 本次重启 | 开机 `10:20:51` → `station-web` **14 s 后**启动（当时时钟还是 2000，所以时间戳显示 `2000-01-01 08:00:20`） |
 | 监听 | `0.0.0.0:8088`（`ss -ltnp` 可见 `station_web`） |
 | 从 PC 访问 | `http://192.168.100.1:8088/api/v1/health` → **200**（`{"ok":true,...}`） |
-| 页面 | `/` 200（13003 B），工作台脚本正常加载；重启后 `ui_smoke_test` 44/44 |
+| 页面 | `/` 200（13003 B），工作台脚本正常加载；重启后 `ui_smoke_test` 44/44，加 `--robot-cycle` 48/48 |
 | 数据 | `~/s100_data` 完好：4 条地图记录，活动图仍是 `site_20261030_1738` r1；模式回 `IDLE`，门控重新上锁（`pose_required=true / pose_confirmed=false`） |
 | 无线 AP | `rdk-x5-ap.service` `enabled` + `active`（所以 PC 一连上就能开网页） |
 
@@ -127,15 +127,19 @@ RTC 现在保存的是正确时间，**下次开机应该直接是准的**。
 # 1) 网页在不在（不用等底盘）
 curl.exe -s -o NUL -w "%{http_code}`n" http://192.168.100.1:8088/api/v1/health
 
-# 2) 时间对不对
+# 2) 一屏看全（纯 HTML，手机也能开）
+start http://192.168.100.1:8088/status
+
+# 3) 时间对不对（RTC 现在是对的，这一步是保险）
 .\scripts\sync-board-time.ps1
 
-# 3) 底盘/雷达
-#    工作台「系统模块」启动 base / lidar，或：
+# 4) 底盘/雷达：station-web 已经在开机 3 s 后自己拉起来了，正常不用管。
+#    只有 /status 显示"未就绪"且等了 20 s 还没起来时才需要：
+#    点工作台右上角「启动机器人」，或
 ssh -i $HOME\.ssh\s100_agv_ed25519 wheeltec@192.168.100.1 `
   'sudo -n systemctl start s100-base s100-lidar'
 
-# 4) 再按需：建图 → 保存/激活 → 拓扑 → 任务
+# 5) 再按需：建图 → 保存/激活 → 拓扑定位 → 任务
 ```
 
 ---

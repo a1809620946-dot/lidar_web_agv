@@ -1,6 +1,7 @@
 # P1–P4 一体化工作台实现说明
 
-> 状态：仓库内代码与离线测试完成；未在板卡执行 colcon build、systemd 实装、浏览器端到端或实车运动验收。
+> 状态：代码与离线测试完成；**板卡已 colcon build、systemd 实装、完成静止与浏览器验收**（见 §9–§13）。
+> 尚未做的是实车运动验收（旋转/直行/逐点/障碍暂停/取消/急停/精停），需现场另行授权。
 > 本文不替代 `AGENTS.md` 的安全约束，也不把软件急停当成硬件安全回路。
 
 ## 1. 结构
@@ -161,3 +162,16 @@ node --test test\test_teleop_frontend.mjs test\test_teleop_runtime.mjs
 真实雷达+AMCL 初始位姿闭环通过；双客户端 5 分钟 soak 9/9（9.2 fps/客户端、
 p95 114 ms、CPU +4.6% 单核、RSS 0 增长、9 次重连全恢复）。
 
+## 12. 2026-10-31：开机自启、自检页、模块接口
+
+| 变更 | 说明 |
+|---|---|
+| 底盘/雷达自启动 | `station_web` 在 HTTP 就绪 3 s 后通过同一套 `SystemdGateway` 启动 `s100-base`/`s100-lidar`；两单元在 systemd 里仍是 `disabled`，日志 `[station_web] autostart base: running`。开关 `STATION_AUTOSTART_MODULES`（默认 `base,lidar`，空=关闭）。 |
+| 页面入口 | 工作台右上角常驻 **底盘/雷达就绪** 徽标；未就绪时出现 **「启动机器人」** 按钮（admin），走模块接口。 |
+| 模块接口 | `/api/modules/...` 全部增加 `/api/v1/modules/...` 别名（start/stop/restart、all、logs）。 |
+| 自检页 | 新增 `GET /status`：纯 HTML、无 JavaScript，公开；显示服务时间、运行时长、**部署版本**、模式、底盘/雷达、地图/AMCL、活动地图、定位门控、`/cmd_vel` 发布者、自动启动模块、最近消息。 |
+| 健康检查 | `/api/health`、`/api/v1/health` 增加 `base_available`、`lidar_available`、`uptime_seconds`、`autostart_modules`、`build`（`web/index.html` 的部署时间）。 |
+| 时钟 | 板卡 RTC 之前是 2000-01-01，`restore-time.service` 未执行；已用 `scripts/sync-board-time.ps1`（走白名单 `s100-set-time`）改正并写回 RTC。见 [`BOOT_AND_TIME.md`](BOOT_AND_TIME.md)。 |
+
+验收：`ui_smoke_test` 44/44（新开机、无 `/map` 发布者时画布帧检查按场景跳过），
+`--robot-cycle` 48/48（停掉 base/lidar → 点「启动机器人」→ 两项恢复）。

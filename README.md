@@ -30,19 +30,25 @@ S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web �
 | 能力 | 源码状态 | 运行说明 |
 |---|---|---|
 | Web 到站控制 | 已包含 | A/B/C 粗导航、直接精停、取消、软件停止请求与复位。 |
-| 模块管理 | 已包含 | 底盘、雷达、相机由独立 systemd 服务管理。 |
+| 模块管理 | 已包含 | 底盘、雷达、相机由独立 systemd 服务管理；**底盘/雷达由 Web 服务在开机 3 s 后自启**（单元仍 disabled），页面右上角可一键启动。 |
 | NAV-only | 已包含 | 避免 Web 已启动硬件后，NAV 再次启动底盘和雷达。 |
-| Web 3D 可视化 | 已包含 | 地图、依据 URDF 变换配置的 S100 STL 模型、最多 360 个雷达点、AMCL 位姿、跟随和地图视角。 |
+| Web 3D 可视化 | 已包含 | 地图、依据 URDF 变换配置的 S100 STL 模型、最多 560 个雷达点、AMCL 位姿、跟随和地图视角。 |
 | Web 手动驾驶 | 已包含 | 单客户端、低速、死人开关、300 ms 看门狗；只允许底盘在线且 NAV2 停止时使用。 |
-| 模式与 profile | 已包含（离线） | IDLE/MAPPING/LOCALIZATION/TOPOLOGY/LEGACY_NAV；SLAM、localization-only、可选 Nav2 独立 systemd 单元。 |
-| 角色与认证 | 已包含（离线） | viewer/operator/admin、HttpOnly 会话、CSRF/Origin/Host 校验；配置文件不进 Git。 |
-| 统一数据与地图 | 已包含（离线） | `s100_data` SQLite、地图 revision、图 revision、不可变任务快照、导入/导出/备份。 |
-| 拓扑与任务 | 已包含（离线） | 有向图校验、Dijkstra、路线预览、occupancy 走廊/旋转净空校验、WaypointPilot 任务快照。 |
-| 诊断与相机 | 已包含（离线） | 事件、资源、导出；独立低码率 MJPEG 服务，不阻塞控制入口。 |
-| PC 校时与 DDS 诊断 | 已包含 | 部署配置和工具在仓库中，计划任务/系统状态需在目标机安装。 |
-| 整车安全与极端场景验收 | 未完成 | 本地功能测试不能替代板卡 DDS/CPU、浏览器流程和实车运动验收。 |
+| 网页建图 | 已包含 | SLAM → 实时 PNG 地图 → 保存候选图（r1/r2…）→ 下载 → 激活替换；见 `docs/WEB_MAPPING.md`。 |
+| 开机自检 | 已包含 | `GET /status` 纯 HTML 自检页；`/api/v1/health` 带 `build`/`uptime`/模块就绪。 |
+| 模式与 profile | 已包含 | IDLE/MAPPING/LOCALIZATION/TOPOLOGY/LEGACY_NAV；SLAM、localization-only、可选 Nav2 独立 systemd 单元。 |
+| 角色与认证 | 已包含 | viewer/operator/admin、HttpOnly 会话、CSRF/Origin/Host 校验；配置文件不进 Git。 |
+| 统一数据与地图 | 已包含 | `s100_data` SQLite、地图 revision、图 revision、不可变任务快照、导入/导出/备份。 |
+| 拓扑与任务 | 已包含 | 有向图校验、Dijkstra、路线预览、occupancy 走廊/旋转净空校验、WaypointPilot 任务快照。 |
+| 诊断与相机 | 已包含 | 事件、资源、导出；独立低码率 MJPEG 服务，不阻塞控制入口。 |
+| PC 校时与 DDS 诊断 | 已包含 | `scripts/sync-board-time.ps1`（走板卡白名单）；RTC 已写入正确时间。 |
+| 整车安全与极端场景验收 | 未完成 | 实车运动（旋转/直行/逐点/障碍暂停/取消/急停/精停）仍需现场授权。 |
 
-P0–P4 代码骨架均已在仓库实现并完成离线测试，但**没有在板卡上执行 colcon build、systemd 实装、浏览器端到端或实车运动验收**。软件急停依然不能替代车辆实体急停。详见 [稳定性与安全审计](docs/S100_AGV_AUDIT_2026-07-25.md)。
+P0–P4 代码已在仓库实现并完成离线测试；**2026-10-30/31 已在板卡上完成 colcon build、
+systemd 实装、静止与浏览器端到端验收**（网页建图、拓扑对齐、任务启动门控、开机自启），
+详见 [P1–P4 工作台实现说明](docs/P1_P4_WORKBENCH.md) 与 [开机自启动与板卡时钟](docs/BOOT_AND_TIME.md)。
+**仍未做的是实车运动验收**（旋转/直行/逐点/障碍暂停/取消/急停/精停），需现场另行授权；
+软件急停依然不能替代车辆实体急停。详见 [稳定性与安全审计](docs/S100_AGV_AUDIT_2026-07-25.md)。
 
 ## 系统架构
 
@@ -597,4 +603,7 @@ find /tmp/s100-restore-check -maxdepth 2 -type f | head
 - [当前状态（2026-07-23）](docs/CURRENT_STATE.md)：历史快照，其中“雷达为下一任务”已不再是当前状态。
 - [稳定性与安全审计](docs/S100_AGV_AUDIT_2026-07-25.md)：已发现问题、测试结果和优先级。
 - [P1–P4 工作台实现说明](docs/P1_P4_WORKBENCH.md)：模式/profile、认证、数据、拓扑任务、诊断相机和离线验收边界。
+- [网页建图](docs/WEB_MAPPING.md)：建图 → 保存候选图 → 下载 → 激活替换的完整操作。
+- [拓扑实时对齐](docs/WEB_LIDAR_OVERLAY.md)：点云 + 车体位姿 + 2D Pose Estimate。
+- [开机自启动与板卡时钟](docs/BOOT_AND_TIME.md)：谁开机自启、`/status` 自检页、`/api/v1/health` 字段、校时。
 - [传感器可视化交接](docs/HANDOFF_2026-07-23_SENSOR_VISUALIZATION.md)：雷达和相机方案背景。

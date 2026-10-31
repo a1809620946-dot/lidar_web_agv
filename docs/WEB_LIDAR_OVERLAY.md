@@ -1,6 +1,6 @@
 # 拓扑实时对齐（网页版 2D Pose Estimate）
 
-> 版本：2026-10-30 · 适用 `station_web`（RDK X5，`http://192.168.100.1:8088`）
+> 版本：2026-10-31 · 适用 `station_web`（RDK X5，`http://192.168.100.1:8088`）
 > 目标：在拓扑页看见**激光点云 + 车体位姿**，先对齐地图，再标点。
 > 不引入 rosbridge、不新增端口/服务、不改控制链路。
 
@@ -8,15 +8,17 @@
 
 ## 1. 用之前
 
-1. 板卡上 **底盘 + 雷达** 已启动（`/api/v1/status` 里 `base_available`、`lidar_available` 为真）。
+1. **底盘 + 雷达**：开机后由 Web 服务自动启动；若右上角是红色「底盘/雷达未启动」，
+   点旁边的「启动机器人」（或到「系统模块」手动启停）。一屏确认：
+   `http://192.168.100.1:8088/status`。
 2. 已启动 **localization** profile（模式必须是 `LOCALIZATION` 或 `TOPOLOGY`，
    `amcl_available=true`）。
 3. 浏览器打开工作台 → 「拓扑编辑器」页签。
 
 > 没启动 localization 也没关系：拓扑页会显示黄色门控条，点「启动 localization」即可
 > （只启动服务，不会让车移动）。底盘/雷达没起时，门控条会直接说明缺哪一项。
-> 重启 `station_web` 后模式会回到 `IDLE`，AMCL 位姿缓存也会清空：
-> 需要重新启动 localization profile，再按第 2 节设一次初始位姿。
+> 重启 `station_web`、切图、或**重启 localization** 都会把定位门控重新上锁：
+> 必须重新设一次初始位姿，任务页的「创建并启动」才会放行。
 
 ---
 

@@ -1,6 +1,6 @@
 # S100 AGV 项目总技术文档
 
-> 更新日期：2026-07-28
+> 更新日期：2026-10-31（正文主体仍是 2026-07-28 的架构描述，近期变更见下面的“近期变更索引”）
 >
 > 适用平台：WHEELTEC S100 / RDK X5 / Ubuntu 22.04 / ROS 2 Humble
 >
@@ -9,6 +9,28 @@
 > 默认板卡地址：`192.168.100.1`
 >
 > 默认 Web 地址：`http://192.168.100.1:8088`
+
+### 近期变更索引（2026-10-30 / 10-31）
+
+本文档第 5、8 节的模型早于 P1–P4 工作台与网页建图，读的时候请对照这几份更新的文档：
+
+| 主题 | 文档 |
+|---|---|
+| P0–P4 工作台（模式/地图/拓扑/任务/认证/诊断） | [`P1_P4_WORKBENCH.md`](P1_P4_WORKBENCH.md) |
+| 网页建图（SLAM、保存、下载、激活替换） | [`WEB_MAPPING.md`](WEB_MAPPING.md) |
+| 拓扑实时对齐（点云 + 2D Pose Estimate） | [`WEB_LIDAR_OVERLAY.md`](WEB_LIDAR_OVERLAY.md) |
+| 开机自启动、板卡时钟、`/status` 自检页 | [`BOOT_AND_TIME.md`](BOOT_AND_TIME.md) |
+| 网页建图/任务启动的实现与验收记录 | `..\..\lidar_web\docs\08_*.md`、`09_*.md`、`10_*.md` |
+
+近期行为变化（与下文旧描述冲突时以此为准）：
+
+1. `station_web` **不再启动 ArUco**；ArUco 是独立可选的 `s100-aruco.service`。
+2. **底盘和雷达由 Web 服务在开机后自行启动**（`s100-base`/`s100-lidar` 在 systemd 中仍是 `disabled`），
+   页面右上角有「启动机器人」按钮；不再是“必须手工启动”。
+3. 模块控制接口同时挂在 `/api/modules/...` 和 `/api/v1/modules/...` 下。
+4. 新增 `GET /status`（纯 HTML 自检页）和 `/api/v1/health` 的
+   `uptime_seconds` / `base_available` / `lidar_available` / `autostart_modules` / `build` 字段。
+5. 切图或**重启 localization** 都会重新上锁定位门控，任务启动前必须重新给初始位姿。
 
 本文档根据仓库源码、部署配置、日期记录、传感器可视化交接、2026-07-25 稳定性审计和 2026-07-28 Web 手动驾驶部署记录整理。文档描述的是当前可维护实现及其边界，不把历史试验、源码存在、本地模拟测试或单次页面操作等同于整车已经稳定验收。
 
@@ -193,17 +215,13 @@ station-web.service
 | 服务 | 入口 | 重启策略 | 是否建议开机启动 |
 |---|---|---|---|
 | `station-web.service` | `ros2 run simple_follower_ros2 station_web` | `Restart=always` | 是，仅 Web 服务 |
-| `s100-base.service` | `turn_on_wheeltec_robot.launch.py` | `on-failure` | 否，按需启动 |
-| `s100-lidar.service` | `wheeltec_lidar.launch.py` | `on-failure` | 否，按需启动 |
+| `s100-base.service` | `turn_on_wheeltec_robot.launch.py` | `on-failure` | 单元保持 `disabled`，由 station-web 在开机 3 s 后启动 |
+| `s100-lidar.service` | `wheeltec_lidar.launch.py` | `on-failure` | 同上（`STATION_AUTOSTART_MODULES` 默认 `base,lidar`） |
 | `s100-camera.service` | `wheeltec_camera.launch.py` | `on-failure` | 否，按需启动 |
 
-`station_web.py` 启动时会无条件启动：
-
-```bash
-ros2 launch aruco_ros single.launch.py marker_size:=0.1 marker_id:=582
-```
-
-ArUco 进程退出会导致 Web 主进程退出，然后由 systemd 重启。这让视觉与控制面处在同一故障域，也是当前审计中的 P1 风险。相机即使只在精停时需要，ArUco 进程仍会随 Web 常驻；后续应把视觉检测拆成独立服务并按状态启停。
+`station_web.py` 不再启动 ArUco：ArUco 是独立的可选服务 `s100-aruco.service`（以及
+`s100-camera-stream.service` 提供 MJPEG 诊断流），Web 只观察话题就绪。见
+[`P1_P4_WORKBENCH.md`](P1_P4_WORKBENCH.md)。
 
 ### 5.3 模块状态判定
 
@@ -335,17 +353,21 @@ DOCKED
 
 | 方法 | 路径 | 行为与约束 |
 |---|---|---|
-| GET | `/api/health` | 返回服务状态和 NAV2 可用性。 |
-| GET | `/api/status` | 返回控制器最新状态快照。 |
-| POST | `/api/tasks` | JSON `{"station":"a|b|c"}`，异步入队。 |
+| GET | `/status` | **纯 HTML 自检页**（无 JavaScript）：服务时间、运行时长、部署版本、模式、底盘/雷达、地图/AMCL、活动地图、定位门控、`/cmd_vel` 发布者、自动启动模块、最近消息。公开，不需要登录。 |
+| GET | `/api/health`、`/api/v1/health` | 服务状态 + `base_available`/`lidar_available` + `uptime_seconds` + `autostart_modules` + `build`（`web/index.html` 部署时间）。 |
+| GET | `/api/status`、`/api/v1/status` | 返回控制器最新状态快照。 |
+| POST | `/api/tasks`、`/api/v1/tasks` | JSON `{"station":"a|b|c"}`（旧站点）或 `{"route":"路线名"}`（WaypointPilot 路线），异步入队。 |
 | POST | `/api/tasks/fine` | 相机和 ArUco 就绪后直接精停。 |
 | POST | `/api/tasks/cancel` | 异步取消当前任务。 |
-| POST | `/api/emergency-stop` | 异步提交软件停止请求。 |
-| POST | `/api/emergency-stop/reset` | 异步复位停止状态。 |
-| GET | `/api/modules` | 返回三个模块和 NAV2 状态。 |
-| POST | `/api/modules/{name}/{action}` | `name=base|lidar|camera`，`action=start|stop|restart`。 |
-| POST | `/api/modules/all/{action}` | `start|stop`，启动顺序 base/lidar/camera，停止顺序相反。 |
-| GET | `/api/modules/{name}/logs` | `lines` 限制为 20 到 300，响应截到最后 64 KiB。 |
+| POST | `/api/emergency-stop`、`/api/v1/estop` | 异步提交软件停止请求。 |
+| POST | `/api/emergency-stop/reset`、`/api/v1/estop/reset` | 异步复位停止状态。 |
+| GET | `/api/modules`、`/api/v1/modules` | 返回 base/lidar/camera 和 NAV2 状态、`managed`/`external` 归属。 |
+| POST | `/api/modules/{name}/{action}`、`/api/v1/modules/{name}/{action}` | `name=base|lidar|camera`，`action=start|stop|restart`（`start` 幂等，已运行则跳过）。 |
+| POST | `/api/modules/all/{action}`、`/api/v1/modules/all/{action}` | `start|stop`，启动顺序 base/lidar/camera，停止顺序相反。 |
+| GET | `/api/modules/{name}/logs`、`/api/v1/modules/{name}/logs` | `lines` 限制为 20 到 300，响应截到最后 64 KiB。 |
+
+P1–P4 之后新增的工作台接口（地图/图/任务/模式/初始位姿/备份）见
+[`P1_P4_WORKBENCH.md`](P1_P4_WORKBENCH.md) 的 API 摘要。
 
 请求体最大值为 16 KiB。模块接口只允许固定 systemd 白名单，不接受任意 Shell 命令。当 NAV2 仍可用时，Web 会拒绝停止 base/lidar，以减少运行中断开关键硬件的风险。手动驾驶持有租约时，后端还会拒绝新导航、直接精停和模块启停，不能只依赖前端按钮禁用。
 
