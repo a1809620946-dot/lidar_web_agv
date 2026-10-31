@@ -385,6 +385,32 @@
   width: auto;
 }
 
+.connect-mode {
+  padding: 4px 9px;
+  border: 1px solid #d4ddd6;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.connect-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  padding: 7px 12px;
+  border: 1px solid rgba(246, 200, 95, 0.55);
+  border-radius: 999px;
+  background: rgba(16, 24, 20, 0.9);
+  color: #f6e3a8;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
 .topology-stage {
   position: relative;
   min-width: 0;

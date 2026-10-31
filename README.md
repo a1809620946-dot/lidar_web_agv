@@ -39,7 +39,7 @@ S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web �
 | 模式与 profile | 已包含 | IDLE/MAPPING/LOCALIZATION/TOPOLOGY/LEGACY_NAV；SLAM、localization-only、可选 Nav2 独立 systemd 单元。 |
 | 角色与认证 | 已包含 | viewer/operator/admin、HttpOnly 会话、CSRF/Origin/Host 校验；配置文件不进 Git。 |
 | 统一数据与地图 | 已包含 | `s100_data` SQLite、地图 revision、图 revision、不可变任务快照、导入/导出/备份。 |
-| 拓扑与任务 | 已包含 | 有向图校验、Dijkstra、路线预览、occupancy 走廊/旋转净空校验、WaypointPilot 任务快照。 |
+| 拓扑与任务 | 已包含 | 有向图校验、双向连线（自动接续/一次双向/拖拽/补反向边）、Dijkstra、路线预览、occupancy 走廊/旋转净空校验、WaypointPilot 任务快照。 |
 | 诊断与相机 | 已包含 | 事件、资源、导出；独立低码率 MJPEG 服务，不阻塞控制入口。 |
 | PC 校时与 DDS 诊断 | 已包含 | `scripts/sync-board-time.ps1`（走板卡白名单）；RTC 已写入正确时间。 |
 | 整车安全与极端场景验收 | 未完成 | 实车运动（旋转/直行/逐点/障碍暂停/取消/急停/精停）仍需现场授权。 |
@@ -604,6 +604,6 @@ find /tmp/s100-restore-check -maxdepth 2 -type f | head
 - [稳定性与安全审计](docs/S100_AGV_AUDIT_2026-07-25.md)：已发现问题、测试结果和优先级。
 - [P1–P4 工作台实现说明](docs/P1_P4_WORKBENCH.md)：模式/profile、认证、数据、拓扑任务、诊断相机和离线验收边界。
 - [网页建图](docs/WEB_MAPPING.md)：建图 → 保存候选图 → 下载 → 激活替换的完整操作。
-- [拓扑实时对齐](docs/WEB_LIDAR_OVERLAY.md)：点云 + 车体位姿 + 2D Pose Estimate。
+- [拓扑实时对齐与双向连线](docs/WEB_LIDAR_OVERLAY.md)：点云 + 车体位姿 + 2D Pose Estimate；有向/双向连线、拖拽、补反向边。
 - [开机自启动与板卡时钟](docs/BOOT_AND_TIME.md)：谁开机自启、`/status` 自检页、`/api/v1/health` 字段、校时。
 - [传感器可视化交接](docs/HANDOFF_2026-07-23_SENSOR_VISUALIZATION.md)：雷达和相机方案背景。

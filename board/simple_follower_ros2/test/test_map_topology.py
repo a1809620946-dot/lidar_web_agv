@@ -144,6 +144,16 @@ class TopologyTest(unittest.TestCase):
         with self.assertRaises(TopologyError):
             dijkstra(make_graph(), 'd', 'a')
 
+    def test_reciprocal_edges_route_both_ways(self):
+        graph = make_graph()
+        # A one-way edge must not block adding the opposite direction.
+        edges = graph.edges + (Edge('ba', 'b', 'a'),)
+        graph = GraphSnapshot(
+            graph.map_id, graph.map_revision, graph.graph_revision,
+            graph.nodes, edges)
+        self.assertEqual(dijkstra(graph, 'a', 'b')[0], ('a', 'b'))
+        self.assertEqual(dijkstra(graph, 'b', 'a')[0], ('b', 'a'))
+
     def test_deterministic_tie_break(self):
         nodes = (
             node('a', 0, 0), node('b', 1, 1), node('c', 1, -1),

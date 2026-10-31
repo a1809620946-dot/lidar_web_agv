@@ -352,9 +352,16 @@ try {
   check("mapping tab opens the /ws/map stream",
     mapSockets.length >= 1, `${mapSockets.length} sockets`);
   await waitFor(
-    "(document.getElementById('wbLiveMapStatus').textContent || '')"
-    + ".includes('seq')", 20000);
-  if (mappingStatus?.map_available) {
+    "((document.getElementById('wbLiveMapStatus').textContent || '')"
+    + ".includes('seq')"
+    + " || (document.getElementById('wbLiveMapStatus').textContent || '')"
+    + ".includes('占用'))", 20000);
+  const mapStatusText = await evaluate(
+    "document.getElementById('wbLiveMapStatus').textContent || ''");
+  const mapOccupied = mapStatusText.includes("占用");
+  if (mapOccupied) {
+    console.log("SKIP live map paint check (another page holds /ws/map)");
+  } else if (mappingStatus?.map_available) {
     const streamed = await evaluate(`(() => {
       const status = document.getElementById('wbLiveMapStatus').textContent;
       const canvas = document.getElementById('wbLiveMap');
@@ -402,6 +409,13 @@ try {
     await sleep(1500);
   }
 
+  if (active) {
+    // The 3D module loads the map asynchronously; wait for its overlay label
+    // before judging whether the floor follows the active revision.
+    await waitFor(
+      `((document.getElementById('visualMap') || {}).textContent || '')`
+      + `.includes(${JSON.stringify(active.id)})`, 15000);
+  }
   const liveLabel = await evaluate(
     "document.getElementById('visualMap')?.textContent || ''");
   const webgl = await evaluate(`(() => {
@@ -428,10 +442,15 @@ try {
   await evaluate("document.querySelector('[data-wb-tab=\"topology\"]').click()");
   await sleep(1500);
   // The board allows one /ws/map client and every frame costs CPU, so the
-  // mapping tab must release the socket when it is left.
-  check("leaving the mapping tab closes /ws/map",
-    mapClosed.length > mapClosedBefore,
-    `${mapClosedBefore} -> ${mapClosed.length} closed`);
+  // mapping tab must release the socket when it is left.  If another page
+  // already owned that single slot this run never held it: skip, not fail.
+  if (mapOccupied) {
+    console.log("SKIP /ws/map release check (another page holds the slot)");
+  } else {
+    check("leaving the mapping tab closes /ws/map",
+      mapClosed.length > mapClosedBefore,
+      `${mapClosedBefore} -> ${mapClosed.length} closed`);
+  }
   const graphInfo = await evaluate(
     "document.getElementById('wbGraphInfo')?.textContent || ''");
   check("topology panel loads a graph", /图 r\d+ · \d+ 节点/.test(graphInfo),
@@ -461,6 +480,21 @@ try {
   const zoomFit = await evaluate(
     "document.getElementById('wbZoomLabel')?.textContent || ''");
   check("fit button restores 100%", zoomFit === "100%", zoomFit);
+
+  // loadGraph() awaits the map PNG; wait for paint before converting clicks to
+  // map coordinates, otherwise a slow first load makes "add node" a no-op.
+  const mapPainted = await waitFor(`(() => {
+    const canvas = document.getElementById('wbGraphCanvas');
+    const pixels = canvas.getContext('2d')
+      .getImageData(0, 0, canvas.width, canvas.height).data;
+    let painted = 0;
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (pixels[index] > 30 || pixels[index + 1] > 30
+          || pixels[index + 2] > 30) painted += 1;
+    }
+    return painted > 1000;
+  })()`, 15000);
+  check("topology canvas paints the active map before editing", mapPainted);
 
   await evaluate("document.querySelector('[data-wb-tool=\"add\"]').click()");
   await evaluate(`(() => {
@@ -540,7 +574,7 @@ try {
   }))()`);
   check("an edge can be selected and shows its direction",
     edgeForm.hidden === false && edgeForm.title === "边属性"
-      && edgeForm.hint.includes("有向边"), JSON.stringify(edgeForm));
+      && edgeForm.hint.includes("单向边"), JSON.stringify(edgeForm));
 
   await evaluate("document.getElementById('wbEdgeDelete').click()");
   await sleep(300);
@@ -550,6 +584,107 @@ try {
     afterEdgeDelete.edges === baseCounts.edges, JSON.stringify(afterEdgeDelete));
   check("the edge inspector closes",
     (await evaluate("document.getElementById('wbEdgeForm').hidden")) === true);
+
+  // ---- bidirectional edges: chain, one-click reverse, and 双向 option ----
+  const readCounts = async () => parseGraphInfo(await evaluate(
+    "document.getElementById('wbGraphInfo').textContent"));
+  const deleteEdgeAtMidpoint = async () => {
+    await evaluate("document.querySelector('[data-wb-tool=\"select\"]').click()");
+    await evaluate(clickCanvas(70, 0));
+    await sleep(200);
+    await evaluate("document.getElementById('wbEdgeDelete').click()");
+    await sleep(200);
+  };
+
+  await evaluate("document.querySelector('[data-wb-tool=\"connect\"]').click()");
+  await evaluate(clickCanvas(0, 0));
+  await evaluate(clickCanvas(140, 0));
+  await evaluate(clickCanvas(0, 0));
+  await sleep(300);
+  const chained = await readCounts();
+  const chainedMessage = await evaluate(
+    "document.getElementById('wbMessage').textContent");
+  check("after A→B the target becomes the next source, so B→A is one click",
+    chained.edges === baseCounts.edges + 2, JSON.stringify(chained));
+  check("the chain reports the pair is now bidirectional",
+    /双向|反向/.test(chainedMessage), chainedMessage);
+
+  await evaluate(clickCanvas(140, 0)); // repeat A→B: must not add a third edge
+  await sleep(300);
+  const duplicate = await readCounts();
+  const duplicateMessage = await evaluate(
+    "document.getElementById('wbMessage').textContent");
+  check("a duplicate direction never adds a third edge",
+    duplicate.edges === baseCounts.edges + 2, JSON.stringify(duplicate));
+  check("the duplicate attempt explains the pair is bidirectional",
+    duplicateMessage.includes("双向"), duplicateMessage);
+
+  await deleteEdgeAtMidpoint();
+  await deleteEdgeAtMidpoint();
+  check("both directions can be deleted back to the base graph",
+    (await readCounts()).edges === baseCounts.edges,
+    JSON.stringify(await readCounts()));
+
+  await evaluate("document.querySelector('[data-wb-tool=\"connect\"]').click()");
+  await evaluate(`(() => {
+    const box = document.getElementById('wbConnectBidirectional');
+    box.checked = true;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    return box.checked;
+  })()`);
+  await evaluate(clickCanvas(0, 0));
+  await evaluate(clickCanvas(140, 0));
+  await sleep(300);
+  const bidirectional = await readCounts();
+  const bidiMessage = await evaluate(
+    "document.getElementById('wbMessage').textContent");
+  check("the 双向 option creates both directions in one action",
+    bidirectional.edges === baseCounts.edges + 2, JSON.stringify(bidirectional));
+  check("the 双向 action reports a bidirectional pair",
+    bidiMessage.includes("双向"), bidiMessage);
+  await deleteEdgeAtMidpoint();
+  await deleteEdgeAtMidpoint();
+  await evaluate(`(() => {
+    const box = document.getElementById('wbConnectBidirectional');
+    box.checked = false;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  check("bidirectional test restores the base graph",
+    (await readCounts()).edges === baseCounts.edges,
+    JSON.stringify(await readCounts()));
+
+  await evaluate("document.querySelector('[data-wb-tool=\"connect\"]').click()");
+  await evaluate(clickCanvas(0, 0));
+  await evaluate(clickCanvas(140, 0));
+  await sleep(300);
+  await evaluate("document.querySelector('[data-wb-tool=\"select\"]').click()");
+  await evaluate(clickCanvas(70, 0));
+  await sleep(250);
+  await evaluate("document.getElementById('wbEdgeAddReverse').click()");
+  await sleep(300);
+  const reversed = await readCounts();
+  const reverseHint = await evaluate(
+    "document.getElementById('wbEdgeHint').textContent");
+  check("the edge inspector can add the missing reverse edge",
+    reversed.edges === baseCounts.edges + 2, JSON.stringify(reversed));
+  check("the inspector switches to 双向 after adding the reverse",
+    reverseHint.includes("双向边"), reverseHint);
+  await evaluate("document.getElementById('wbEdgeDeleteReverse').click()");
+  await sleep(300);
+  const unidirectional = await readCounts();
+  const unidirectionalHint = await evaluate(
+    "document.getElementById('wbEdgeHint').textContent");
+  check("the edge inspector can remove just the reverse edge",
+    unidirectional.edges === baseCounts.edges + 1,
+    JSON.stringify(unidirectional));
+  check("the inspector reports 单向 again",
+    unidirectionalHint.includes("单向边"), unidirectionalHint);
+  await evaluate("document.getElementById('wbEdgeDelete').click()");
+  await sleep(300);
+  check("the last edge can be deleted before the node test",
+    (await readCounts()).edges === baseCounts.edges,
+    JSON.stringify(await readCounts()));
 
   await evaluate(clickCanvas(140, 0));
   await sleep(300);

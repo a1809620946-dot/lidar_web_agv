@@ -95,6 +95,10 @@
         <button class="compact-button is-selected" data-wb-tool="select" type="button">选择</button>
         <button class="compact-button" data-wb-tool="add" type="button">添加节点</button>
         <button class="compact-button" data-wb-tool="connect" type="button">连接有向边</button>
+        <label class="inline-check connect-mode"
+               title="勾选后一次点击同时建立 A→B 与 B→A 两条边">
+          <input id="wbConnectBidirectional" type="checkbox">双向
+        </label>
         <button class="compact-button" id="wbGraphSave" type="button">保存图</button>
         <button class="compact-button" id="wbGraphNew" type="button"
                 title="清空当前画布；保存后生成新的图 revision">新建空图</button>
@@ -141,6 +145,8 @@
             <span id="wbCloudCount" class="hint">0 点</span>
           </div>
           <div id="wbAlignHint" class="align-hint" hidden></div>
+          <div id="wbConnectHint" class="connect-hint" role="status"
+               aria-live="polite" hidden></div>
         </div>
         <div class="workbench-card inspector">
           <h3 id="wbInspectorTitle">节点属性</h3>
@@ -168,6 +174,10 @@
           <form id="wbEdgeForm" class="stack-form" hidden>
             <p id="wbEdgeHint" class="hint"></p>
             <div class="button-row">
+              <button class="compact-button" id="wbEdgeAddReverse"
+                      type="button">补反向边</button>
+              <button class="compact-button" id="wbEdgeDeleteReverse"
+                      type="button">删除反向边</button>
               <button class="compact-button danger" id="wbEdgeDelete"
                       type="button">删除这条边</button>
             </div>
@@ -180,7 +190,10 @@
         <button class="compact-button" id="wbPoseCancel" type="button">取消</button>
         <span id="wbPoseError" class="pose-error" hidden></span>
       </div>
-      <p class="hint">边是有向直线；需要反向请单独添加。保存前后端会校验 ID、端点、自环、重复边和过短边。
+      <p class="hint">边是有向直线。「连接有向边」点起点→终点建立一条，建立后起点自动接到终点，
+        可继续点下一个节点连成路径；点回上一个节点即生成反向边，勾选「双向」可一次建两条。
+        也可以从一个节点按住拖到另一个节点。Esc/右键/空白处结束连线。
+        右侧「边属性」可补反向边、删反向边或删整条边。保存前后端会校验 ID、端点、自环、重复边和过短边。
         画布：滚轮缩放、按住拖拽平移、单击加点/选点。打开「实时对齐」可叠加激光点云与车体位姿；
         「设置初始位姿」只告诉 AMCL 车在哪里，不会让车移动。</p>
     </section>
@@ -238,6 +251,9 @@
     tool: "select",
     selected: null,
     connectFrom: null,
+    connectHover: null,
+    connectPoint: null,
+    connectBidirectional: false,
     plan: null,
     status: null,
     counter: 1,
@@ -286,6 +302,7 @@
   };
   let suppressClick = false;
   let dragState = null;
+  let connectDrag = null;
   let drawQueued = false;
 
   const el = (id) => document.getElementById(id);
@@ -331,6 +348,8 @@
     syncVisualSubscription();
     syncMapSocket();
     updateAlignGate();
+    if (tab !== "topology" && state.connectFrom) resetConnectState();
+    updateConnectHint();
     if (tab === "topology") drawGraph();
   }
 
@@ -1356,10 +1375,15 @@
 
   function selectTool(tool) {
     state.tool = tool;
-    state.connectFrom = null;
+    resetConnectState();
     document.querySelectorAll("[data-wb-tool]").forEach((item) => {
       item.classList.toggle("is-selected", item.dataset.wbTool === tool);
     });
+    if (tool === "connect") {
+      setMessage(state.connectBidirectional
+        ? "双向连线：点起点再点终点，一次建立两条相反方向的边；Esc 结束"
+        : "单向连线：点起点再点终点；建立后自动接着连，点回上一个节点即补反向边");
+    }
   }
 
   function nextId(prefix) {
@@ -1372,6 +1396,104 @@
       id = `${prefix}${state.counter++}`;
     } while (used.has(id));
     return id;
+  }
+
+  function findEdge(fromNode, toNode) {
+    return (state.graph?.edges || []).find(
+      (edge) => edge.from_node === fromNode
+        && edge.to_node === toNode) || null;
+  }
+
+  function reverseEdgeOf(edge) {
+    return findEdge(edge.to_node, edge.from_node);
+  }
+
+  function addEdge(fromNode, toNode) {
+    const edge = {
+      id: nextId("e"),
+      from_node: fromNode,
+      to_node: toNode,
+      enabled: true,
+    };
+    state.graph.edges.push(edge);
+    return edge;
+  }
+
+  function resetConnectState() {
+    state.connectFrom = null;
+    state.connectHover = null;
+    state.connectPoint = null;
+    connectDrag = null;
+    updateConnectHint();
+  }
+
+  function finishConnect(message) {
+    resetConnectState();
+    if (message) setMessage(message);
+    drawGraph();
+  }
+
+  // The connect tool keeps the target as the next source so a corridor is
+  // drawn with one click per node; clicking the previous node immediately
+  // creates the reverse edge instead of silently hitting a duplicate.
+  function updateConnectHint() {
+    const hint = el("wbConnectHint");
+    if (!hint) return;
+    const active = state.tab === "topology" && state.tool === "connect";
+    hint.hidden = !active;
+    if (!active) return;
+    if (state.connectFrom) {
+      const mode = state.connectBidirectional ? "双向" : "单向";
+      const next = state.connectBidirectional
+        ? "点终点一次建两条" : "建一条后以终点为新起点";
+      hint.textContent =
+        `${mode}连线：起点 ${state.connectFrom} → 下一点；${next} · Esc 结束`;
+    } else {
+      hint.textContent = state.connectBidirectional
+        ? "双向连线：点一个节点作为起点，再点终点一次建两条 · 也可按住拖到终点"
+        : "单向连线：点一个节点作为起点，再点终点；建完自动接着连 · 也可按住拖到终点";
+    }
+  }
+
+  function createConnection(toNode) {
+    if (!state.graph || !state.connectFrom || !toNode
+        || state.connectFrom === toNode.id) {
+      return null;
+    }
+    const fromId = state.connectFrom;
+    const pairs = [[fromId, toNode.id]];
+    if (state.connectBidirectional) pairs.push([toNode.id, fromId]);
+    const created = [];
+    for (const [from, to] of pairs) {
+      if (findEdge(from, to)) continue;
+      addEdge(from, to);
+      created.push(`${from} → ${to}`);
+    }
+    const forward = findEdge(fromId, toNode.id);
+    const backward = findEdge(toNode.id, fromId);
+    const both = Boolean(forward && backward);
+    let message;
+    if (created.length === 2) {
+      message = `已双向连接 ${fromId} ⇄ ${toNode.id}`;
+    } else if (both && created.length === 1) {
+      message = `已连接 ${created[0]}，现为双向 ${fromId} ⇄ ${toNode.id}`;
+    } else if (both) {
+      message = `${fromId} ⇄ ${toNode.id} 已双向连通`;
+    } else if (created.length === 1) {
+      message = `已连接 ${created[0]}；起点接续到 ${toNode.id}，`
+        + `点 ${fromId} 可补反向边`;
+    } else {
+      message = `${fromId} → ${toNode.id} 已存在（单向）；`
+        + `起点已切到 ${toNode.id}，点 ${fromId} 即补反向边`;
+    }
+    if (created.length) clearPlan("图已修改：请重新预览路线。");
+    state.connectFrom = toNode.id;
+    state.connectHover = null;
+    state.connectPoint = null;
+    selectNode(toNode);
+    updateConnectHint();
+    setMessage(`${message}。Esc 结束`);
+    return { created };
   }
 
   function enterPoseMode() {
@@ -1600,6 +1722,7 @@
       });
       context.stroke();
     }
+    drawConnectPreview(context, nodes);
     for (const node of state.graph.nodes) {
       const position = worldToCanvas(node.x, node.y);
       context.beginPath();
@@ -1610,8 +1733,25 @@
       context.fill();
       if (state.selected?.type === "node" &&
           state.selected.node.id === node.id) {
+        context.beginPath();
+        context.arc(
+          position.x, position.y, NODE_DRAW_RADIUS + 2, 0, Math.PI * 2);
         context.strokeStyle = "#f6c85f";
         context.lineWidth = 3;
+        context.stroke();
+      }
+      if (state.tool === "connect" && state.connectFrom === node.id) {
+        context.beginPath();
+        context.arc(
+          position.x, position.y, NODE_DRAW_RADIUS + 6, 0, Math.PI * 2);
+        context.strokeStyle = "#f6c85f";
+        context.lineWidth = 2.5;
+        context.stroke();
+        context.beginPath();
+        context.arc(
+          position.x, position.y, NODE_DRAW_RADIUS + 10, 0, Math.PI * 2);
+        context.strokeStyle = "rgba(246, 200, 95, 0.45)";
+        context.lineWidth = 2;
         context.stroke();
       }
       context.fillStyle = "#eef1ed";
@@ -1653,10 +1793,10 @@
     }
   }
 
-  function nearestNode(px, py) {
+  function nearestNode(px, py, radius = 14) {
     if (!state.graph) return null;
     let best = null;
-    let distance = 14;
+    let distance = radius;
     for (const node of state.graph.nodes) {
       const position = worldToCanvas(node.x, node.y);
       const current = Math.hypot(position.x - px, position.y - py);
@@ -1794,9 +1934,11 @@
       if (!seg) continue;
       const selected = state.selected?.type === "edge"
         && state.selected.edge.id === edge.id;
-      const touching = state.selected?.type === "node"
-        && (edge.from_node === state.selected.node.id
-          || edge.to_node === state.selected.node.id);
+      const touchingNode = state.selected?.type === "node"
+        ? state.selected.node.id
+        : (state.tool === "connect" ? state.connectFrom : null);
+      const touching = Boolean(touchingNode)
+        && (edge.from_node === touchingNode || edge.to_node === touchingNode);
       const color = selected ? "#f6c85f"
         : (!edge.enabled ? "#53635a" : (touching ? "#a8e3c4" : "#d9e8df"));
       context.strokeStyle = color;
@@ -1818,6 +1960,84 @@
       context.closePath();
       context.fillStyle = color;
       context.fill();
+    }
+  }
+
+  function drawConnectPreview(context, nodes) {
+    if (state.tool !== "connect" || !state.connectFrom) return;
+    const from = nodes.get(state.connectFrom);
+    if (!from) return;
+    const a = worldToCanvas(from.x, from.y);
+    let target = null;
+    if (state.connectHover) {
+      const hovered = nodes.get(state.connectHover);
+      if (hovered && hovered.id !== from.id) {
+        target = worldToCanvas(hovered.x, hovered.y);
+      }
+    }
+    if (!target && state.connectPoint) {
+      target = { x: state.connectPoint.px, y: state.connectPoint.py };
+    }
+    if (!target) return;
+    const dx = target.x - a.x;
+    const dy = target.y - a.y;
+    const length = Math.hypot(dx, dy);
+    if (length < 4) return;
+    const ux = dx / length;
+    const uy = dy / length;
+    const trim = Math.min(NODE_DRAW_RADIUS + 3, length / 2);
+    const ax = a.x + ux * trim;
+    const ay = a.y + uy * trim;
+    const bx = target.x - ux * trim;
+    const by = target.y - uy * trim;
+    const previews = [{ ax, ay, bx, by, reverse: false }];
+    if (state.connectBidirectional) {
+      previews.push({ ax: bx, ay: by, bx: ax, by: ay, reverse: true });
+    }
+    for (const preview of previews) {
+      const seg = window.S100Geometry
+        ? window.S100Geometry.offsetSegment(
+          preview.ax, preview.ay, preview.bx, preview.by,
+          EDGE_PARALLEL_OFFSET * 0.7)
+        : preview;
+      context.save();
+      context.setLineDash([6, 5]);
+      context.lineWidth = 2;
+      context.strokeStyle = state.connectBidirectional
+        ? (preview.reverse ? "rgba(143, 217, 182, 0.75)" : "#f6c85f")
+        : "#f6c85f";
+      context.beginPath();
+      context.moveTo(seg.ax, seg.ay);
+      context.lineTo(seg.bx, seg.by);
+      context.stroke();
+      context.setLineDash([]);
+      const angle = Math.atan2(seg.by - seg.ay, seg.bx - seg.ax);
+      const size = 10;
+      context.beginPath();
+      context.moveTo(seg.bx, seg.by);
+      context.lineTo(seg.bx - size * Math.cos(angle - 0.42),
+        seg.by - size * Math.sin(angle - 0.42));
+      context.lineTo(seg.bx - size * Math.cos(angle + 0.42),
+        seg.by - size * Math.sin(angle + 0.42));
+      context.closePath();
+      context.fillStyle = context.strokeStyle;
+      context.fill();
+      context.restore();
+    }
+    if (state.connectHover && state.connectHover !== state.connectFrom) {
+      const hovered = nodes.get(state.connectHover);
+      if (hovered) {
+        const position = worldToCanvas(hovered.x, hovered.y);
+        context.save();
+        context.beginPath();
+        context.arc(position.x, position.y,
+          NODE_DRAW_RADIUS + 6, 0, Math.PI * 2);
+        context.setLineDash([3, 3]);
+        context.lineWidth = 2;
+        context.strokeStyle = "#8fd9b6";
+        context.stroke();
+        context.restore();
+      }
     }
   }
 
@@ -1848,7 +2068,7 @@
 
   function clearSelection() {
     state.selected = null;
-    state.connectFrom = null;
+    resetConnectState();
     const title = el("wbInspectorTitle");
     if (title) title.textContent = "节点属性";
     el("wbNodeForm").hidden = true;
@@ -1865,16 +2085,26 @@
     const to = nodes.get(edge.to_node);
     const length = from && to
       ? Math.hypot(to.x - from.x, to.y - from.y) : 0;
+    const reverse = reverseEdgeOf(edge);
     el("wbInspectorTitle").textContent = "边属性";
     el("wbNodeHint").textContent = `${edge.from_node} → ${edge.to_node}`
-      + ` · ${length.toFixed(2)} m` + (edge.enabled ? "" : " · 已停用");
+      + ` · ${length.toFixed(2)} m`
+      + (edge.enabled ? "" : " · 已停用")
+      + ` · ${reverse ? "双向 ⇄" : "单向 →"}`;
     el("wbNodeClearance").textContent = "";
     el("wbNodeClearance").classList.remove("error");
     el("wbNodeForm").hidden = true;
     el("wbEdgeForm").hidden = false;
-    el("wbEdgeHint").textContent = edge.enabled
-      ? "有向边：车只会从起点直线驶向终点；反向请另加一条。"
-      : "这条边已停用，规划时不会使用。";
+    el("wbEdgeHint").textContent = !edge.enabled
+      ? "这条边已停用，规划时不会使用。"
+      : (reverse
+        ? `双向边：${edge.from_node} → ${edge.to_node} 与 `
+          + `${edge.to_node} → ${edge.from_node} 都存在；`
+          + "删除其中一条即可改为单向。"
+        : `单向边：车只会从 ${edge.from_node} 直线驶向 ${edge.to_node}；`
+          + `点「补反向边」一次建立 ${edge.to_node} → ${edge.from_node}。`);
+    el("wbEdgeAddReverse").hidden = Boolean(reverse);
+    el("wbEdgeDeleteReverse").hidden = !reverse;
     drawGraph();
   }
 
@@ -1931,6 +2161,20 @@
       updateAlignHint();
       return;
     }
+    if (event.button === 0 && state.tool === "connect") {
+      const { px, py } = canvasPoint(event);
+      const node = nearestNode(px, py, 16);
+      if (node) {
+        connectDrag = {
+          fromId: node.id,
+          startPx: px,
+          startPy: py,
+          moved: false,
+        };
+        capturePointer(event);
+        return;
+      }
+    }
     dragState = {
       x: event.clientX,
       y: event.clientY,
@@ -1953,6 +2197,31 @@
       }
       return;
     }
+    if (connectDrag) {
+      const { px, py } = canvasPoint(event);
+      if (!connectDrag.moved
+          && Math.hypot(px - connectDrag.startPx,
+            py - connectDrag.startPy) > 4) {
+        connectDrag.moved = true;
+        state.connectFrom = connectDrag.fromId;
+        updateConnectHint();
+        setMessage(`从 ${connectDrag.fromId} 拖到另一个节点建立连线`);
+      }
+      if (connectDrag.moved) {
+        state.connectPoint = { px, py };
+        const hovered = nearestNode(px, py, 16);
+        state.connectHover = hovered ? hovered.id : null;
+        requestGraphDraw();
+        return;
+      }
+    }
+    if (state.tool === "connect" && !(dragState && dragState.moved > 3)) {
+      const { px, py } = canvasPoint(event);
+      state.connectPoint = { px, py };
+      const hovered = nearestNode(px, py, 16);
+      state.connectHover = hovered ? hovered.id : null;
+      if (state.connectFrom) requestGraphDraw();
+    }
     if (!dragState) return;
     const rect = graphCanvas.getBoundingClientRect();
     const dx = (event.clientX - dragState.x) * graphCanvas.width / rect.width;
@@ -1967,6 +2236,23 @@
   });
 
   graphCanvas.addEventListener("pointerup", (event) => {
+    if (connectDrag) {
+      const { px, py } = canvasPoint(event);
+      const target = nearestNode(px, py, 16);
+      const drag = connectDrag;
+      connectDrag = null;
+      releasePointer(event);
+      if (drag.moved) {
+        suppressClick = true;
+        if (target && target.id !== drag.fromId) {
+          state.connectFrom = drag.fromId;
+          createConnection(target);
+        } else {
+          finishConnect("拖拽未落在其他节点上，连线已取消");
+        }
+        return;
+      }
+    }
     if (state.visual.mode === "dragging") {
       const { px, py } = canvasPoint(event);
       const world = canvasToWorld(px, py);
@@ -2000,6 +2286,11 @@
 
   graphCanvas.addEventListener("pointercancel", () => {
     dragState = null;
+    if (connectDrag) {
+      const moved = connectDrag.moved;
+      connectDrag = null;
+      if (moved && state.connectFrom) finishConnect("连线被系统取消");
+    }
     if (state.visual.mode === "dragging") {
       state.visual.mode = "armed";
       state.visual.dragStart = null;
@@ -2012,6 +2303,11 @@
 
   graphCanvas.addEventListener("pointerleave", () => {
     if (!dragState) el("wbCursor").textContent = "";
+    if (state.tool === "connect" && !connectDrag) {
+      state.connectHover = null;
+      state.connectPoint = null;
+      requestGraphDraw();
+    }
   });
 
   graphCanvas.addEventListener("wheel", (event) => {
@@ -2063,8 +2359,17 @@
     exitPoseMode("已取消设置初始位姿");
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && state.visual.mode !== "idle") {
+    if (event.key !== "Escape") return;
+    if (state.visual.mode !== "idle") {
       exitPoseMode("已取消设置初始位姿");
+      return;
+    }
+    if (state.tool === "connect") {
+      if (state.connectFrom) finishConnect("已结束连线");
+      else {
+        selectTool("select");
+        setMessage("已退出连线工具");
+      }
     }
   });
 
@@ -2101,28 +2406,28 @@
       return;
     }
     if (state.tool === "connect") {
-      const node = nearestNode(px, py);
-      if (!node) return;
-      if (!state.connectFrom) {
-        state.connectFrom = node.id;
-        setMessage(`已选择起点 ${node.id}，再点击终点`);
+      const node = nearestNode(px, py, 16);
+      if (!node) {
+        if (state.connectFrom) finishConnect("已在空白处结束连线");
+        else setMessage("连线：先点一个节点作为起点", true);
         return;
       }
-      if (state.connectFrom !== node.id) {
-        const exists = state.graph.edges.some((edge) =>
-          edge.from_node === state.connectFrom && edge.to_node === node.id);
-        if (!exists) {
-          state.graph.edges.push({
-            id: nextId("e"),
-            from_node: state.connectFrom,
-            to_node: node.id,
-            enabled: true,
-          });
-          clearPlan();
-        }
+      if (!state.connectFrom) {
+        state.connectFrom = node.id;
+        state.connectHover = null;
+        state.connectPoint = { px, py };
+        selectNode(node);
+        updateConnectHint();
+        setMessage(
+          `连线起点 ${node.id}：点终点建立 ${node.id} → ?；Esc 取消`,
+        );
+        return;
       }
-      state.connectFrom = null;
-      drawGraph();
+      if (state.connectFrom === node.id) {
+        finishConnect(`已结束连线（起点 ${node.id}）`);
+        return;
+      }
+      createConnection(node);
       return;
     }
     const node = nearestNode(px, py);
@@ -2137,6 +2442,13 @@
     }
     clearSelection();
     drawGraph();
+  });
+
+  graphCanvas.addEventListener("contextmenu", (event) => {
+    if (state.tool === "connect" && state.connectFrom) {
+      event.preventDefault();
+      finishConnect("已取消连线");
+    }
   });
 
   function selectNode(node) {
@@ -2185,6 +2497,7 @@
         if (edge.from_node === previousId) edge.from_node = nextId;
         if (edge.to_node === previousId) edge.to_node = nextId;
       }
+      if (state.connectFrom === previousId) state.connectFrom = nextId;
     }
     node.label = el("wbNodeLabel").value.trim();
     node.kind = el("wbNodeKind").value;
@@ -2200,6 +2513,7 @@
     clearPlan();
     fillNodeSelects();
     selectNode(node);
+    updateConnectHint();
   });
 
   el("wbNodeDelete").addEventListener("click", () => {
@@ -2221,6 +2535,46 @@
     state.graph.edges = state.graph.edges.filter((edge) => edge.id !== id);
     clearSelection();
     clearPlan("边已删除：请重新预览路线。");
+    drawGraph();
+  });
+
+  el("wbEdgeAddReverse").addEventListener("click", () => {
+    if (state.selected?.type !== "edge" || !state.graph) return;
+    const edge = state.selected.edge;
+    if (reverseEdgeOf(edge)) {
+      setMessage(`${edge.from_node} ⇄ ${edge.to_node} 已经是双向`, true);
+      return;
+    }
+    addEdge(edge.to_node, edge.from_node);
+    clearPlan("已补反向边：请重新预览路线。");
+    selectEdge(edge);
+    setMessage(
+      `已补反向边 ${edge.to_node} → ${edge.from_node}，现为双向`,
+    );
+  });
+
+  el("wbEdgeDeleteReverse").addEventListener("click", () => {
+    if (state.selected?.type !== "edge" || !state.graph) return;
+    const edge = state.selected.edge;
+    const reverse = reverseEdgeOf(edge);
+    if (!reverse) return;
+    state.graph.edges = state.graph.edges.filter(
+      (item) => item.id !== reverse.id);
+    clearPlan("已删除反向边：请重新预览路线。");
+    selectEdge(edge);
+    setMessage(
+      `已删除反向边 ${edge.to_node} → ${edge.from_node}，现为单向`,
+    );
+  });
+
+  el("wbConnectBidirectional").addEventListener("change", () => {
+    state.connectBidirectional = el("wbConnectBidirectional").checked;
+    updateConnectHint();
+    if (state.tool === "connect") {
+      setMessage(state.connectBidirectional
+        ? "双向模式：点起点再点终点，一次建立两条相反方向的边"
+        : "单向模式：一次建一条；建立后起点自动接到终点，可继续连");
+    }
     drawGraph();
   });
 
