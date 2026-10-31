@@ -638,3 +638,17 @@
     grid-template-columns: 1fr;
   }
 }
+
+.robot-state {
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: #f7e7e4;
+  color: #a3342f;
+}
+
+.robot-state[data-state="ready"] {
+  background: #e3f2e8;
+  color: #2f5b45;
+}

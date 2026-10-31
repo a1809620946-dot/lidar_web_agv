@@ -11,6 +11,7 @@ import asyncio
 import os
 import signal
 import threading
+import time
 
 from aiohttp import web
 import rclpy
@@ -55,6 +56,51 @@ from simple_follower_ros2.web_backend.streams import (
 DEFAULT_HOST = '0.0.0.0'
 DEFAULT_PORT = 8088
 
+# The Web service owns the ROS module lifecycle.  s100-base / s100-lidar stay
+# disabled in systemd; station_web starts them a few seconds after the HTTP
+# server is up, so a power cycle gives a page that is already useful and one
+# place (this service) that can still stop them.  Override with
+# STATION_AUTOSTART_MODULES="" to disable, or e.g. "lidar" / "base,lidar,camera".
+AUTOSTART_MODULES = tuple(
+    item.strip()
+    for item in os.environ.get(
+        'STATION_AUTOSTART_MODULES', 'base,lidar').split(',')
+    if item.strip()
+)
+AUTOSTART_DELAY_SECONDS = 3.0
+
+
+def _build_stamp():
+    """Deploy timestamp of the served page, for /api/v1/health."""
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            'web', 'index.html')
+        return time.strftime('%Y-%m-%d %H:%M',
+                             time.localtime(os.path.getmtime(path)))
+    except OSError:
+        return ''
+
+
+def _autostart_robot_modules(gateway, shared_status, stop_event):
+    """Start the chassis and lidar through the workbench gateway.
+
+    Runs in a daemon thread so a slow systemctl never delays HTTP.  ``control``
+    is idempotent: a module that is already running is skipped.
+    """
+    if not AUTOSTART_MODULES:
+        return
+    if stop_event.wait(AUTOSTART_DELAY_SECONDS):
+        return
+    for name in AUTOSTART_MODULES:
+        if stop_event.is_set():
+            return
+        try:
+            snapshot = gateway.control(name, 'start', shared_status.get())
+            print(f'[station_web] autostart {name}: {snapshot.get("state")}',
+                  flush=True)
+        except Exception as error:
+            print(f'[station_web] autostart {name} failed: {error}', flush=True)
+
 
 def _attach_visual_subscriptions(controller, scan_buffer, pose_buffer,
                                  map_buffer):
@@ -95,12 +141,19 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
         site_service=site_service,
         arbiter=arbiter,
         map_buffer=map_buffer,
+        autostart_modules=AUTOSTART_MODULES,
+        build=_build_stamp(),
     ))
     await runner.setup()
     site = web.TCPSite(runner, host, port)
     await site.start()
     ready_event.set()
-    print(f'[station_web] Open http://192.168.100.1:{port}')
+    print(f'[station_web] Open http://192.168.100.1:{port}', flush=True)
+    threading.Thread(
+        target=_autostart_robot_modules,
+        args=(systemd_gateway, shared_status, stop_event),
+        daemon=True,
+    ).start()
     try:
         while not stop_event.is_set():
             await asyncio.sleep(0.2)

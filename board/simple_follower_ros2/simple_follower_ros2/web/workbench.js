@@ -13,6 +13,8 @@
         <span id="wbMode">IDLE</span>
         <span id="wbProfile">无 profile</span>
         <span id="wbRole">viewer</span>
+        <span id="wbRobotState" class="robot-state" data-state="waiting">底盘/雷达未启动</span>
+        <button class="compact-button" id="wbStartRobot" type="button" hidden>启动机器人</button>
       </div>
     </div>
     <nav class="workbench-tabs" role="tablist">
@@ -350,6 +352,7 @@
     updateAlignGate();
     updateMappingPanel();
     updateMissionGate();
+    updateRobotState();
     if (state.tab === "mapping" && state.mapping.loaded) renderLiveMap();
   }
 
@@ -379,6 +382,56 @@
         : "");
     hint.textContent = text;
     hint.hidden = !text;
+  }
+
+  // Chassis/lidar are started by the Web service itself at boot; this badge
+  // and button make that visible and repeatable after a manual stop.
+  function updateRobotState() {
+    const status = state.status || {};
+    const badge = el("wbRobotState");
+    const button = el("wbStartRobot");
+    if (!badge || !button) return;
+    const base = Boolean(status.base_available);
+    const lidar = Boolean(status.lidar_available);
+    const ready = base && lidar;
+    let text = "底盘/雷达就绪";
+    if (!base && !lidar) text = "底盘/雷达未启动";
+    else if (!base) text = "底盘未启动";
+    else if (!lidar) text = "雷达未启动";
+    if (badge.textContent !== text) badge.textContent = text;
+    badge.dataset.state = ready ? "ready" : "waiting";
+    button.hidden = ready;
+    const role = window.S100_AUTH?.role || "admin";
+    button.disabled = role !== "admin";
+    button.title = role === "admin"
+      ? "通过 Web 服务启动 base / lidar（不会让车移动）"
+      : "需要 admin 角色";
+  }
+
+  async function startRobotModules() {
+    const status = state.status || {};
+    const targets = [];
+    if (!status.base_available) targets.push("base");
+    if (!status.lidar_available) targets.push("lidar");
+    if (!targets.length) {
+      updateRobotState();
+      return;
+    }
+    for (const name of targets) {
+      try {
+        setMessage(`正在启动 ${name}…`);
+        await api(`/api/v1/modules/${name}/start`, {
+          method: "POST",
+          body: {},
+        });
+      } catch (error) {
+        setMessage(`${name} 启动失败：${error.message}`, true);
+        return;
+      }
+    }
+    setMessage(
+      "已请求启动 " + targets.join(" + ") + "；等 /odom、/scan 就绪即可建图或定位");
+    refreshProfiles();
   }
 
   function formatTimestamp(value) {
@@ -2323,6 +2376,7 @@
     }
   }
 
+  el("wbStartRobot").addEventListener("click", startRobotModules);
   el("wbStartMapping").addEventListener("click", startMapping);
   el("wbStopMapping").addEventListener("click", stopMapping);
 

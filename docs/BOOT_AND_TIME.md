@@ -1,7 +1,8 @@
 # 开机自启动与板卡时钟
 
-> 结论（2026-10-31 10:20 重启实测）：
-> **`station-web` 会开机自启动**；**底盘/雷达/定位等 ROS 单元不会**（设计如此，按需启动）。
+> 结论（2026-10-31 10:20 重启实测，10:35 更新）：
+> **`station-web` 会开机自启动**，并且由它自己启动 **底盘 + 雷达**；
+> 定位/建图/Nav2 仍按 profile 手动启动（设计如此）。
 > 板卡时钟在本次启动时是 2000-01-01（RTC 里就是 2000），已用 `s100-set-time` 改正并写回 RTC。
 
 ---
@@ -18,23 +19,62 @@
 | 数据 | `~/s100_data` 完好：4 条地图记录，活动图仍是 `site_20261030_1738` r1；模式回 `IDLE`，门控重新上锁（`pose_required=true / pose_confirmed=false`） |
 | 无线 AP | `rdk-x5-ap.service` `enabled` + `active`（所以 PC 一连上就能开网页） |
 
-**不会自启动的**（全部 `disabled`，按设计手动或由 profile 拉起）：
+**底盘和雷达：由 Web 服务自己启动（systemd 里仍是 disabled）**
+
+`station_web` 在 HTTP 起来 3 s 后，用工作台同一套 `SystemdGateway` 启动
+`s100-base` 和 `s100-lidar`（日志：`[station_web] autostart base: running`）。
+这样“用这个 Web 服务开启 ROS 模块”成立：一个地方启停、一个地方看状态，systemd 里不额外
+enable，重启也不会出现“没人管的后台进程”。
+
+```bash
+# 默认开启（base,lidar）；要关掉或改成只起雷达：
+#   在 station-web.service 的 drop-in 里设 STATION_AUTOSTART_MODULES=""
+systemctl is-enabled s100-base s100-lidar   # disabled
+systemctl is-active  s100-base s100-lidar   # active（由 station-web 拉起）
+```
+
+**仍然不自启动的**（`disabled`，按 profile 启动）：
 
 ```
-s100-base / s100-lidar / s100-slam / s100-localization / s100-nav2
+s100-slam / s100-localization / s100-nav2
 s100-camera / s100-aruco / s100-camera-stream
 ```
 
-也就是说：**上电 → 网页能打开，但「底盘未就绪 / 雷达未就绪」，地图和位姿都没有**，
-需要在「系统模块」里启动 base / lidar，再进对应 profile。
+定位类不设自启动是有意的：AMCL 必须等人给初始位姿，SLAM 会覆盖建图会话，
+Nav2 会和 TOPOLOGY 抢 `/cmd_vel`。
 
-### 想让底盘和雷达也随开机启动
+### 页面上的入口
 
-```bash
-sudo -n systemctl enable s100-base.service s100-lidar.service
+工作台右上角常驻状态：
+
+- 绿 `底盘/雷达就绪`：两项都 ready；
+- 红 `底盘未启动 / 雷达未启动 / 底盘/雷达未启动`：旁边出现 **「启动机器人」** 按钮，
+  点一下就走 `POST /api/v1/modules/{base,lidar}/start`（需要 admin）。
+
+### /api/v1/health 现在能看到什么
+
+```json
+{"ok": true, "state": "IDLE", "mode": "IDLE",
+ "base_available": true, "lidar_available": true,
+ "uptime_seconds": 92.8,
+ "autostart_modules": ["base", "lidar"],
+ "build": "2026-10-31 10:35"}
 ```
 
-不建议把 `s100-localization` / `s100-slam` / `s100-nav2` 设成自启动：定位需要人给初始位姿，
+`build` 是 `web/index.html` 的部署时间，能一眼看出板卡跑的是不是最新代码。
+
+### 不要再用 `systemctl enable` 抢这个活
+
+```bash
+# 不需要、也不建议：
+# sudo systemctl enable s100-base.service s100-lidar.service
+```
+
+单元保持 `disabled` 才能保证“只有一个地方管 ROS 模块”。一旦 systemd 也自启动它们，
+station-web 重启时会看到 `external` 状态（能识别、不重复启动，但停止按钮会拒绝），
+而且“谁起的、谁负责停”就乱了。需要改成别的组合就改 `STATION_AUTOSTART_MODULES`。
+
+同样不建议把 `s100-localization` / `s100-slam` / `s100-nav2` 设成自启动：定位需要人给初始位姿，
 SLAM 会覆盖当前建图会话，Nav2 会和 TOPOLOGY 抢 `/cmd_vel`。定位类仍然按 profile 手动起。
 
 ---

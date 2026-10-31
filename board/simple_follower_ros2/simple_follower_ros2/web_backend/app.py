@@ -58,6 +58,7 @@ MAX_VISUAL_CLIENTS = 2
 LIVE_TELEOP_ALLOWED_STATES = ('IDLE', 'DOCKED')
 ACTIVE_ROBOT_STATES = ('COARSE', 'FINE', 'CANCELING')
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+BOOT_MONOTONIC = time.monotonic()
 PUBLIC_PATHS = frozenset((
     '/',
     '/api/health',
@@ -118,7 +119,8 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
                teleop_manager=None, stations=None, routes_dir=None,
                systemd_gateway=None, route_loader=load_route,
                route_resolver=resolve_route_file, security=None,
-               site_service=None, arbiter=None, map_buffer=None):
+               site_service=None, arbiter=None, map_buffer=None,
+               autostart_modules=(), build=''):
     security = security or SecurityManager({})
     arbiter = arbiter or ControlArbiter()
     web_root = Path(__file__).resolve().parent.parent / 'web'
@@ -229,8 +231,13 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             'state': status['state'],
             'nav_available': status['nav_available'],
             'mode': status.get('mode'),
+            'base_available': status.get('base_available'),
+            'lidar_available': status.get('lidar_available'),
             'auth_enabled': security.enabled,
             'revision': status['revision'],
+            'uptime_seconds': round(time.monotonic() - BOOT_MONOTONIC, 1),
+            'autostart_modules': list(autostart_modules),
+            'build': build,
         })
 
     async def create_task(request):
@@ -1148,6 +1155,8 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             'mode': site_service.modes.snapshot(),
             'control': arbiter.snapshot(),
             'profiles': await asyncio.to_thread(site_service.profiles),
+            'autostart_modules': list(autostart_modules),
+            'build': build,
         })
 
     async def export_snapshot(request):
@@ -1245,8 +1254,11 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
     app.router.add_get('/api/modules', get_modules)
     app.router.add_get('/api/v1/modules', get_modules)
     app.router.add_post('/api/modules/all/{action}', control_all_modules)
+    app.router.add_post('/api/v1/modules/all/{action}', control_all_modules)
     app.router.add_post('/api/modules/{name}/{action}', control_module)
+    app.router.add_post('/api/v1/modules/{name}/{action}', control_module)
     app.router.add_get('/api/modules/{name}/logs', get_module_logs)
+    app.router.add_get('/api/v1/modules/{name}/logs', get_module_logs)
     app.router.add_get('/ws/status', status_socket)
     app.router.add_get('/ws/visual', visual_socket)
     app.router.add_get('/ws/map', map_socket)

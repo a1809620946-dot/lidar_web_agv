@@ -38,6 +38,9 @@ const SCREENSHOT = argOf("--screenshot", "");
 // Opt-in: actually switch the board to MAPPING and back (no motion).  It needs
 // base + lidar running and admin, and it leaves the board in IDLE afterwards.
 const MAPPING_CYCLE = args.includes("--mapping-cycle");
+// Opt-in: assumes base/lidar were stopped first; clicks the header button and
+// expects the Web service to bring them back.
+const ROBOT_CYCLE = args.includes("--robot-cycle");
 const DEBUG_PORT = 9333 + Math.floor(Math.random() * 200);
 const PROFILE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "s100-ui-"));
 
@@ -315,6 +318,31 @@ try {
 
   const mappingStatus = await fetchBoardStatus();
   const saveAllowed = mappingStatus?.mode === "MAPPING";
+  const robot = await evaluate(`(() => ({
+    text: document.getElementById('wbRobotState')?.textContent || '',
+    state: document.getElementById('wbRobotState')?.dataset.state || '',
+    buttonHidden: document.getElementById('wbStartRobot')?.hidden,
+  }))()`);
+  const robotReady = Boolean(
+    mappingStatus?.base_available && mappingStatus?.lidar_available);
+  check("header reports chassis/lidar readiness",
+    robotReady
+      ? robot.state === "ready" && robot.buttonHidden === true
+      : robot.state === "waiting" && robot.buttonHidden === false,
+    `${JSON.stringify(robot)} ready=${robotReady}`);
+
+  if (ROBOT_CYCLE) {
+    check("robot button is offered while the chassis is down",
+      robot.buttonHidden === false && robot.state === "waiting",
+      JSON.stringify(robot));
+    await evaluate("document.getElementById('wbStartRobot').click()");
+    const back = await waitFor(
+      "((document.getElementById('wbRobotState') || {}).dataset || {})"
+      + ".state === 'ready'", 120000);
+    check("the button starts base/lidar through the Web service", back,
+      await evaluate(
+        "document.getElementById('wbRobotState').textContent"));
+  }
   check(`save button follows the mode gate (${mappingStatus?.mode})`,
     mappingUi.saveDisabled === !saveAllowed,
     `disabled=${mappingUi.saveDisabled}`);
