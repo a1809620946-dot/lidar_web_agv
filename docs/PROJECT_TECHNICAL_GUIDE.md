@@ -20,7 +20,7 @@
 | 网页建图（SLAM、保存、下载、激活替换） | [`WEB_MAPPING.md`](WEB_MAPPING.md) |
 | 拓扑实时对齐（点云 + 2D Pose Estimate） | [`WEB_LIDAR_OVERLAY.md`](WEB_LIDAR_OVERLAY.md) |
 | 开机自启动、板卡时钟、`/status` 自检页 | [`BOOT_AND_TIME.md`](BOOT_AND_TIME.md) |
-| 网页建图/任务启动的实现与验收记录 | `..\..\lidar_web\docs\08_*.md`、`09_*.md`、`10_*.md` |
+| 网页建图/任务启动/自启动的实现与验收记录 | `../../lidar_web/docs/` 下的 `08_Web建图_20261030.md`、`09_任务启动定位门控_20261030.md`、`10_自启动与自检_20261031.md` |
 
 近期行为变化（与下文旧描述冲突时以此为准）：
 
