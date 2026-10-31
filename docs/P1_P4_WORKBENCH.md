@@ -196,3 +196,18 @@ p95 114 ms、CPU +4.6% 单核、RSS 0 增长、9 次重连全恢复）。
 验收：板卡浏览器 **58/58**（2 项 localization 模式跳过；`/ws/map` 被占用时 56/56）；
 独立探针 26/26；离线 `pytest` 161 passed、`node --test` 24 passed。详见
 [`lidar_web/docs/11_双向连线_20261031.md`](../../lidar_web/docs/11_双向连线_20261031.md)。
+
+## 14. 2026-10-31：静止定位漂移修复（EKF 航向）
+
+| 变更 | 说明 |
+|---|---|
+| 现象 | 车静止时点云缓慢转/跳；`n3→n1` 成功 9 分钟后，`n1→n3` 报“距起点 0.39m > 0.35m 容差” |
+| 根因 | 厂商 EKF 融合 IMU 绝对 yaw + 陀螺 yaw 角速度；IMU z 零偏约 `+0.0008 rad/s`，`odom_combined` 以 `0.07 rad/min` 漂，AMCL 跟随 |
+| 修复 | `turn_on_wheeltec_robot/config/ekf.yaml` 的 `imu0_config` 15 项全 false；保留 `odom0_config` 的 `vx/vy/vyaw` |
+| 工具 | `scripts/patch_ekf_heading.py`（幂等、自动备份、校验 `odom0_config[11]`）；`scripts/patch-ekf-heading.ps1`（检查/应用/重启） |
+| 静止验证 | 30 s / 2 min：`/odom`、`/odom_combined`、`/amcl_pose`、TF 全部 `0.0000`；n1 附近位姿距 n1 约 `0.011 m` |
+| 状态栏 | 初始位姿后的第一个 `/amcl_pose` 把“等待新的 AMCL 位姿”改为“AMCL 位姿已更新” |
+| 待现场确认 | 航向来源从 IMU 改为轮式里程计，小幅转向/直行需用户测试 |
+
+详见 `docs/WEB_LIDAR_OVERLAY.md` §2.3 与
+[`lidar_web/docs/12_静止定位漂移_20261031.md`](../../lidar_web/docs/12_静止定位漂移_20261031.md)。

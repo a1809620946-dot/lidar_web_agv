@@ -236,6 +236,7 @@ class StationController(Node):
         self.last_scan_mono = 0.0
         self.last_amcl_mono = 0.0
         self.initial_pose_sent_at = 0.0
+        self.awaiting_amcl_after_pose = False
         self.mission_id = None
         self.site_store = None
         self.pending_start = None
@@ -602,6 +603,12 @@ class StationController(Node):
 
     def amcl_cb(self, _message):
         self.last_amcl_mono = time.monotonic()
+        # Nav2 AMCL only publishes when it moves past update_min_d/a, so the
+        # "waiting" text from set_initial_pose would otherwise stay forever on
+        # a parked robot.  Clear it on the first pose after our /initialpose.
+        if self.awaiting_amcl_after_pose:
+            self.awaiting_amcl_after_pose = False
+            self.last_message = 'AMCL 位姿已更新'
 
     def set_initial_pose(self, value):
         if self.estop_active:
@@ -629,6 +636,7 @@ class StationController(Node):
         message.pose.covariance[35] = 0.0685
         self.last_amcl_mono = 0.0
         self.initial_pose_sent_at = time.monotonic()
+        self.awaiting_amcl_after_pose = True
         self.initial_pose_pub.publish(message)
         self._info(
             f'已发布初始位姿 map ({x:.2f},{y:.2f},{yaw:.3f})，'
