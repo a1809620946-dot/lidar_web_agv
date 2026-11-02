@@ -1,0 +1,77 @@
+"""Local-only UI fixture. No ROS, SSH, systemctl, or vehicle connection."""
+import asyncio
+import io
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from aiohttp import web
+from PIL import Image, ImageDraw
+from simple_follower_ros2.docking_debug import CameraPreview, DockingSettings
+from simple_follower_ros2.web_backend.app import create_app
+from simple_follower_ros2.web_backend.commands import CommandBus
+from simple_follower_ros2.web_backend.state import SharedStatus
+from simple_follower_ros2.web_backend.streams import ScanBuffer, PoseBuffer
+
+class Gateway:
+    def modules_payload(self, *args):
+        return {'modules': []}
+
+bus = CommandBus()
+fixture_dir = tempfile.TemporaryDirectory(prefix='s100-docking-fixture-')
+settings = DockingSettings(Path(fixture_dir.name) / 'ui-settings.json')
+status = SharedStatus({'state': 'IDLE', 'mode': 'TOPOLOGY', 'base_available': True,
+                       'lidar_available': True, 'camera_available': True, 'aruco_available': True})
+preview = CameraPreview()
+image = Image.new('RGB', (640, 480), '#263c31')
+draw = ImageDraw.Draw(image)
+draw.rectangle((255, 160, 385, 290), fill='white')
+draw.text((220, 310), 'LOCAL UI FIXTURE - NO CAMERA', fill='white')
+buffer = io.BytesIO()
+image.save(buffer, 'JPEG')
+commands = []
+paused = False
+
+async def loop(app):
+    while True:
+        for command in bus.drain():
+            commands.append(command.action)
+            if command.action == 'docking_config':
+                request = json.loads(command.value)
+                settings.save(request['config'], request['request_id'])
+        if not paused:
+            preview.update(buffer.getvalue())
+            status.update({'docking': {**settings.snapshot(), 'updated_at': int(time.time()),
+                'start_blocked': '', 'phase': 'idle', 'active': False, 'message': 'LOCAL UI FIXTURE',
+                'sample': {'distance': .65, 'lateral': .008, 'yaw_deg': 1.2, 'age': .05},
+                'camera': {'width': 640, 'height': 480, 'frame': 'camera_optical'},
+                'camera_fresh': True, 'detector_fresh': True,
+                'detector': {'marker_id': 582, 'marker_size': .1}}})
+        await asyncio.sleep(.1)
+
+async def context(app):
+    task = asyncio.create_task(loop(app))
+    yield
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+async def fixture_status(request):
+    return web.json_response({'commands': commands, 'paused': paused})
+
+async def pause(request):
+    global paused
+    paused = not paused
+    return web.json_response({'paused': paused})
+
+app = create_app(bus, status, ScanBuffer(), PoseBuffer(),
+    systemd_gateway=Gateway(), docking_settings=settings, camera_preview=preview)
+app.cleanup_ctx.append(context)
+app.router.add_get('/fixture-status', fixture_status)
+app.router.add_post('/fixture-pause', pause)
+web.run_app(app, host='127.0.0.1', port=18088, print=None)

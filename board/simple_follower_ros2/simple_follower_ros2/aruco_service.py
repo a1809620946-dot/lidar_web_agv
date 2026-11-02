@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Standalone ArUco detector process for fine docking.
 
-The station Web service no longer starts or watches ArUco.  Run this module as
-``s100-aruco.service`` (or ``ros2 run simple_follower_ros2 aruco_service``);
-the Web UI only observes ``/aruco_single/marker`` readiness.  A detector crash
-therefore fails this unit, not the control Web entry point.
+Run this module as ``s100-aruco.service`` (or
+``ros2 run simple_follower_ros2 aruco_service``) for legacy operation. The
+workbench commissioning page can alternatively start its own detector through
+DockingRuntime, and refuses to start if this service is already publishing.
+A detector crash does not terminate the control Web entry point.
 """
 
 import os

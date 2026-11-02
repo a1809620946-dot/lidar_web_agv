@@ -1,0 +1,28 @@
+.dock-intro, .dock-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dock-intro h3 { margin: 6px 0; font-size: 23px; }
+.dock-badge { border-radius: 20px; padding: 8px 14px; background: #e1ebe6; color: #244a39; font-weight: 700; }
+.dock-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(330px, 1fr); gap: 16px; align-items: start; }
+.dock-observe { display: grid; gap: 16px; min-width: 0; }
+.dock-layout > *, .dock-observe > * { min-width: 0; }
+#dockSensorInfo { overflow-wrap: anywhere; }
+.dock-camera { position: relative; aspect-ratio: 4 / 3; max-height: 440px; display: grid; place-items: center; background: #14261e; color: #d6e1da; border-radius: 12px; overflow: hidden; margin: 10px 0; }
+.dock-camera img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
+.dock-camera p { padding: 24px; text-align: center; }
+.dock-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dock-metrics div { padding: 12px; background: #f0f4ef; border-radius: 10px; }
+.dock-metrics span { display: block; color: #637469; font-size: 12px; margin-bottom: 7px; }
+.dock-metrics strong { font-variant-numeric: tabular-nums; font-size: 17px; }
+.dock-notice { background: #f5f0df; color: #635224; border-radius: 9px; padding: 11px 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.dock-confirm { display: flex; gap: 8px; align-items: flex-start; margin: 15px 0; line-height: 1.6; font-size: 14px; }
+.dock-confirm input { margin-top: 5px; flex-shrink: 0; }
+#dockFields { border: 0; padding: 0; margin: 16px 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 0; }
+#dockFields label { display: grid; gap: 6px; font-size: 12px; color: #405a4a; min-width: 0; }
+#dockFields input { width: 100%; min-width: 0; box-sizing: border-box; padding: 9px; border: 1px solid #c9d3cb; border-radius: 8px; background: white; color: #24382b; }
+#dockFields:disabled { opacity: .65; }
+.dock-settings details { font-size: 13px; line-height: 1.65; color: #526659; }
+.dock-settings summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 1050px) { .dock-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 500px) {
+  #dockFields, .dock-metrics { grid-template-columns: minmax(0, 1fr); }
+  [data-wb-panel="docking"] { padding: 0; border: 0; box-shadow: none; background: transparent; }
+}

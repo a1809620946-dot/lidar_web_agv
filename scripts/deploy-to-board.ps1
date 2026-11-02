@@ -3,6 +3,7 @@ param(
     [string]$BoardHost = "192.168.100.1",
     [string]$BoardUser = "wheeltec",
     [string]$KeyPath = "$HOME\.ssh\s100_agv_ed25519",
+    [string]$PythonExecutable = "python",
     [switch]$WebOnly,
     [switch]$Build
 )
@@ -12,7 +13,7 @@ Set-StrictMode -Version Latest
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $sourceRoot = Join-Path $repoRoot "board"
-$sourceDirectories = if ($WebOnly) {
+[string[]]$sourceDirectories = if ($WebOnly) {
     @("simple_follower_ros2")
 } else {
     @("simple_follower_ros2", "wheeltec_robot_nav2")
@@ -53,6 +54,9 @@ foreach ($dir in $protectedDirs) {
     $localDir = Join-Path $sourceRoot $dir.Local
     if (-not (Test-Path -LiteralPath $localDir)) { continue }
     $remoteList = & ssh -i $KeyPath -o BatchMode=yes -o ConnectTimeout=5 $target "cd $remoteRoot/$($dir.Remote) 2>/dev/null && find . -maxdepth 1 -type f ! -name '*.bak.*' -exec md5sum {} +"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to inspect protected board files: $($dir.Remote). Deployment aborted."
+    }
     $remoteHashes = @{}
     foreach ($line in @($remoteList)) {
         if ("$line" -match '^([0-9a-f]{32})\s+\./(.+)$') {
@@ -85,11 +89,26 @@ if ($LASTEXITCODE -ne 0) {
     throw "Board backup failed; deployment was not started."
 }
 
-foreach ($directory in $sourceDirectories) {
-    $localPath = Join-Path $sourceRoot $directory
-    & scp -q -i $KeyPath -o BatchMode=yes -o ConnectTimeout=5 -r $localPath "${target}:/home/wheeltec/wheeltec_ros2/src/"
+# Pack sources without local test caches or bytecode. Windows scp -r can fail
+# on sandbox-owned cache directories and would otherwise ship PC bytecode.
+$deployArchive = Join-Path ([System.IO.Path]::GetTempPath()) "s100-deploy-$timestamp-$([guid]::NewGuid().ToString('N')).tar.gz"
+$remoteArchive = "/home/wheeltec/s100-backups/deploy-$timestamp.tar.gz"
+try {
+    & $PythonExecutable (Join-Path $PSScriptRoot "package-board-source.py") $sourceRoot $deployArchive @sourceDirectories
     if ($LASTEXITCODE -ne 0) {
-        throw "Failed to deploy $directory. Board backup: source-$timestamp.tar.gz"
+        throw "Source packaging failed; board backup: source-$timestamp.tar.gz"
+    }
+    & scp -q -i $KeyPath -o BatchMode=yes -o ConnectTimeout=5 $deployArchive "${target}:$remoteArchive"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Source upload failed; board backup: source-$timestamp.tar.gz"
+    }
+    & ssh -i $KeyPath -o BatchMode=yes $target "tar -xzf $remoteArchive -C /home/wheeltec/wheeltec_ros2/src"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Source extraction failed; board backup: source-$timestamp.tar.gz"
+    }
+} finally {
+    if (Test-Path -LiteralPath $deployArchive) {
+        Remove-Item -LiteralPath $deployArchive -Force
     }
 }
 

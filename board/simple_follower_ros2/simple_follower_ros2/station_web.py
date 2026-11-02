@@ -3,8 +3,9 @@
 
 ROS ownership stays here: this thread is the only writer of
 ``StationController``.  HTTP/WebSocket handlers live in ``web_backend`` and
-submit commands through a bounded command bus.  ArUco is a separate optional
-service (``s100-aruco.service``); the Web UI only observes topic readiness.
+submit commands through a bounded command bus. ArUco may run as a separate
+service or an explicitly started, unprivileged commissioning child process.
+Detector failure never terminates the Web service.
 """
 
 import asyncio
@@ -31,6 +32,8 @@ from simple_follower_ros2.station_demo import (
     StationController,
 )
 from simple_follower_ros2.data_store import SiteStore
+from simple_follower_ros2.docking_debug import DockingSettings, CameraPreview
+from simple_follower_ros2.docking_runtime import DockingRuntime
 from simple_follower_ros2.teleop import TeleopManager
 from simple_follower_ros2.web_backend.app import create_app
 from simple_follower_ros2.web_backend.commands import CommandBus
@@ -127,7 +130,8 @@ def _attach_visual_subscriptions(controller, scan_buffer, pose_buffer,
 
 async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
                  map_buffer, teleop_manager, systemd_gateway, security,
-                 site_service, arbiter, stop_event, ready_event, host, port):
+                 site_service, arbiter, stop_event, ready_event, host, port,
+                 docking_settings, camera_preview):
     runner = web.AppRunner(create_app(
         command_bus,
         shared_status,
@@ -143,6 +147,8 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
         map_buffer=map_buffer,
         autostart_modules=AUTOSTART_MODULES,
         build=_build_stamp(),
+        docking_settings=docking_settings,
+        camera_preview=camera_preview,
     ))
     await runner.setup()
     site = web.TCPSite(runner, host, port)
@@ -163,12 +169,14 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
 
 def _run_server(command_bus, shared_status, scan_buffer, pose_buffer,
                 map_buffer, teleop_manager, systemd_gateway, security,
-                site_service, arbiter, stop_event, ready_event, host, port):
+                site_service, arbiter, stop_event, ready_event, host, port,
+                docking_settings, camera_preview):
     try:
         asyncio.run(_serve(
             command_bus, shared_status, scan_buffer, pose_buffer,
             map_buffer, teleop_manager, systemd_gateway, security,
-            site_service, arbiter, stop_event, ready_event, host, port))
+            site_service, arbiter, stop_event, ready_event, host, port,
+            docking_settings, camera_preview))
     except Exception as error:
         shared_status.update({
             **shared_status.get(),
@@ -208,6 +216,9 @@ def main():
     controller = StationController(enable_keyboard=False)
     controller.configure_web_teleop(teleop_manager)
     controller.configure_command_bus(command_bus)
+    docking_settings = DockingSettings()
+    camera_preview = CameraPreview()
+    controller.docking = DockingRuntime(controller, docking_settings, camera_preview)
     if site_store is not None:
         controller.configure_site_store(site_store)
         site_service = SiteService(
@@ -232,7 +243,7 @@ def main():
             args=(command_bus, shared_status, scan_buffer, pose_buffer,
                   map_buffer, teleop_manager, systemd_gateway, security,
                   site_service, arbiter, stop_event, ready_event,
-                  host, port),
+                  host, port, docking_settings, camera_preview),
             daemon=True,
         )
         server_thread.start()
@@ -255,6 +266,7 @@ def main():
         pass
     finally:
         controller.shutdown()
+        controller.docking.close()
         shared_status.update(controller.status_snapshot())
         stop_event.set()
         controller.destroy_node()

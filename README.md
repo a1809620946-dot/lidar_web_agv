@@ -30,6 +30,7 @@ S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web �
 | 能力 | 源码状态 | 运行说明 |
 |---|---|---|
 | Web 到站控制 | 已包含 | A/B/C 粗导航、直接精停、取消、软件停止请求与复位。 |
+| 精确停靠调试窗口 | 11-02 已部署并静态验收 | 真实相机预览、17 项参数保存与检测器生效、独立低速前进入口；见 [精停调试说明](docs/DOCKING_DEBUG.md)。实体标签与实车对接精度待现场测试，倒车回 n3 未接入。 |
 | 模块管理 | 已包含 | 底盘、雷达、相机由独立 systemd 服务管理；**底盘/雷达由 Web 服务在开机 3 s 后自启**（单元仍 disabled），页面右上角可一键启动。 |
 | NAV-only | 已包含 | 避免 Web 已启动硬件后，NAV 再次启动底盘和雷达。 |
 | Web 3D 可视化 | 已包含 | 地图、依据 URDF 变换配置的 S100 STL 模型、最多 560 个雷达点、AMCL 位姿、跟随和地图视角。 |
@@ -81,8 +82,9 @@ ROS 2 / DDS
 HTTP/WebSocket 线程只向有界 `CommandBus` 投递命令，只有 ROS spin 线程修改
 `StationController`。普通命令按 tick 限量消费，cancel/estop/reset 走独立
 高优先级通道。`SharedStatus` 只在业务字段变化时递增 revision，WebSocket 状态
-推送不再因为 `server_time` 持续刷新。ArUco 不再是 `station_web.py` 的子进程；
-它由可选的 `s100-aruco.service` 管理，Web 只观察 `/aruco_single/marker` 是否就绪。
+推送不再因为 `server_time` 持续刷新。旧 ArUco 由可选的 `s100-aruco.service` 管理；
+新精停调试页也可显式启动一个无特权检测子进程，拒绝与已有检测器重复启动。
+检测器退出仅更新状态，不终止 Web 服务；新调试路径详见 `docs/DOCKING_DEBUG.md`（11-02 已静态验收）。
 
 Web 不是通用 ROS 网关，也不引入 rosbridge 或 Foxglove Bridge。地图解析、STL 加载、坐标投影和 WebGL 渲染都在浏览器执行；板卡只保留最新一帧数据并限流发送，避免可视化挤占 ROS/DDS 资源。
 
