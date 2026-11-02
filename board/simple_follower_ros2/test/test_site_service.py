@@ -70,6 +70,9 @@ class SiteServiceTest(unittest.TestCase):
             'base_available': True,
             'lidar_available': True,
             'amcl_available': False,
+            'imu_bias_ready': True,
+            'imu_bias_fresh': True,
+            'imu_data_fresh': True,
         })
         self.arbiter = ControlArbiter()
         self.modes = ModeManager()
@@ -114,13 +117,13 @@ class SiteServiceTest(unittest.TestCase):
     def test_plan_and_mission_require_topology_and_pose(self):
         with self.assertRaises(ApiError):
             self.service.create_mission(
-                {'start_node': 'a', 'goal_node': 'b'})
+                {'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
         self.enable_topology()
         plan = self.service.plan_route({
             'start_node': 'a', 'goal_node': 'b'})
         self.assertTrue(plan['safe'])
         mission = self.service.create_mission({
-            'start_node': 'a', 'goal_node': 'b'})
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
         self.assertEqual(mission['state'], 'ACCEPTED')
         self.assertEqual(self.command_bus.pending(), 1)
         self.assertEqual(
@@ -134,8 +137,8 @@ class SiteServiceTest(unittest.TestCase):
         })
         with self.assertRaises(ApiError) as error:
             self.service.create_mission({
-                'start_node': 'a', 'goal_node': 'b'})
-        self.assertEqual(error.exception.code, 'pose_required')
+                'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        self.assertEqual(error.exception.code, 'POSE_UNCONFIRMED')
 
     def test_startup_rearms_pose_gate_for_active_map(self):
         gate = PoseGate()
@@ -179,8 +182,108 @@ class SiteServiceTest(unittest.TestCase):
         self.shared_status.update({'cmd_vel_publishers': 2})
         with self.assertRaises(ApiError) as error:
             self.service.create_mission({
+                'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        self.assertEqual(error.exception.code, 'CONTROL_SOURCE_CONFLICT')
+
+    def test_mission_requires_explicit_kind(self):
+        self.enable_topology()
+        with self.assertRaises(ApiError) as error:
+            self.service.create_mission({
                 'start_node': 'a', 'goal_node': 'b'})
-        self.assertEqual(error.exception.code, 'duplicate_cmd_vel')
+        self.assertEqual(error.exception.code, 'KIND_REQUIRED')
+        self.assertEqual(self.store.list_missions(), [])
+
+    def test_legacy_dock_nav_maps_to_nav_only(self):
+        self.enable_topology()
+        mission = self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'b', 'dock': 'nav'})
+        self.assertEqual(mission['kind'], 'NAV_ONLY')
+
+    def test_transfer_cycle_is_rejected_as_unavailable(self):
+        self.enable_topology()
+        with self.assertRaises(ApiError) as error:
+            self.service.create_mission({
+                'start_node': 'a', 'goal_node': 'b',
+                'kind': 'TRANSFER_CYCLE'})
+        self.assertEqual(error.exception.status, 422)
+        self.assertEqual(error.exception.code, 'FEATURE_NOT_AVAILABLE')
+
+    def test_hard_blocker_does_not_create_a_mission(self):
+        self.enable_topology()
+        self.shared_status.update({'imu_bias_ready': False})
+        with self.assertRaises(ApiError) as error:
+            self.service.create_mission({
+                'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        self.assertEqual(error.exception.code, 'IMU_NOT_CALIBRATED')
+        self.assertEqual(self.store.list_missions(), [])
+        self.assertIsNone(self.store.active_activity())
+        self.assertEqual(self.command_bus.pending(), 0)
+
+    def test_second_mission_is_rejected_while_the_slot_is_taken(self):
+        self.enable_topology()
+        first = self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        self.assertIsNotNone(self.store.active_activity())
+        with self.assertRaises(ApiError) as error:
+            self.service.create_mission({
+                'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        self.assertEqual(error.exception.code, 'TASK_BUSY')
+        self.assertEqual(len(self.store.list_missions()), 1)
+        self.store.release_activity(first['id'], reason='finished')
+        self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+
+    def test_request_id_is_idempotent(self):
+        self.enable_topology()
+        first = self.service.create_mission(
+            {'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'},
+            request_id='req-1')
+        second = self.service.create_mission(
+            {'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'},
+            request_id='req-1')
+        self.assertEqual(first['id'], second['id'])
+        self.assertEqual(self.command_bus.pending(), 1)
+
+    def test_cancel_of_unstarted_mission_closes_only_that_mission(self):
+        self.enable_topology()
+        first = self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        self.store.release_activity(first['id'], reason='controller_started')
+        second = self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        result = self.service.cancel_mission(first['id'])
+        self.assertEqual(result['state'], 'CANCELED')
+        self.assertEqual(
+            self.store.get_mission(second['id'])['state'], 'ACCEPTED')
+        actions = [command.action for command in self.command_bus.drain()]
+        self.assertEqual(actions, ['mission', 'mission'])
+
+    def test_cancel_of_owned_mission_submits_identified_cancel(self):
+        self.enable_topology()
+        mission = self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        result = self.service.cancel_mission(mission['id'])
+        self.assertEqual(result['state'], 'CANCELING')
+        commands = self.command_bus.drain()
+        self.assertEqual(commands[-1].action, 'cancel')
+        self.assertEqual(commands[-1].value, mission['id'])
+
+    def test_readiness_reports_every_blocker(self):
+        self.enable_topology()
+        self.shared_status.update({
+            'imu_bias_ready': False, 'lidar_available': False})
+        result = self.service.readiness('NAV_ONLY')
+        codes = [item['code'] for item in result['blockers']]
+        self.assertFalse(result['can_start'])
+        self.assertIn('IMU_NOT_CALIBRATED', codes)
+        self.assertIn('SCAN_STALE', codes)
+
+    def test_readiness_is_ready_when_everything_holds(self):
+        self.enable_topology()
+        self.shared_status.update({'amcl_available': True})
+        result = self.service.readiness('NAV_ONLY')
+        self.assertEqual(result['blockers'], [])
+        self.assertTrue(result['can_start'])
 
     def test_profile_transition_and_initial_pose(self):
         self.service.start_profile('localization')

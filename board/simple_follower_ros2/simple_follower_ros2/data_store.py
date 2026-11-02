@@ -36,10 +36,27 @@ from simple_follower_ros2.topology import (
 
 
 MAP_ID_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
+SCHEMA_VERSION = 2
 MISSION_STATES = (
-    'ACCEPTED', 'RUNNING', 'CANCELING', 'SUCCEEDED',
+    'ACCEPTED', 'PREPARING', 'RUNNING', 'CANCELING', 'SUCCEEDED',
     'CANCELED', 'FAILED', 'BLOCKED',
 )
+TERMINAL_STATES = ('SUCCEEDED', 'CANCELED', 'FAILED')
+MISSION_KINDS = ('NAV_ONLY', 'NAV_DOCK', 'DOCK_DEBUG', 'TRANSFER_CYCLE')
+DEFAULT_MISSION_KIND = 'NAV_ONLY'
+# Allowed forward transitions.  A repeated same-state write is an idempotent
+# no-op (late callbacks arrive this way); anything else is a conflict, so a
+# terminal mission can never be resurrected.
+ALLOWED_MISSION_TRANSITIONS = {
+    'ACCEPTED': ('PREPARING', 'RUNNING', 'CANCELING', 'FAILED', 'CANCELED'),
+    'PREPARING': ('RUNNING', 'CANCELING', 'FAILED', 'CANCELED'),
+    'RUNNING': ('CANCELING', 'SUCCEEDED', 'FAILED', 'CANCELED'),
+    'CANCELING': ('CANCELED', 'FAILED'),
+    'BLOCKED': ('CANCELING', 'FAILED', 'CANCELED'),
+    'SUCCEEDED': (),
+    'CANCELED': (),
+    'FAILED': (),
+}
 MAX_EVENT_PAYLOAD = 32 * 1024
 DEFAULT_DATA_ROOT = Path(
     os.environ.get('S100_DATA_DIR', '~/s100_data')).expanduser()
@@ -98,6 +115,7 @@ class SiteStore:
             self._db.execute('PRAGMA journal_mode=WAL')
             self._db.execute('PRAGMA foreign_keys=ON')
             self._create_schema()
+            self.schema_version = self._migrate()
 
     def close(self):
         with self._lock:
@@ -182,6 +200,68 @@ class SiteStore:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+        ''')
+        self._db.commit()
+
+    # -- schema migrations ------------------------------------------------
+    def _migrate(self):
+        """Bring an existing ``state.db`` to :data:`SCHEMA_VERSION`.
+
+        Every step is idempotent: it inspects the real schema before touching
+        it, so a repeated run (or a fresh database that already has the base
+        tables) is safe.  Live maps, graphs and parameters are never rewritten.
+        """
+
+        version = int(self._db.execute('PRAGMA user_version').fetchone()[0])
+        if version < 1:
+            version = 1
+        if version < 2:
+            self._migrate_v2()
+            version = 2
+        self._db.execute(f'PRAGMA user_version = {int(version)}')
+        self._db.commit()
+        return version
+
+    def _migrate_v2(self):
+        columns = {
+            row['name']
+            for row in self._db.execute('PRAGMA table_info(missions)')
+        }
+        additions = (
+            ('kind', "TEXT NOT NULL DEFAULT ''"),
+            ('phase', "TEXT NOT NULL DEFAULT ''"),
+            ('reason_code', "TEXT NOT NULL DEFAULT ''"),
+            ('reason_message', "TEXT NOT NULL DEFAULT ''"),
+            ('request_id', 'TEXT'),
+            ('operation_id', 'TEXT'),
+            ('session_id', "TEXT NOT NULL DEFAULT ''"),
+            ('generation', 'INTEGER NOT NULL DEFAULT 0'),
+            ('config_hash', 'TEXT'),
+            ('started_at', 'REAL'),
+            ('finished_at', 'REAL'),
+        )
+        for name, spec in additions:
+            if name not in columns:
+                self._db.execute(
+                    f'ALTER TABLE missions ADD COLUMN {name} {spec}')
+        self._db.executescript('''
+            CREATE TABLE IF NOT EXISTS activities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slot INTEGER NOT NULL DEFAULT 1,
+                kind TEXT NOT NULL,
+                ident TEXT NOT NULL,
+                session TEXT NOT NULL DEFAULT '',
+                generation INTEGER NOT NULL DEFAULT 0,
+                claimed_at REAL NOT NULL,
+                released_at REAL,
+                release_reason TEXT NOT NULL DEFAULT ''
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS activities_one_open
+                ON activities(slot) WHERE released_at IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS missions_request_id
+                ON missions(request_id) WHERE request_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS missions_state ON missions(state);
+            CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
         ''')
         self._db.commit()
 
@@ -467,7 +547,19 @@ class SiteStore:
 
     # Missions -------------------------------------------------------------
 
-    def create_mission(self, compiled, actor='system', operation_id=None):
+    def create_mission(self, compiled, actor='system', operation_id=None,
+                       kind=DEFAULT_MISSION_KIND, request_id=None,
+                       session_id='', generation=0, config_hash=None):
+        """Persist one mission and its first audit event in one transaction.
+
+        ``request_id`` makes the call idempotent: the same id with the same
+        payload returns the existing mission instead of creating a second one;
+        the same id with a different payload is a conflict.  The unique partial
+        index on ``request_id`` is the real guard under concurrency.
+        """
+
+        if kind not in MISSION_KINDS:
+            raise ValidationError(f'未知任务类型: {kind}')
         active = self.active_map()
         if active is None:
             raise Conflict('没有活动地图')
@@ -477,26 +569,64 @@ class SiteStore:
         graph = self.get_graph(active['id'], active['revision'])
         if graph.graph_revision != compiled.graph_revision:
             raise Conflict('任务图 revision 已过期')
+        if request_id:
+            existing = self._mission_by_request(str(request_id))
+            if existing is not None:
+                if (existing['route_hash'] == compiled.route_hash
+                        and existing['kind'] == kind
+                        and existing['goal_node'] == compiled.goal_node):
+                    return existing
+                raise Conflict('request_id 已用于另一份任务请求')
         mission_id = f'mission-{self._id_factory()[:16]}'
         now = float(self._clock())
         payload = compiled.to_payload()
-        with self._transaction() as db:
-            db.execute(
-                'INSERT INTO missions (id, map_id, map_revision, '
-                'graph_revision, start_node, goal_node, node_ids, edge_ids, '
-                'route_json, route_hash, state, actor, created_at, updated_at) '
-                'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (mission_id, compiled.map_id, compiled.map_revision,
-                 compiled.graph_revision, compiled.start_node,
-                 compiled.goal_node, _json(list(compiled.node_ids)),
-                 _json(list(compiled.edge_ids)), _json(payload),
-                 compiled.route_hash, 'ACCEPTED', actor, now, now))
-        self.add_event('info', 'mission_created', actor, operation_id, {
-            'mission_id': mission_id,
-            'start_node': compiled.start_node,
-            'goal_node': compiled.goal_node,
-        })
+        try:
+            with self._transaction() as db:
+                db.execute(
+                    'INSERT INTO missions (id, map_id, map_revision, '
+                    'graph_revision, start_node, goal_node, node_ids, '
+                    'edge_ids, route_json, route_hash, state, actor, '
+                    'created_at, updated_at, kind, phase, request_id, '
+                    'session_id, generation, config_hash, operation_id) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (mission_id, compiled.map_id, compiled.map_revision,
+                     compiled.graph_revision, compiled.start_node,
+                     compiled.goal_node, _json(list(compiled.node_ids)),
+                     _json(list(compiled.edge_ids)), _json(payload),
+                     compiled.route_hash, 'ACCEPTED', actor, now, now,
+                     kind, 'QUEUED',
+                     (str(request_id) if request_id else None),
+                     str(session_id or ''), int(generation or 0),
+                     config_hash, operation_id))
+                self._insert_event(
+                    db, 'info', 'mission_created', actor, operation_id, {
+                        'mission_id': mission_id,
+                        'kind': kind,
+                        'start_node': compiled.start_node,
+                        'goal_node': compiled.goal_node,
+                        'request_id': str(request_id or ''),
+                    })
+        except sqlite3.IntegrityError as error:
+            if request_id:
+                existing = self._mission_by_request(str(request_id))
+                if existing is not None:
+                    return existing
+            raise Conflict(f'任务创建冲突: {error}') from error
         return self.get_mission(mission_id)
+
+    def mission_by_request(self, request_id):
+        """Return the mission created for ``request_id`` (idempotency lookup)."""
+
+        if not request_id:
+            return None
+        return self._mission_by_request(str(request_id))
+
+    def _mission_by_request(self, request_id):
+        with self._lock:
+            row = self._db.execute(
+                'SELECT * FROM missions WHERE request_id = ?',
+                (str(request_id),)).fetchone()
+        return self.get_mission(row['id']) if row is not None else None
 
     def get_mission(self, mission_id):
         with self._lock:
@@ -518,37 +648,178 @@ class SiteStore:
         return [self.get_mission(row['id']) for row in rows]
 
     def update_mission_state(self, mission_id, state, actor='system',
-                             message=None):
+                             message=None, phase=None, reason_code=None,
+                             expected=None, operation_id=None):
+        """Transition one mission with a guarded, transactional write.
+
+        ``expected`` implements compare-and-set (a late callback cannot
+        overwrite a newer state).  The transition table makes terminal states
+        final, and the audit event is written in the same transaction as the
+        row, so a crash cannot leave a mission without its reason.
+        """
+
         if state not in MISSION_STATES:
             raise ValidationError(f'未知任务状态: {state}')
-        mission = self.get_mission(mission_id)
+        now = float(self._clock())
         with self._transaction() as db:
+            row = db.execute(
+                'SELECT * FROM missions WHERE id = ?', (mission_id,)).fetchone()
+            if row is None:
+                raise NotFound(f'任务不存在: {mission_id}')
+            current = row['state']
+            if expected is not None and current != expected:
+                raise Conflict(
+                    f'任务状态已变化（期望 {expected}，实际 {current}）')
+            if current != state:
+                allowed = ALLOWED_MISSION_TRANSITIONS.get(current, ())
+                if state not in allowed:
+                    raise Conflict(f'非法任务状态转移: {current} -> {state}')
+            fields = {'state': state, 'updated_at': now}
+            if phase is not None:
+                fields['phase'] = str(phase)
+            if message is not None:
+                fields['reason_message'] = str(message)
+            if reason_code is not None:
+                fields['reason_code'] = str(reason_code)
+            if state == 'RUNNING' and row['started_at'] is None:
+                fields['started_at'] = now
+            if state in TERMINAL_STATES:
+                fields['finished_at'] = now
+            assignments = ', '.join(f'{key} = ?' for key in fields)
             db.execute(
-                'UPDATE missions SET state = ?, updated_at = ? WHERE id = ?',
-                (state, float(self._clock()), mission_id))
-        self.add_event(
-            'info' if state != 'FAILED' else 'error',
-            'mission_state', actor, None, {
-                'mission_id': mission_id,
-                'state': state,
-                'message': message,
-            })
-        mission['state'] = state
-        return mission
+                f'UPDATE missions SET {assignments} WHERE id = ?',
+                (*fields.values(), mission_id))
+            self._insert_event(
+                db, 'error' if state == 'FAILED' else 'info',
+                'mission_state', actor, operation_id, {
+                    'mission_id': mission_id,
+                    'state': state,
+                    'previous': current,
+                    'phase': phase,
+                    'reason_code': reason_code,
+                    'message': message,
+                })
+        return self.get_mission(mission_id)
+
+    # Activities -----------------------------------------------------------
+
+    def claim_activity(self, kind, ident, session='', generation=0,
+                       actor='system'):
+        """Take the single activity slot, atomically.
+
+        The unique partial index on the open row is the real guard: two
+        concurrent requests cannot both believe they are the active task.
+        """
+
+        if not kind or not ident:
+            raise ValidationError('活动必须带 kind 和 ident')
+        now = float(self._clock())
+        with self._transaction() as db:
+            row = db.execute(
+                'SELECT * FROM activities WHERE released_at IS NULL'
+            ).fetchone()
+            if row is not None:
+                raise Conflict(
+                    f'已有活动 {row["kind"]}:{row["ident"]} 占用')
+            cursor = db.execute(
+                'INSERT INTO activities (slot, kind, ident, session, '
+                'generation, claimed_at) VALUES (1,?,?,?,?,?)',
+                (str(kind), str(ident), str(session), int(generation), now))
+            self._insert_event(
+                db, 'info', 'activity_claimed', actor, None, {
+                    'activity_id': cursor.lastrowid,
+                    'kind': str(kind),
+                    'ident': str(ident),
+                })
+            return {'id': cursor.lastrowid, 'kind': str(kind),
+                    'ident': str(ident), 'session': str(session),
+                    'generation': int(generation), 'claimed_at': now}
+
+    def retarget_activity(self, ident, new_ident, actor='system'):
+        """Rename the open activity once the real mission id exists."""
+
+        with self._transaction() as db:
+            row = db.execute(
+                'SELECT * FROM activities WHERE released_at IS NULL'
+            ).fetchone()
+            if row is None or row['ident'] != str(ident):
+                return False
+            db.execute(
+                'UPDATE activities SET ident = ? WHERE id = ?',
+                (str(new_ident), row['id']))
+            self._insert_event(
+                db, 'info', 'activity_retargeted', actor, None, {
+                    'from': str(ident), 'to': str(new_ident),
+                    'kind': row['kind'],
+                })
+            return True
+
+    def release_activity(self, ident=None, reason='done', actor='system'):
+        now = float(self._clock())
+        with self._transaction() as db:
+            row = db.execute(
+                'SELECT * FROM activities WHERE released_at IS NULL'
+            ).fetchone()
+            if row is None:
+                return False
+            if ident is not None and row['ident'] != str(ident):
+                return False
+            db.execute(
+                'UPDATE activities SET released_at = ?, release_reason = ? '
+                'WHERE id = ?', (now, str(reason), row['id']))
+            self._insert_event(
+                db, 'info', 'activity_released', actor, None, {
+                    'kind': row['kind'],
+                    'ident': row['ident'],
+                    'reason': str(reason),
+                })
+            return True
+
+    def active_activity(self):
+        with self._lock:
+            row = self._db.execute(
+                'SELECT * FROM activities WHERE released_at IS NULL'
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def recover_interrupted_missions(self, actor='system'):
+        """Fail missions a previous process left open; never replay them."""
+
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, state FROM missions WHERE state IN "
+                "('ACCEPTED','PREPARING','RUNNING','CANCELING')"
+            ).fetchall()
+        recovered = []
+        for row in rows:
+            try:
+                self.update_mission_state(
+                    row['id'], 'FAILED', actor=actor,
+                    message='服务重启，未完成任务（不自动续跑）',
+                    reason_code='PROCESS_RESTARTED',
+                    phase='ABORTED', expected=row['state'])
+                recovered.append(row['id'])
+            except (Conflict, NotFound):
+                continue
+        self.release_activity(reason='PROCESS_RESTARTED', actor=actor)
+        return recovered
 
     # Events and settings --------------------------------------------------
 
     def add_event(self, level, kind, actor='system', operation_id=None,
                   payload=None):
+        with self._transaction() as db:
+            self._insert_event(db, level, kind, actor, operation_id, payload)
+
+    def _insert_event(self, db, level, kind, actor, operation_id, payload):
         encoded = _json(payload or {})
         if len(encoded.encode('utf-8')) > MAX_EVENT_PAYLOAD:
             raise ValidationError('事件 payload 过大')
-        with self._transaction() as db:
-            db.execute(
-                'INSERT INTO events (ts, level, kind, actor, operation_id, '
-                'payload_json) VALUES (?,?,?,?,?,?)',
-                (float(self._clock()), str(level), str(kind), str(actor),
-                 operation_id, encoded))
+        db.execute(
+            'INSERT INTO events (ts, level, kind, actor, operation_id, '
+            'payload_json) VALUES (?,?,?,?,?,?)',
+            (float(self._clock()), str(level), str(kind), str(actor),
+             operation_id, encoded))
 
     def list_events(self, limit=100, since=None):
         limit = max(1, min(int(limit), 500))

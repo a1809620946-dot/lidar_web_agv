@@ -8,11 +8,17 @@ gateway.  HTTP handlers are thin adapters over these methods.
 import io
 import math
 from pathlib import Path
+import uuid
 import zipfile
 
 import yaml
 
+from simple_follower_ros2.data_store import Conflict
 from simple_follower_ros2.map_data import MAP_ID_PATTERN, read_pgm
+from simple_follower_ros2.motion_supervisor import (
+    LEGACY_STATE_MAP,
+    evaluate_readiness,
+)
 from simple_follower_ros2.topology import (
     DEFAULT_CLEARANCE_MARGIN,
     DEFAULT_ROBOT_RADIUS,
@@ -38,6 +44,23 @@ PROFILE_TO_MODE = {
     'legacy_nav': 'LEGACY_NAV',
 }
 
+MISSION_KINDS = ('NAV_ONLY', 'NAV_DOCK', 'DOCK_DEBUG')
+READINESS_SCHEMA_VERSION = 2
+# Blockers that mean "do not even create the task"; the rest are short-lived
+# health waits the controller handles in PREPARING.
+HARD_MISSION_BLOCKERS = (
+    'ESTOP', 'IMU_NOT_CALIBRATED', 'CALIBRATION_ACTIVE', 'TASK_BUSY',
+    'CONTROL_SOURCE_CONFLICT', 'POSE_UNCONFIRMED', 'MAP_REVISION_STALE',
+    'CONFIG_INVALID', 'DOCKING_NOT_AVAILABLE', 'DOCK_EXIT_REQUIRED',
+    'PROCESS_RESTARTED',
+)
+
+
+def _motion_state_name(status):
+    state = (status or {}).get('state') or 'IDLE'
+    mapped = LEGACY_STATE_MAP.get(state)
+    return mapped.value if mapped is not None else state
+
 
 class ApiError(RuntimeError):
     def __init__(self, message, status=400, code='bad_request'):
@@ -59,6 +82,15 @@ class SiteService:
         self.shared_status = shared_status
         self.stations_provider = stations_provider or (lambda: {})
         self._clock = clock
+        # A fresh process owns a fresh task session: interrupted missions are
+        # closed with their real reason instead of being replayed.
+        self.session_id = uuid.uuid4().hex[:16]
+        self._generation = 0
+        try:
+            recovered = store.recover_interrupted_missions(actor='system')
+        except Exception:  # pragma: no cover - stores without the method
+            recovered = []
+        self.recovered_missions = tuple(recovered)
         # The gate is memory-only: re-arm it on start so a restarted station_web
         # cannot treat the active map as localized without a fresh /initialpose.
         try:
@@ -309,7 +341,98 @@ class SiteService:
             raise ApiError(str(error), 409, 'graph_conflict') from error
         return saved
 
+    # Readiness ------------------------------------------------------------
+
+    def _readiness_snapshot(self, kind):
+        """Collect the boolean facts the pure readiness rules consume."""
+
+        status = self._status()
+        try:
+            activity = self.store.active_activity()
+        except Exception:
+            activity = None
+        try:
+            active_map = self.store.active_map()
+        except Exception:
+            active_map = None
+        pose_required = bool(status.get('pose_required'))
+        return {
+            'estop': bool(status.get('estop_active')),
+            'calibration_active': bool(
+                activity is not None and activity.get('kind') == 'calibration'),
+            'task_busy': activity is not None,
+            'control_conflict': int(
+                status.get('cmd_vel_publishers') or 0) > 1,
+            'stopping': status.get('state') == 'CANCELING',
+            'restart_recovery': False,
+            'imu_ready': bool(
+                status.get('imu_bias_ready')
+                and status.get('imu_bias_fresh')),
+            'imu_heartbeat_fresh': bool(status.get('imu_bias_fresh')),
+            'imu_data_fresh': bool(status.get('imu_data_fresh')),
+            # The freeze handshake belongs to PREPARING and is enforced by the
+            # control thread (it can only be verified after the policy for this
+            # task has been published), so it must not block task *creation*.
+            'freeze_ack': True,
+            'pose_confirmed': (
+                (not pose_required) or bool(status.get('pose_confirmed'))),
+            'tf_fresh': bool(status.get('amcl_available')),
+            'map_current': active_map is not None,
+            'scan_fresh': bool(status.get('lidar_available')),
+            'base_fresh': bool(status.get('base_available')),
+            'config_ok': bool(status.get('docking_config_ok', True)),
+            'dock_exit_done': not bool(status.get('docked_lock', False)),
+            # Automatic docking stays closed until a measured capture zone and
+            # envelope exist (plan 7.3); DOCK_DEBUG is the only motion entry.
+            'dock_enabled': False,
+            'dock_tag_fresh': bool(status.get('marker_visible')),
+            'dock_envelope_ok': bool(
+                status.get('docking_envelope_ok', True)),
+        }
+
+    def readiness(self, kind='NAV_ONLY'):
+        if kind not in MISSION_KINDS:
+            raise ApiError(f'未知任务类型: {kind}', 422, 'invalid_kind')
+        status = self._status()
+        activity = self.store.active_activity()
+        blockers = evaluate_readiness(kind, self._readiness_snapshot(kind))
+        return {
+            'schema_version': READINESS_SCHEMA_VERSION,
+            'kind': kind,
+            'can_start': not blockers,
+            'motion_state': _motion_state_name(status),
+            'blockers': [item.to_dict() for item in blockers],
+            'imu': {
+                'state': status.get('imu_bias_state'),
+                'ready': bool(status.get('imu_bias_ready')),
+                'heartbeat_fresh': bool(status.get('imu_bias_fresh')),
+                'data_fresh': bool(status.get('imu_data_fresh')),
+                'bias_epoch': status.get('imu_bias_epoch'),
+            },
+            'active_operation': activity,
+            'session_id': self.session_id,
+        }
+
     # Routes and missions --------------------------------------------------
+
+    def _mission_kind(self, payload):
+        kind = payload.get('kind')
+        if kind in (None, ''):
+            dock = payload.get('dock')
+            if dock in ('nav', 'none'):
+                return 'NAV_ONLY'
+            if dock in ('aruco', 'dock', 'fine'):
+                return 'NAV_DOCK'
+            raise ApiError(
+                '必须显式指定任务类型 kind（NAV_ONLY 或 NAV_DOCK）',
+                422, 'KIND_REQUIRED')
+        kind = str(kind).upper()
+        if kind == 'TRANSFER_CYCLE':
+            raise ApiError(
+                '传送带交接/退站功能尚未提供', 422, 'FEATURE_NOT_AVAILABLE')
+        if kind not in MISSION_KINDS:
+            raise ApiError(f'未知任务类型: {kind}', 422, 'invalid_kind')
+        return kind
 
     def plan_route(self, payload):
         active, graph = self._active_graph()
@@ -342,10 +465,29 @@ class SiteService:
             'errors': errors,
         }
 
-    def create_mission(self, payload, actor='system'):
+    def create_mission(self, payload, actor='system', request_id=None):
+        """Create and queue one mission with atomic acceptance semantics.
+
+        Order matters: hard readiness blockers are rejected *before* a row
+        exists (no doomed task), the single activity slot is claimed before the
+        mission is written (no two missions can both believe they own the
+        robot), and a queue failure closes the row and frees the slot.
+        """
+
+        kind = self._mission_kind(payload)
+        if request_id:
+            existing = self.store.mission_by_request(request_id)
+            if existing is not None:
+                return existing
         self._require_mode(('TOPOLOGY',))
-        self._require_pose()
-        self._require_single_cmd_vel()
+        snapshot = self._readiness_snapshot(kind)
+        blockers = [
+            item for item in evaluate_readiness(kind, snapshot)
+            if item.code in HARD_MISSION_BLOCKERS
+        ]
+        if blockers:
+            first = blockers[0]
+            raise ApiError(first.message, 409, first.code)
         plan = self.plan_route(payload)
         if not plan['safe']:
             raise ApiError(
@@ -356,13 +498,29 @@ class SiteService:
         goal = str(payload.get('goal_node') or payload.get('goal') or '')
         compiled = compile_route(
             graph, start, goal, active['id'], active['revision'])
-        mission = self.store.create_mission(compiled, actor=actor)
+        self._generation += 1
+        generation = self._generation
+        ident = str(request_id) if request_id else uuid.uuid4().hex[:12]
+        try:
+            self.store.claim_activity(
+                'mission', ident, self.session_id, generation)
+        except Conflict as error:
+            raise ApiError(str(error), 409, 'TASK_BUSY') from error
+        try:
+            mission = self.store.create_mission(
+                compiled, actor=actor, kind=kind, request_id=request_id,
+                session_id=self.session_id, generation=generation)
+        except Exception:
+            self.store.release_activity(ident, reason='create_failed')
+            raise
+        self.store.retarget_activity(ident, mission['id'])
         try:
             command = self.command_bus.submit('mission', mission['id'])
         except CommandError as error:
             self.store.update_mission_state(
-                mission['id'], 'FAILED', actor=actor,
-                message=str(error))
+                mission['id'], 'FAILED', actor=actor, message=str(error),
+                reason_code='QUEUE_FULL', phase='REJECTED')
+            self.store.release_activity(mission['id'], reason='queue_full')
             raise ApiError(str(error), 429, error.code) from error
         mission['operation_id'] = command.operation_id
         mission['revision'] = self.shared_status.revision
@@ -381,10 +539,26 @@ class SiteService:
         mission = self.get_mission(mission_id)
         if mission['state'] in ('SUCCEEDED', 'CANCELED', 'FAILED'):
             raise ApiError('任务已经结束', 409, 'mission_finished')
-        try:
+        self.store.update_mission_state(
+            mission_id, 'CANCELING', actor=actor, phase='CANCELING',
+            reason_code='OPERATOR_CANCEL')
+        activity = self.store.active_activity()
+        owns = activity is not None and activity.get('ident') == mission_id
+        if not owns:
+            # Nobody can be executing it (no slot), so close it now instead of
+            # leaving a CANCELING ghost that needs a controller round-trip.
             self.store.update_mission_state(
-                mission_id, 'CANCELING', actor=actor)
-            command = self.command_bus.submit('cancel')
+                mission_id, 'CANCELED', actor=actor,
+                message='任务尚未启动，已直接取消',
+                reason_code='OPERATOR_CANCEL', phase='CANCELED')
+            return {
+                'mission_id': mission_id,
+                'state': 'CANCELED',
+                'operation_id': None,
+                'revision': self.shared_status.revision,
+            }
+        try:
+            command = self.command_bus.submit('cancel', mission_id)
         except CommandError as error:
             raise ApiError(str(error), 409, 'mission_cancel_failed') from error
         except Exception as error:

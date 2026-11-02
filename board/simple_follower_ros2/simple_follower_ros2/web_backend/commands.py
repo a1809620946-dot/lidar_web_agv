@@ -21,12 +21,19 @@ COMMAND_ACTIONS = frozenset((
     'route',
     'mission',
     'fine',
+    'docking_config',
+    'docking_start',
+    'docking_detector',
     'cancel',
     'estop',
     'reset_estop',
     'initial_pose',
     'save_map',
     'mapping_started',
+    'imu_calibrate',
+    'imu_cancel',
+    'imu_residual_allow',
+    'imu_residual_revoke',
 ))
 DEFAULT_NORMAL_CAPACITY = 32
 DEFAULT_HIGH_CAPACITY = 8
@@ -138,7 +145,11 @@ class CommandBus:
         """
 
         action = _validate_action(action)
-        value = _validate_value(value)
+        if action == 'docking_config':
+            if not isinstance(value, str) or len(value) > 4096:
+                raise InvalidCommand('精停参数必须为不超过 4096 字符的 JSON')
+        else:
+            value = _validate_value(value)
         high_priority = action in HIGH_PRIORITY_ACTIONS
         with self._lock:
             command = Command(

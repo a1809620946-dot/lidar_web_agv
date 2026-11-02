@@ -379,10 +379,13 @@ class TestTeleopManager(unittest.TestCase):
 
         self.assertIn('TeleopVelocityController(manager)', text)
         self.assertIn('self._process_web_teleop()', text)
-        self.assertIn('self.cmd_pub.publish(twist)', processor)
+        # P2: teleop goes through the single publish_motion() exit.
+        self.assertIn('self.publish_motion(twist)', processor)
         self.assertNotIn('command_queue', processor)
         self.assertIn("self.nav_client.server_is_ready()", text)
         self.assertIn("self.count_publishers('/odom')", text)
+        # Only the two low-level helpers may touch /cmd_vel directly.
+        self.assertEqual(text.count('self.cmd_pub.publish'), 2)
 
 
 if __name__ == '__main__':

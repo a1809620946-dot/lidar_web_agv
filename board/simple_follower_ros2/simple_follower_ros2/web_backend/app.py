@@ -42,6 +42,7 @@ from simple_follower_ros2.web_backend.control import (
     ControlError,
 )
 from simple_follower_ros2.web_backend.diagnostics import resource_snapshot
+from simple_follower_ros2.web_backend.docking_api import register_docking_api
 from simple_follower_ros2.web_backend.modules import (
     ModuleControlError,
     SystemdGateway,
@@ -78,6 +79,8 @@ NO_STORE_WEB_PATHS = frozenset((
     '/static/visualization.js',
     '/static/workbench.js',
     '/static/workbench.css',
+    '/static/docking.js',
+    '/static/docking.css',
 ))
 
 
@@ -128,7 +131,8 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
                systemd_gateway=None, route_loader=load_route,
                route_resolver=resolve_route_file, security=None,
                site_service=None, arbiter=None, map_buffer=None,
-               autostart_modules=(), build=''):
+               autostart_modules=(), build='', docking_settings=None,
+               camera_preview=None):
     security = security or SecurityManager({})
     arbiter = arbiter or ControlArbiter()
     web_root = Path(__file__).resolve().parent.parent / 'web'
@@ -370,11 +374,34 @@ a{{color:#244a39}}
 
     async def fine_docking(request):
         blocked = require(request, 'operator')
-        if blocked:
+        if blocked is not None:
             return blocked
+        debug = request.path == '/api/v1/docking/start'
+        debug_revision = None
+        if debug:
+            if docking_settings is None:
+                return _json_error('精停调试未配置', 503)
+            try:
+                body = await request.json()
+                if not isinstance(body, dict) or body.get('confirm_motion') is not True:
+                    return _json_error('请确认现场具备运动测试条件', 400)
+                debug_revision = body.get('revision')
+                if (isinstance(debug_revision, bool) or not isinstance(debug_revision, int)
+                        or debug_revision != docking_settings.snapshot()['revision']):
+                    return _json_error('参数版本已变化，请刷新确认', 409)
+            except (ValueError, TypeError):
+                return _json_error('请求格式无效', 400)
         if teleop.snapshot()['claimed']:
             return _json_error('手动驾驶已占用控制权，请先退出', 409)
         status = shared_status.get()
+        if debug:
+            runtime = status.get('docking') or {}
+            if time.time() - runtime.get('updated_at', 0) > 2.:
+                return _json_error('控制器状态已过期', 409)
+            if status.get('state') not in ('IDLE', 'DOCKED'):
+                return _json_error('车辆未空闲', 409)
+            if not runtime or runtime.get('start_blocked'):
+                return _json_error(runtime.get('start_blocked') or '等待调试状态', 409)
         if status['estop_active']:
             return _json_error('急停已锁定，请先复位', 423)
         if status['state'] in ACTIVE_ROBOT_STATES:
@@ -389,9 +416,9 @@ a{{color:#244a39}}
             return _json_error(
                 f'当前模式 {status.get("mode")} 不允许精停', 409)
         lease, error = claim_owner('fine')
-        if error:
+        if error is not None:
             return error
-        command = submit('fine')
+        command = submit('docking_start', debug_revision) if debug else submit('fine')
         if isinstance(command, web.Response):
             arbiter.release('fine', lease.generation)
             shared_status.update({'control_owner': None})
@@ -1047,10 +1074,17 @@ a{{color:#244a39}}
         lease, error = claim_owner('topology')
         if error:
             return error
+        request_id = payload.get('request_id')
+        if request_id is not None and (
+                not isinstance(request_id, str) or not request_id
+                or len(request_id) > 128):
+            arbiter.release('topology', lease.generation)
+            shared_status.update({'control_owner': None})
+            return _json_error('request_id 必须是不超过 128 字符的字符串', 400)
         try:
             mission = await asyncio.to_thread(
                 site_service.create_mission,
-                payload, session_of(request).user)
+                payload, session_of(request).user, request_id)
         except ApiError as error:
             arbiter.release('topology', lease.generation)
             shared_status.update({'control_owner': None})
@@ -1061,6 +1095,62 @@ a{{color:#244a39}}
             'operation_id': mission.get('operation_id'),
             'revision': shared_status.revision,
         }, status=202)
+
+    async def motion_readiness(request):
+        blocked = require(request, 'viewer')
+        if blocked:
+            return blocked
+        if site_service is None:
+            return site_unavailable()
+        kind = request.query.get('kind', 'NAV_ONLY')
+        try:
+            result = await asyncio.to_thread(site_service.readiness, kind)
+        except ApiError as error:
+            return _api_error(error)
+        response = web.json_response(result)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    async def imu_calibration(request):
+        blocked = require(request, 'operator')
+        if blocked:
+            return blocked
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, web.HTTPBadRequest):
+            return _json_error('请求必须是 JSON', 400)
+        if payload.get('stationary_confirmed') is not True:
+            return _json_error(
+                '必须显式确认车辆物理静止（stationary_confirmed=true）', 400)
+        request_id = payload.get('request_id')
+        if request_id is not None and (
+                not isinstance(request_id, str) or len(request_id) > 128):
+            return _json_error('request_id 必须是不超过 128 字符的字符串', 400)
+        command = submit('imu_calibrate', request_id or '')
+        if isinstance(command, web.Response):
+            return command
+        return accepted(command, mission=None)
+
+    async def imu_calibration_cancel(request):
+        blocked = require(request, 'operator')
+        if blocked:
+            return blocked
+        command = submit('imu_cancel')
+        if isinstance(command, web.Response):
+            return command
+        return accepted(command)
+
+    async def imu_residual(request):
+        blocked = require(request, 'operator')
+        if blocked:
+            return blocked
+        action = 'imu_residual_allow'
+        if request.match_info['decision'] == 'revoke':
+            action = 'imu_residual_revoke'
+        command = submit(action)
+        if isinstance(command, web.Response):
+            return command
+        return accepted(command)
 
     async def list_missions(request):
         blocked = require(request, 'viewer')
@@ -1298,6 +1388,12 @@ a{{color:#244a39}}
     app.router.add_post('/api/v1/routes/plan', plan_route)
     app.router.add_get('/api/v1/missions', list_missions)
     app.router.add_post('/api/v1/missions', create_mission)
+    app.router.add_get('/api/v1/motion/readiness', motion_readiness)
+    app.router.add_post('/api/v1/imu/calibration', imu_calibration)
+    app.router.add_post(
+        '/api/v1/imu/calibration/cancel', imu_calibration_cancel)
+    app.router.add_post(
+        '/api/v1/imu/residual/{decision}', imu_residual)
     app.router.add_get('/api/v1/missions/{mission_id}', get_mission)
     app.router.add_post(
         '/api/v1/missions/{mission_id}/cancel', cancel_mission)
@@ -1336,5 +1432,7 @@ a{{color:#244a39}}
     app.router.add_get('/ws/visual', visual_socket)
     app.router.add_get('/ws/map', map_socket)
     app.router.add_get('/ws/teleop', teleop_socket)
+    register_docking_api(app, shared_status, docking_settings, camera_preview,
+                         require, submit, accepted, fine_docking)
     app.router.add_static('/static', web_root, show_index=False)
     return app

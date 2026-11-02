@@ -14,24 +14,31 @@ import signal
 import threading
 import time
 
-import numpy as np
 import rclpy
 import yaml
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import SaveMap
+from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import Imu, LaserScan
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker
 
 from simple_follower_ros2.imu_bias import BiasHealthMonitor
+from simple_follower_ros2.motion_supervisor import (
+    ACK_TOPIC,
+    POLICY_TOPIC,
+    ImuPolicyBridge,
+    ProtocolError,
+    parse_ack,
+)
 from simple_follower_ros2.teleop import TeleopVelocityController
 from simple_follower_ros2.topology import hash_route_payload
 from simple_follower_ros2.waypoint_pilot import (
@@ -144,9 +151,17 @@ IMU_BIAS_READY_TOPIC = '/imu/bias_ready'
 IMU_DATA_EKF_TOPIC = '/imu/data_ekf'
 AMCL_FRESH_SECONDS = 2.0
 MISSION_START_TOLERANCE = 0.35
-# A localization restart leaves AMCL without a pose for a few seconds; a start
-# request waits this long for map -> base_footprint instead of failing once.
-POSE_WAIT_SECONDS = 6.0
+# P2 PREPARING: wait for short-lived health, but start only after a continuous
+# healthy second, and never longer than this budget.
+POSE_WAIT_SECONDS = 10.0
+PREPARE_HEALTHY_SECONDS = 1.0
+# P2: a task only reaches a terminal state after the robot is provably stopped.
+STOP_HOLD_SECONDS = 0.5
+STOP_TIMEOUT_SECONDS = 2.0
+STOP_LINEAR_LIMIT = 0.01
+STOP_ANGULAR_LIMIT = 0.01
+ODOM_STALE_SECONDS = 0.5
+ACTIVE_MOTION_STATES = ('PREPARING', 'COARSE', 'FINE', 'CANCELING', 'STOPPING')
 
 STATUS_MAP = {
     0: 'UNKNOWN',
@@ -194,6 +209,26 @@ class StationController(Node):
         self.imu_data_sub = self.create_subscription(
             Imu, IMU_DATA_EKF_TOPIC, self.imu_data_cb,
             QoSProfile(depth=10))
+        self.odom_sub = self.create_subscription(
+            Odometry, '/odom', self.odom_cb, QoSProfile(depth=10))
+        self.ack_sub = self.create_subscription(
+            String, ACK_TOPIC, self.policy_ack_cb, QoSProfile(depth=10))
+        self.policy_pub = self.create_publisher(
+            String, POLICY_TOPIC, QoSProfile(depth=10))
+        self.imu_bridge = ImuPolicyBridge()
+        self.imu_calibrate_client = self.create_client(
+            Trigger, '/imu_bias/calibrate')
+        self.imu_cancel_client = self.create_client(
+            Trigger, '/imu_bias/cancel')
+        self.create_service(
+            Trigger, '~/imu/calibrate', self.on_imu_calibrate)
+        self.create_service(
+            Trigger, '~/imu/cancel', self.on_imu_cancel)
+        self.create_service(
+            Trigger, '~/imu/residual_allow', self.on_residual_allow)
+        self.create_service(
+            Trigger, '~/imu/residual_revoke', self.on_residual_revoke)
+        self.create_timer(0.2, self._publish_imu_policy)
         self.imu_health = BiasHealthMonitor()
         self.initial_pose_pub = self.create_publisher(
             PoseWithCovarianceStamped, '/initialpose', 10)
@@ -248,8 +283,16 @@ class StationController(Node):
         self.last_amcl_mono = 0.0
         self.initial_pose_sent_at = 0.0
         self.mission_id = None
+        self.mission_kind = None
         self.site_store = None
         self.pending_start = None
+        self._stop = None
+        self._odom_vx = 0.0
+        self._odom_vy = 0.0
+        self._odom_wz = 0.0
+        self._odom_mono = 0.0
+        self._activity_released = False
+        self._policy_conflict_reported = False
 
         if enable_keyboard:
             threading.Thread(target=self.keyboard_loop, daemon=True).start()
@@ -366,7 +409,7 @@ class StationController(Node):
 
         twist = Twist()
         twist.linear.x, twist.angular.z = velocity
-        self.cmd_pub.publish(twist)
+        self.publish_motion(twist)
 
     def keyboard_loop(self):
         while self.running:
@@ -408,20 +451,36 @@ class StationController(Node):
 
     def _process_commands(self, normal_limit=None):
         for action, value in self._next_command_batch(normal_limit):
-            if action == 'navigate':
+            if action.startswith('docking_') and getattr(self, 'docking', None):
+                self.docking.command(action, value)
+            elif action == 'navigate':
                 self.start_nav(value)
             elif action == 'route':
                 self.start_route(value)
             elif action == 'fine':
-                if self.estop_active:
-                    self._warn('急停锁定中，不能进入精停')
-                elif self.state in ('COARSE', 'FINE', 'CANCELING'):
-                    self._warn(f'当前状态为 {self.state}，不能进入精停')
-                else:
-                    self._info('跳过粗导航，直接切精停')
-                    self._enter_fine()
+                # P3: the legacy top-bar entry is retired; the docking debug
+                # page drives the same runtime with its own guards.
+                self._warn(
+                    '旧"直接精停"入口已停用：请使用「精确停靠调试」页，'
+                    '或在任务里选择 NAV_DOCK（当前未开放）')
             elif action == 'cancel':
-                self.cancel_current_task()
+                self.cancel_current_task(value)
+            elif action == 'imu_calibrate':
+                ok, message = self._begin_imu_calibration()
+                if not ok:
+                    self._warn(f'校准未开始: {message}')
+            elif action == 'imu_cancel':
+                self.imu_bridge.cancel_calibration()
+                self._call_imu_service(self.imu_cancel_client, '取消校准')
+                self._release_calibration_activity()
+            elif action == 'imu_residual_allow':
+                ok, message = self.imu_bridge.allow_residual()
+                if ok:
+                    self._info(message)
+                else:
+                    self._warn(f'残差学习未授权: {message}')
+            elif action == 'imu_residual_revoke':
+                self.imu_bridge.revoke_residual()
             elif action == 'estop':
                 self.emergency_stop()
             elif action == 'reset_estop':
@@ -450,7 +509,7 @@ class StationController(Node):
         if self._web_teleop_claimed():
             self._warn('手动驾驶占用控制权，不能启动导航')
             return False
-        if self.state in ('COARSE', 'FINE', 'CANCELING'):
+        if self.state in ACTIVE_MOTION_STATES:
             self._warn(f'当前状态为 {self.state}，请先取消或等待任务结束')
             return False
 
@@ -513,25 +572,50 @@ class StationController(Node):
             return None, str(error)
         return pose, None
 
-    def _queue_start(self, kind, route, mission_id=None):
-        """Accept a start request and wait (across ticks) for a live map pose.
+    def _queue_start(self, kind, route, mission_id=None, mission_kind=None):
+        """Accept one start request and prepare it without losing the old one.
 
-        Right after a localization restart AMCL has no pose yet, and the TF
-        buffer can still hold the previous AMCL's ``map -> odom_combined``
-        chain.  A single lookup then fails with tf2's "extrapolation into the
-        past" text, which is useless to the operator.  Waiting a few ticks lets
-        the fresh AMCL settle, and the timeout message says what to do instead.
+        P2: a second request never overwrites a pending start.  It is closed
+        with a real reason instead, so no mission can stay ACCEPTED forever.
         """
+
+        if self.pending_start is not None or self.state in ACTIVE_MOTION_STATES:
+            message = '已有任务在准备或执行，本次请求未启动'
+            self._warn(message)
+            if mission_id:
+                self._write_mission_state(
+                    mission_id, 'FAILED', message,
+                    reason_code='TASK_BUSY', phase='PRECHECK')
+            return False
+        if self.estop_active:
+            self._warn('急停锁定中，任务未启动')
+            if mission_id:
+                self._write_mission_state(
+                    mission_id, 'FAILED', '急停锁定中，任务未启动',
+                    reason_code='ESTOP', phase='PRECHECK')
+            return False
         self.pending_start = {
             'kind': kind,
             'route': route,
             'mission_id': mission_id,
+            'mission_kind': mission_kind,
             'deadline': time.monotonic() + POSE_WAIT_SECONDS,
+            'healthy_since': None,
         }
+        self.state = 'PREPARING'
+        self.imu_bridge.begin_freeze()
+        if mission_id and self.site_store is not None:
+            try:
+                self.site_store.update_mission_state(
+                    str(mission_id), 'PREPARING',
+                    actor='station_controller', phase='PREPARING')
+            except Exception as error:
+                self._warn(f'任务准备状态写回失败: {error}')
         self._info(
             f'{kind == "mission" and "任务" or "路线"}已接受，'
-            f'等待 map 定位就绪（最多 {POSE_WAIT_SECONDS:.0f}s）…')
+            f'等待定位与传感器健康（最多 {POSE_WAIT_SECONDS:.0f}s）…')
         self._poll_pending_start()
+        return True
 
     def _poll_pending_start(self):
         pending = self.pending_start
@@ -540,20 +624,23 @@ class StationController(Node):
         if self.estop_active or self._web_teleop_claimed():
             self._drop_pending_start('启动被中断（急停或手动驾驶占用）')
             return
-        if self.state in ('COARSE', 'FINE', 'CANCELING'):
-            return
         now_mono = time.monotonic()
-        health = self.imu_health.snapshot(now_mono)
-        if not health.task_healthy:
+        healthy, reason = self._prepare_health(now_mono)
+        if not healthy:
+            pending['healthy_since'] = None
             if now_mono >= pending['deadline']:
-                self._drop_pending_start(
-                    'IMU 去偏数据未就绪，任务未启动。请保持车辆静止并执行 '
-                    'IMU 校准（/imu_bias/calibrate），或检查 imu_bias_filter。'
-                    f' [{self.imu_health.describe(now_mono)}]')
+                self._drop_pending_start(reason)
+            return
+        if pending['healthy_since'] is None:
+            pending['healthy_since'] = now_mono
+            self._info('启动条件已满足，保持 1 秒后开始')
+            return
+        if now_mono - pending['healthy_since'] < PREPARE_HEALTHY_SECONDS:
             return
         pose, error = self._try_lookup_pose()
         if pose is None:
-            if time.monotonic() >= pending['deadline']:
+            pending['healthy_since'] = None
+            if now_mono >= pending['deadline']:
                 self._drop_pending_start(
                     '定位还没就绪（map→base_footprint 不可用）。'
                     '请在拓扑页重新「设置初始位姿」，等出现 AMCL 位姿后再启动。'
@@ -567,41 +654,91 @@ class StationController(Node):
             message = (f'车辆距起点 {distance:.2f}m 超过 '
                        f'{MISSION_START_TOLERANCE:.2f}m 容差')
             self._warn(f'任务未启动，{message}')
-            self._fail_pending_mission(pending, message)
+            self._fail_pending_mission(
+                pending, message, reason_code='START_POSE_TOO_FAR')
             return
         if pending['kind'] == 'mission':
             if not self._start_route_data(
                     route, source_label='拓扑任务',
-                    mission_id=pending['mission_id']):
-                self._fail_pending_mission(pending, '路线启动失败')
+                    mission_id=pending['mission_id'],
+                    mission_kind=pending.get('mission_kind')):
+                self._fail_pending_mission(
+                    pending, '路线启动失败', reason_code='ROUTE_START_FAILED')
                 return
-            try:
-                self.site_store.update_mission_state(
-                    pending['mission_id'], 'RUNNING',
-                    actor='station_controller')
-            except Exception as error:
-                self._warn(f'任务已启动但状态写回失败: {error}')
+            if self.site_store is not None:
+                try:
+                    self.site_store.update_mission_state(
+                        str(pending['mission_id']), 'RUNNING',
+                        actor='station_controller', phase='NAVIGATING',
+                        expected='PREPARING')
+                except Exception as error:
+                    # The mission must not keep moving if RUNNING cannot be
+                    # persisted: fail it and stop holding the slot.
+                    self._error(f'任务 RUNNING 写回失败，任务停止: {error}')
+                    self._abort_route(
+                        '无法持久化 RUNNING 状态，任务已停止')
+                    return
             return
         self._start_route_data(route, source_label='路径点导航')
+
+    def _prepare_health(self, now_mono):
+        """Return ``(healthy, reason)`` for the short-lived start conditions."""
+
+        health = self.imu_health.snapshot(now_mono)
+        if not health.task_healthy:
+            return False, (
+                'IMU 去偏数据未就绪，任务未启动。请保持车辆静止并执行 IMU 校准'
+                f' [{self.imu_health.describe(now_mono)}]')
+        if self.last_scan is None or (
+                now_mono - self.last_scan_mono > 0.75):
+            return False, '雷达数据不可用或已过期，任务未启动'
+        freeze = self.imu_bridge.freeze_status()
+        if self._policy_conflict_reported:
+            return False, '检测到多个策略发布者，任务未启动'
+        if freeze == 'TIMEOUT':
+            return False, 'IMU 偏置冻结未确认（IMU_FREEZE_ACK_TIMEOUT），任务未启动'
+        if freeze != 'CONFIRMED':
+            return False, '等待 IMU 偏置冻结确认…'
+        return True, ''
 
     def _drop_pending_start(self, message):
         pending = self.pending_start
         self.pending_start = None
         self._warn(message)
         if pending is not None:
-            self._fail_pending_mission(pending, message)
+            code = 'PREPARE_TIMEOUT'
+            if 'IMU 偏置冻结' in message:
+                code = 'IMU_FREEZE_ACK_TIMEOUT'
+            elif 'IMU' in message:
+                code = 'IMU_NOT_CALIBRATED'
+            elif '定位' in message or 'TF' in message:
+                code = 'TF_STALE'
+            elif '雷达' in message:
+                code = 'SCAN_STALE'
+            elif '急停' in message or '手动' in message:
+                code = 'ESTOP'
+            self._fail_pending_mission(pending, message, reason_code=code)
+            if self.state == 'PREPARING':
+                self.state = 'IDLE'
+                self.target_station = None
 
-    def _fail_pending_mission(self, pending, message):
-        self._set_pending_mission_state(pending, 'FAILED', message)
+    def _fail_pending_mission(self, pending, message, reason_code=''):
+        self._set_pending_mission_state(
+            pending, 'FAILED', message, reason_code=reason_code,
+            phase='PRECHECK')
 
-    def _set_pending_mission_state(self, pending, state, message):
+    def _set_pending_mission_state(self, pending, state, message,
+                                   reason_code='', phase=''):
         mission_id = pending.get('mission_id')
         if not mission_id or self.site_store is None:
             return
         try:
             self.site_store.update_mission_state(
                 str(mission_id), state,
-                actor='station_controller', message=message)
+                actor='station_controller', message=message,
+                reason_code=reason_code or None, phase=phase or None)
+            self.site_store.release_activity(
+                str(mission_id), reason=state.lower())
         except Exception as error:
             self._warn(f'任务状态写回失败: {error}')
 
@@ -629,6 +766,304 @@ class StationController(Node):
 
     def imu_data_cb(self, _message):
         self.imu_health.on_imu(time.monotonic())
+
+    def odom_cb(self, message):
+        twist = message.twist.twist
+        self._odom_vx = float(twist.linear.x)
+        self._odom_vy = float(twist.linear.y)
+        self._odom_wz = float(twist.angular.z)
+        self._odom_mono = time.monotonic()
+
+    # ------------------------------------------------------------------
+    # Motion output and stop confirmation (P2)
+    # ------------------------------------------------------------------
+    def publish_motion(self, twist):
+        """The single non-zero velocity exit of this controller.
+
+        Every internal producer (route pilot, fine docking, teleop) goes through
+        here, so ownership, finiteness and estop are checked in one place.  The
+        permission side (IMU frozen, generation) is enforced by the callers that
+        own the task; this method is the last line of defence.
+        """
+
+        if self.estop_active:
+            self._publish_zero()
+            return False
+        if not all(math.isfinite(value) for value in (
+                twist.linear.x, twist.linear.y, twist.linear.z,
+                twist.angular.x, twist.angular.y, twist.angular.z)):
+            self._warn('拒绝非有限速度指令')
+            self._publish_zero()
+            return False
+        self.cmd_pub.publish(twist)
+        return True
+
+    def _publish_zero(self):
+        self.cmd_pub.publish(Twist())
+
+    # ------------------------------------------------------------------
+    # IMU permit channel (P2-B2)
+    # ------------------------------------------------------------------
+    def _motion_state_name(self):
+        if self.estop_active or self.state == 'ESTOP':
+            return 'ESTOP'
+        if self.state == 'FAULT':
+            return 'FAULT'
+        if self.state in ('STOPPING', 'CANCELING'):
+            return 'STOPPING'
+        if self.state == 'PREPARING':
+            return 'PREPARING'
+        if self.state == 'COARSE':
+            return 'NAVIGATING'
+        if self.state == 'FINE':
+            return 'DOCKING'
+        if self.state == 'DOCKED':
+            return 'DOCKED'
+        if self.imu_bridge.mode == 'CALIBRATING':
+            return 'CALIBRATING'
+        return 'IDLE'
+
+    def _publish_imu_policy(self):
+        """Publish the 5 Hz permission channel this controller now owns."""
+
+        self._policy_tick = getattr(self, '_policy_tick', 0) + 1
+        if self._policy_tick % 5 == 0:
+            try:
+                extra = self.count_publishers(POLICY_TOPIC)
+            except Exception:
+                extra = 1
+            if extra > 1:
+                if not self._policy_conflict_reported:
+                    self._policy_conflict_reported = True
+                    self._error(
+                        f'检测到 {extra} 个 {POLICY_TOPIC} 发布者：请停止 '
+                        'motion_policy_node，否则去偏节点会拒绝授权')
+            elif self._policy_conflict_reported:
+                self._policy_conflict_reported = False
+                self._info('策略发布者冲突已解除')
+        policy = self.imu_bridge.next_policy(self._motion_state_name())
+        message = String()
+        message.data = policy.to_json()
+        self.policy_pub.publish(message)
+        self._advance_imu_calibration()
+
+    def _advance_imu_calibration(self):
+        bridge = self.imu_bridge
+        status = bridge.calibration_status()
+        if status == 'READY':
+            self._finish_imu_calibration('IMU 校准完成', ok=True)
+            return
+        if status in ('REJECTED', 'TIMEOUT'):
+            self._finish_imu_calibration(
+                f'IMU 校准未完成（{status}）', ok=False)
+            return
+        if bridge.mode != 'CALIBRATING' or bridge.armed:
+            return
+        ack = bridge.last_ack
+        if ack is None or not bridge.ack_fresh():
+            return
+        if ack.calibration_request_id != bridge.request_id:
+            return
+        self._call_imu_service(self.imu_calibrate_client, '校准')
+        bridge.mark_armed()
+
+    def _call_imu_service(self, client, label):
+        if not client.service_is_ready():
+            self._warn(f'{label}服务不可用')
+            return None
+        future = client.call_async(Trigger.Request())
+        future.add_done_callback(
+            lambda result, name=label: self._imu_service_done(result, name))
+        return future
+
+    def _imu_service_done(self, future, label):
+        try:
+            response = future.result()
+        except Exception as error:
+            self._warn(f'{label}调用失败: {error}')
+            return
+        if not response.success:
+            self._warn(f'{label}未执行: {response.message}')
+        else:
+            self._info(f'{label}: {response.message}')
+
+    def _finish_imu_calibration(self, message, ok):
+        if ok:
+            self.imu_bridge.complete_calibration()
+            self._info(message)
+        else:
+            self.imu_bridge.fail_calibration(message)
+            self._warn(message)
+        self._release_calibration_activity()
+
+    def _release_calibration_activity(self):
+        if self.site_store is None:
+            return
+        try:
+            self.site_store.release_activity(reason='calibration_finished')
+        except Exception:
+            pass
+
+    def policy_ack_cb(self, message):
+        try:
+            ack = parse_ack(message.data, time.monotonic())
+        except ProtocolError as error:
+            self._warn(f'忽略无效 IMU ack: {error}')
+            return
+        self.imu_bridge.on_ack(ack)
+
+    def _begin_imu_calibration(self):
+        if self.estop_active:
+            return False, '急停锁定中，不能校准'
+        if self.state not in ('IDLE', 'DOCKED'):
+            return False, f'当前状态为 {self.state}，不能校准'
+        ok, message, request_id = self.imu_bridge.request_calibration()
+        if not ok:
+            return False, message
+        if self.site_store is not None:
+            try:
+                self.site_store.claim_activity(
+                    'calibration', request_id, self.imu_bridge.session)
+            except Exception as error:
+                self.imu_bridge.cancel_calibration()
+                return False, f'活动槽被占用，不能校准: {error}'
+        self._info(f'{message} request={request_id}')
+        return True, f'{message} request={request_id}'
+
+    def on_imu_calibrate(self, request, response):
+        del request
+        ok, message = self._begin_imu_calibration()
+        response.success = ok
+        response.message = message
+        return response
+
+    def on_imu_cancel(self, request, response):
+        del request
+        was = self.imu_bridge.cancel_calibration()
+        self._call_imu_service(self.imu_cancel_client, '取消校准')
+        self._release_calibration_activity()
+        response.success = True
+        response.message = '已中止本次校准' if was else '当前没有进行中的校准'
+        return response
+
+    def on_residual_allow(self, request, response):
+        del request
+        if self.state not in ('IDLE', 'DOCKED') or self.pending_start is not None:
+            response.success = False
+            response.message = f'当前状态为 {self.state}，不能允许残差学习'
+            return response
+        ok, message = self.imu_bridge.allow_residual()
+        response.success = ok
+        response.message = message
+        if ok:
+            self._info(message)
+        return response
+
+    def on_residual_revoke(self, request, response):
+        del request
+        was = self.imu_bridge.revoke_residual()
+        response.success = True
+        response.message = ('残差学习授权已撤销' if was else '当前没有生效的授权')
+        return response
+
+    def _odom_fresh(self, now):
+        return (self._odom_mono > 0.0
+                and now - self._odom_mono <= ODOM_STALE_SECONDS)
+
+    def begin_stop(self, kind, ident, final_state, message='',
+                   reason_code='', phase='', callback=None):
+        """Hold zero velocity until the robot is provably stopped.
+
+        The terminal state is written only after this completes.  If the robot
+        cannot be confirmed stopped within the timeout the controller reports
+        FAULT and keeps the motion suppression instead of pretending to be idle.
+        """
+
+        now = time.monotonic()
+        self._stop = {
+            'kind': kind,
+            'ident': ident,
+            'final_state': final_state,
+            'message': message,
+            'reason_code': reason_code,
+            'phase': phase,
+            'started': now,
+            'still_since': None,
+            'callback': callback,
+        }
+        self.state = 'STOPPING'
+        self._publish_zero()
+
+    def _tick_stop(self):
+        stop = self._stop
+        if stop is None:
+            self.state = 'IDLE'
+            return
+        now = time.monotonic()
+        self._publish_zero()
+        fresh = self._odom_fresh(now)
+        quiet = (
+            fresh
+            and abs(self._odom_vx) <= STOP_LINEAR_LIMIT
+            and abs(self._odom_vy) <= STOP_LINEAR_LIMIT
+            and abs(self._odom_wz) <= STOP_ANGULAR_LIMIT)
+        if quiet:
+            if stop['still_since'] is None:
+                stop['still_since'] = now
+            if now - stop['still_since'] >= STOP_HOLD_SECONDS:
+                self._finish_stop(confirmed=True)
+                return
+        else:
+            stop['still_since'] = None
+        if now - stop['started'] > STOP_TIMEOUT_SECONDS:
+            self._finish_stop(confirmed=False)
+
+    def _finish_stop(self, confirmed):
+        stop = self._stop
+        self._stop = None
+        if stop is None:
+            self.state = 'ESTOP' if self.estop_active else 'IDLE'
+            return
+        kind = stop['kind']
+        if not confirmed:
+            if kind == 'mission' and stop['ident'] and self.site_store:
+                self._write_mission_state(
+                    stop['ident'], 'FAILED',
+                    '未能确认停车（STOP_NOT_CONFIRMED）',
+                    reason_code='STOP_NOT_CONFIRMED', phase='STOPPING')
+            self._clear_route()
+            self.state = 'ESTOP' if self.estop_active else 'FAULT'
+            self._error('停车未确认：保持零速并进入 FAULT')
+            return
+        if kind == 'mission' and stop['ident'] and self.site_store:
+            self._write_mission_state(
+                stop['ident'], stop['final_state'], stop['message'],
+                reason_code=stop['reason_code'], phase=stop['phase'])
+        self._clear_route()
+        self.state = 'ESTOP' if self.estop_active else 'IDLE'
+        if not self.estop_active:
+            self.target_station = None
+        self._info(stop['message'] or f'停车已确认（{stop["final_state"]}）')
+        callback = stop.get('callback')
+        if callback is not None and not self.estop_active:
+            callback()
+
+    def _write_mission_state(self, mission_id, state, message='',
+                             reason_code='', phase=''):
+        if self.site_store is None or not mission_id:
+            return
+        try:
+            self.site_store.update_mission_state(
+                str(mission_id), state, actor='station_controller',
+                message=message or None, reason_code=reason_code or None,
+                phase=phase or None)
+        except Exception as error:
+            self._warn(f'任务状态写回失败: {error}')
+        try:
+            self.site_store.release_activity(
+                str(mission_id), reason=state.lower())
+        except Exception as error:
+            self._warn(f'活动槽释放失败: {error}')
 
     def set_initial_pose(self, value):
         if self.estop_active:
@@ -771,7 +1206,7 @@ class StationController(Node):
         if self._web_teleop_claimed():
             self._warn('手动驾驶占用控制权，不能启动路线')
             return False
-        if self.state in ('COARSE', 'FINE', 'CANCELING'):
+        if self.state in ACTIVE_MOTION_STATES:
             self._warn(f'当前状态为 {self.state}，请先取消或等待任务结束')
             return False
         if self.last_scan is None or time.monotonic() - self.last_scan_mono > 0.75:
@@ -790,27 +1225,39 @@ class StationController(Node):
         self._queue_start('route', route)
         return True
 
+    def _reject_mission(self, mission_id, message, reason_code):
+        """Close a mission that cannot run, so it never stays ACCEPTED."""
+
+        self._warn(message)
+        self._write_mission_state(
+            mission_id, 'FAILED', message,
+            reason_code=reason_code, phase='PRECHECK')
+        return False
+
     def start_mission(self, mission_id):
         if self.estop_active:
-            self._warn('急停锁定中，请先复位')
-            return False
+            return self._reject_mission(
+                mission_id, '急停锁定中，任务未启动', 'ESTOP')
         if self._web_teleop_claimed():
-            self._warn('手动驾驶占用控制权，不能启动任务')
-            return False
-        if self.state in ('COARSE', 'FINE', 'CANCELING'):
-            self._warn(f'当前状态为 {self.state}，请先取消或等待任务结束')
-            return False
+            return self._reject_mission(
+                mission_id, '手动驾驶占用控制权，任务未启动',
+                'CONTROL_SOURCE_CONFLICT')
+        if self.state in ACTIVE_MOTION_STATES:
+            return self._reject_mission(
+                mission_id,
+                f'当前状态为 {self.state}，任务未启动', 'TASK_BUSY')
         if self.last_scan is None or time.monotonic() - self.last_scan_mono > 0.75:
-            self._warn('任务未启动，雷达数据不可用或已过期')
-            return False
+            return self._reject_mission(
+                mission_id, '雷达数据不可用或已过期，任务未启动',
+                'SCAN_STALE')
         if self.site_store is None:
-            self._warn('任务未启动，数据存储未就绪')
-            return False
+            return self._reject_mission(
+                mission_id, '数据存储未就绪，任务未启动', 'STORE_UNAVAILABLE')
         try:
             mission = self.site_store.get_mission(str(mission_id))
         except Exception as error:
-            self._warn(f'任务未启动，读取任务失败: {error}')
-            return False
+            return self._reject_mission(
+                mission_id, f'读取任务失败: {error}', 'MISSION_NOT_FOUND')
         if mission.get('state') != 'ACCEPTED':
             self._warn(f'任务状态为 {mission.get("state")}，不能启动')
             return False
@@ -818,14 +1265,15 @@ class StationController(Node):
         if active is None or (
                 mission['map_id'] != active['id']
                 or mission['map_revision'] != active['revision']):
-            self._warn('任务地图与活动地图不一致')
-            return False
+            return self._reject_mission(
+                mission_id, '任务地图与活动地图不一致', 'MAP_REVISION_STALE')
         try:
             graph = self.site_store.get_graph(
                 active['id'], active['revision'])
             if graph.graph_revision != mission['graph_revision']:
-                self._warn('任务图 revision 已过期，请重新规划')
-                return False
+                return self._reject_mission(
+                    mission_id, '任务图 revision 已过期，请重新规划',
+                    'MAP_REVISION_STALE')
             route_data = mission.get('route') or {}
             if hash_route_payload(route_data) != mission.get('route_hash'):
                 raise ValueError('任务路线 hash 不一致')
@@ -848,17 +1296,21 @@ class StationController(Node):
                 dock_distance=route_data.get('dock_distance'),
             )
         except (KeyError, TypeError, ValueError) as error:
-            self._warn(f'任务快照无效: {error}')
-            return False
+            return self._reject_mission(
+                mission_id, f'任务快照无效: {error}',
+                'MISSION_SNAPSHOT_INVALID')
 
-        self._queue_start('mission', route, mission_id=str(mission_id))
+        self._queue_start(
+            'mission', route, mission_id=str(mission_id),
+            mission_kind=mission.get('kind'))
         return True
 
     def _start_route_data(self, route, source_label='路径点导航',
-                          mission_id=None):
+                          mission_id=None, mission_kind=None):
         self._reset_fine_tracking()
         self.goal_generations.invalidate()
         self.mission_id = mission_id
+        self.mission_kind = mission_kind
         self.route = route
         self.pilot = WaypointPilot(route.points)
         self.route_name = route.name
@@ -886,38 +1338,59 @@ class StationController(Node):
         self.route_last_pose_mono = 0.0
         self.route_blocked = False
         self.mission_id = None
+        self.mission_kind = None
 
-    def _finish_mission(self, state, message=None):
+    def _finish_mission(self, state, message=None, reason_code='',
+                        phase=''):
+        """Write a terminal state for the current mission and free the slot."""
+
         mission_id = self.mission_id
         self.mission_id = None
-        if mission_id is None or self.site_store is None:
+        if mission_id is None:
             return
-        try:
-            self.site_store.update_mission_state(
-                mission_id, state, actor='station_controller',
-                message=message)
-        except Exception as error:
-            self._warn(f'任务状态写回失败: {error}')
+        self._write_mission_state(
+            mission_id, state, message or '',
+            reason_code=reason_code, phase=phase or state)
 
-    def _abort_route(self, message):
+    def _abort_route(self, message, reason_code=''):
+        """Stop first; the FAILED state is written after the stop is proven."""
+
         if self.pilot is not None and self.pilot.active:
             self.pilot.cancel()
-        self._finish_mission('FAILED', message)
-        self.cmd_pub.publish(Twist())
-        self._clear_route()
-        self.state = 'ESTOP' if self.estop_active else 'IDLE'
-        if not self.estop_active:
-            self.target_station = None
         self._warn(message)
+        mission_id = self.mission_id
+        self.begin_stop(
+            'mission' if mission_id else 'route',
+            mission_id, 'FAILED', message,
+            reason_code=reason_code, phase='STOPPING')
 
-    def _complete_coarse(self, station):
+    def _complete_coarse(self, station, mission_kind=None):
+        """Finish the coarse phase according to the task kind (P3).
+
+        ``NAV_ONLY`` is complete on arrival + confirmed stop.  ``NAV_DOCK`` keeps
+        the mission RUNNING and hands over to the docking runtime.  Plain route
+        files no longer start an unguarded visual approach: the docking debug
+        page is the only manual entry, and automatic docking stays closed until
+        the capture zone is measured.
+        """
+
+        kind = mission_kind or self.mission_kind or ''
         mode = self.effective_dock_mode(station) if station else 'aruco'
-        if mode == 'nav':
-            self.state = 'DOCKED'
-            self._info('粗导航完成：本站按 nav 模式直接到站，不做视觉精停')
+        self.mission_kind = None
+        if kind == 'NAV_DOCK':
+            if self._enter_fine():
+                self._info('导航完成，进入视觉精停（NAV_DOCK）')
+            else:
+                self._warn('精停条件不满足，车辆保持到达位置')
+                self.state = 'DOCKED'
+            return
+        self.state = 'DOCKED'
+        if kind == 'NAV_ONLY':
+            self._info('到达并停稳：导航任务完成（未做视觉精停）')
+        elif mode == 'nav':
+            self._info('粗导航完成：本站按 nav 模式直接到站')
         else:
-            self._info('粗导航完成，切换视觉精停')
-            self._enter_fine()
+            self._info('到达并停稳；自动视觉精停未启用，需要时请用精停调试页')
 
     def _spin_route(self):
         if self.pilot is None or not self.pilot.active or self.state != 'COARSE':
@@ -925,7 +1398,7 @@ class StationController(Node):
         now_mono = time.monotonic()
         health = self.imu_health.snapshot(now_mono)
         if not health.task_healthy:
-            self.cmd_pub.publish(Twist())
+            self._publish_zero()
             self._abort_route(
                 '路线停止，IMU 去偏数据失效: '
                 f'{self.imu_health.describe(now_mono)}')
@@ -938,14 +1411,14 @@ class StationController(Node):
             if stamp_age > 0.75 or stamp_age < -0.25:
                 raise RuntimeError(f'定位时间戳异常: {stamp_age:.3f}s')
         except Exception as error:
-            self.cmd_pub.publish(Twist())
+            self._publish_zero()
             if now_mono - self.route_last_pose_mono > 0.5:
                 self._abort_route(f'路线停止，定位丢失或过期: {error}')
             return
 
         blocked, reason = self._route_scan_blocked()
         if blocked:
-            self.cmd_pub.publish(Twist())
+            self._publish_zero()
             self.route_phase = 'BLOCKED'
             if not self.route_blocked:
                 self._warn(f'路线暂停: {reason}')
@@ -961,23 +1434,36 @@ class StationController(Node):
         twist = Twist()
         twist.linear.x = output.linear
         twist.angular.z = output.angular
-        self.cmd_pub.publish(twist)
+        self.publish_motion(twist)
         if output.event and output.message:
             self._info(output.message)
 
         if output.state == PilotState.SUCCEEDED:
             station = self._route_station()
-            self._finish_mission('SUCCEEDED')
-            self._clear_route()
-            self._complete_coarse(station)
+            mission_id = self.mission_id
+            kind = self.mission_kind
+            if kind == 'NAV_DOCK':
+                final_state = 'RUNNING'
+                message = '到达目标点，停车确认后进入视觉精停'
+            elif mission_id:
+                final_state = 'SUCCEEDED'
+                message = '到达目标点并停车确认，导航任务完成'
+            else:
+                final_state = 'SUCCEEDED'
+                message = '到达目标点，停车确认后进入到站流程'
+            self.begin_stop(
+                'mission' if mission_id else 'route', mission_id,
+                final_state, message,
+                phase='ARRIVED',
+                callback=lambda: self._complete_coarse(station, kind))
         elif output.state in (PilotState.FAILED, PilotState.CANCELED):
             message = output.message or '路线已取消'
             terminal = ('CANCELED' if output.state == PilotState.CANCELED
                         else 'FAILED')
-            self._finish_mission(terminal, message)
-            self._clear_route()
-            self.state = 'IDLE'
-            self.target_station = None
+            self.begin_stop(
+                'mission' if self.mission_id else 'route', self.mission_id,
+                terminal, message,
+                reason_code='ROUTE_' + terminal, phase='NAVIGATING')
             self._warn(message)
 
     def _goal_cb(self, future, generation):
@@ -1049,57 +1535,82 @@ class StationController(Node):
             return
         self.cancel_future = self.goal_handle.cancel_goal_async()
 
-    def cancel_current_task(self):
-        self.cmd_pub.publish(Twist())
-        self._reset_fine_tracking()
-        if self.pending_start is not None:
-            pending = self.pending_start
-            self.pending_start = None
-            self._set_pending_mission_state(pending, 'CANCELED', '等待定位期间被取消')
-            self._info('已取消等待中的启动请求')
-            return
-        route_active = self.pilot is not None
-        if route_active:
-            self.pilot.cancel()
-            self._finish_mission('CANCELED', '任务已取消')
-            self._clear_route()
+    def cancel_current_task(self, mission_id=None):
+        """Cancel the identified task only (P2).
 
+        ``mission_id`` comes from the HTTP layer.  A request for a different
+        mission is ignored instead of silently aborting the running one.
+        """
+
+        requested = str(mission_id) if mission_id else ''
+        pending = self.pending_start
+        if requested and pending is not None:
+            owned = pending.get('mission_id')
+            if owned and str(owned) != requested:
+                self._warn('取消请求与等待中的任务不匹配，已忽略')
+                return False
+        elif requested and pending is None:
+            current = self.mission_id
+            if current is None or str(current) != requested:
+                self._warn('取消请求与当前任务不匹配，已忽略')
+                return False
+        self._reset_fine_tracking()
+        if pending is not None:
+            self.pending_start = None
+            self._set_pending_mission_state(
+                pending, 'CANCELED', '等待启动期间被取消',
+                reason_code='OPERATOR_CANCEL', phase='PRECHECK')
+            self.state = 'IDLE'
+            self.target_station = None
+            self._info('已取消等待中的启动请求')
+            return True
         if self.estop_active:
             self._request_goal_cancel()
             self.state = 'ESTOP'
             self._warn('任务已取消，急停保持锁定')
-            return
-        if route_active:
-            self.state = 'IDLE'
-            self.target_station = None
-            self._info('路径点任务已取消')
-            return
-
+            return True
+        route_active = self.pilot is not None
+        if route_active or self.mission_id:
+            if route_active:
+                self.pilot.cancel()
+            self.begin_stop(
+                'mission' if self.mission_id else 'route',
+                self.mission_id, 'CANCELED', '任务已取消',
+                reason_code='OPERATOR_CANCEL', phase='STOPPING')
+            return True
         if self.state == 'COARSE':
             self.state = 'CANCELING'
             self._request_goal_cancel()
             self._info('正在取消导航任务')
-            return
-
+            return True
         self.state = 'IDLE'
         self.target_station = None
+        self._publish_zero()
         self._info('当前任务已取消')
+        return True
 
     def emergency_stop(self):
         self.goal_generations.invalidate()
         if self.web_teleop_manager is not None:
             self.web_teleop_manager.revoke('estop_active')
+        self.imu_bridge.cancel_calibration()
+        self.imu_bridge.revoke_residual()
         if self.pending_start is not None:
             pending = self.pending_start
             self.pending_start = None
-            self._set_pending_mission_state(pending, 'FAILED', '急停触发')
+            self._set_pending_mission_state(
+                pending, 'FAILED', '急停触发',
+                reason_code='ESTOP', phase='PRECHECK')
         if self.pilot is not None:
             self.pilot.cancel()
-            self._finish_mission('FAILED', '急停触发')
+        if self.mission_id:
+            self._finish_mission(
+                'FAILED', '急停触发', reason_code='ESTOP', phase='ESTOP')
             self._clear_route()
         self.estop_active = True
         self.state = 'ESTOP'
-        self.cmd_pub.publish(Twist())
+        self._stop = None
+        self._publish_zero()
         self._request_goal_cancel()
         self._reset_fine_tracking()
         self._warn('急停已触发，车辆保持停止')
@@ -1112,10 +1623,12 @@ class StationController(Node):
         self.estop_active = False
         self.state = 'IDLE'
         self.target_station = None
-        self.cmd_pub.publish(Twist())
+        self._publish_zero()
         self._info('急停已复位，可以接收新任务')
 
     def _reset_fine_tracking(self):
+        if getattr(self, 'docking', None):
+            self.docking.cancel()
         self.marker_distance = 0.0
         self.marker_y = 0.0
         self.marker_visible = False
@@ -1133,14 +1646,14 @@ class StationController(Node):
         if not camera_available:
             self.state = 'IDLE'
             self.target_station = None
-            self.cmd_pub.publish(Twist())
+            self._publish_zero()
             self._error(
                 f'视觉精停未启动：相机图像话题 {CAMERA_IMAGE_TOPIC} 未就绪')
             return False
         if not aruco_available:
             self.state = 'IDLE'
             self.target_station = None
-            self.cmd_pub.publish(Twist())
+            self._publish_zero()
             self._error(
                 f'视觉精停未启动：ArUco 话题 {ARUCO_MARKER_TOPIC} 未就绪')
             return False
@@ -1158,43 +1671,39 @@ class StationController(Node):
         return camera_available, aruco_available
 
     def aruco_cb(self, message):
+        # P3: only the docking runtime may command motion from a marker.  The
+        # legacy in-callback servo is gone so every approach goes through the
+        # same guards (preconditions, envelope, stability, stop).
+        if getattr(self, 'docking', None):
+            self.docking.observe(message)
+            return
         if self.state != 'FINE' or self.estop_active:
             return
-
         self.marker_y = message.pose.position.x
         self.marker_distance = message.pose.position.z
         self.last_marker_time = self.get_clock().now()
         self.marker_visible = True
         self.fine_marker_seen = True
 
-        twist = Twist()
-        distance_valid = np.isfinite(self.marker_distance) and self.marker_distance > 0.0
-        distance_reached = (
-            distance_valid
-            and self.marker_distance <= self.dock_distance + DOCK_DISTANCE_TOLERANCE
-        )
+    def _complete_docking_if_done(self):
+        """A NAV_DOCK mission succeeds only when docked *and* stopped."""
 
-        if distance_reached:
-            self.dock_stable_count += 1
-            self.cmd_pub.publish(twist)
-            if self.dock_stable_count >= DOCK_STABLE_FRAMES:
-                self.state = 'DOCKED'
-                self._info(
-                    f'到站: 距离={self.marker_distance:.3f}m, '
-                    f'横向误差={self.marker_y:.3f}m')
+        if (self.state != 'DOCKED' or not self.mission_id
+                or self.mission_kind != 'NAV_DOCK'):
             return
-
-        self.dock_stable_count = 0
-        if not distance_valid:
-            self.cmd_pub.publish(twist)
+        now = time.monotonic()
+        quiet = (self._odom_fresh(now)
+                 and abs(self._odom_vx) <= STOP_LINEAR_LIMIT
+                 and abs(self._odom_vy) <= STOP_LINEAR_LIMIT
+                 and abs(self._odom_wz) <= STOP_ANGULAR_LIMIT)
+        if not quiet:
+            self._publish_zero()
             return
-
-        distance_error = self.marker_distance - self.dock_distance
-        linear_speed = max(distance_error * LINEAR_GAIN, MIN_LINEAR)
-        twist.linear.x = np.clip(linear_speed, 0.0, MAX_LINEAR)
-        twist.angular.z = np.clip(
-            -self.marker_y * ANGULAR_GAIN, -MAX_ANGULAR, MAX_ANGULAR)
-        self.cmd_pub.publish(twist)
+        self._write_mission_state(
+            self.mission_id, 'SUCCEEDED', '视觉精停完成并停稳',
+            phase='DOCKED')
+        self.mission_id = None
+        self.mission_kind = None
 
     def _slam_pose(self):
         """map -> base_footprint for the mapping page.
@@ -1245,6 +1754,7 @@ class StationController(Node):
 
         return {
             'state': self.state,
+            'docking': self.docking.snapshot() if getattr(self, 'docking', None) else None,
             'target_station': self.target_station,
             'marker_distance': round(self.marker_distance, 3),
             'marker_offset': round(self.marker_y, 3),
@@ -1263,6 +1773,15 @@ class StationController(Node):
             'imu_bias_ready': imu_health.ready,
             'imu_bias_fresh': imu_health.heartbeat_fresh,
             'imu_data_fresh': imu_health.imu_fresh,
+            'imu_freeze_ok': (
+                self.imu_bridge.freeze_status() == 'CONFIRMED'),
+            'imu_bias_state': (
+                None if self.imu_bridge.last_ack is None
+                else self.imu_bridge.last_ack.state),
+            'imu_bias_epoch': (
+                None if self.imu_bridge.last_ack is None
+                else self.imu_bridge.last_ack.bias_epoch),
+            'imu_policy': self.imu_bridge.snapshot(),
             'teleop_output_enabled': bool(
                 self.web_teleop_manager
                 and self.web_teleop_manager.output_enabled),
@@ -1290,6 +1809,8 @@ class StationController(Node):
         }
 
     def spin_once(self):
+        if getattr(self, 'docking', None):
+            self.docking.poll()
         self._process_commands()
         rclpy.spin_once(self, timeout_sec=0.1)
         self._process_commands(normal_limit=0)
@@ -1297,7 +1818,11 @@ class StationController(Node):
 
         if self.estop_active:
             self.pending_start = None
-            self.cmd_pub.publish(Twist())
+            self._publish_zero()
+            return
+
+        if self.state == 'STOPPING':
+            self._tick_stop()
             return
 
         self._poll_pending_start()
@@ -1305,17 +1830,21 @@ class StationController(Node):
         if self.state != 'FINE':
             return
 
+        if getattr(self, 'docking', None) and self.docking.tick():
+            self._complete_docking_if_done()
+            return
+
         marker_age = (self.get_clock().now() - self.last_marker_time).nanoseconds / 1e9
         if marker_age > self.fine_timeout_sec:
             reason = 'ArUco 标记连续丢失' if self.fine_marker_seen else '未检测到 ArUco 标记'
-            self.cmd_pub.publish(Twist())
+            self._publish_zero()
             self.state = 'IDLE'
             self.target_station = None
             self._reset_fine_tracking()
             self._warn(f'{reason}超过 {self.fine_timeout_sec:.1f}s，任务结束')
         elif self.marker_visible and marker_age > self.marker_timeout_sec:
             self.marker_visible = False
-            self.cmd_pub.publish(Twist())
+            self._publish_zero()
             self._warn('ArUco 标记丢失，已停止精停速度输出')
 
     def shutdown(self):
@@ -1327,7 +1856,7 @@ class StationController(Node):
             self.pilot.cancel()
             self._finish_mission('CANCELED', '控制器关闭')
             self._clear_route()
-        self.cmd_pub.publish(Twist())
+        self._publish_zero()
         self._request_goal_cancel()
 
 

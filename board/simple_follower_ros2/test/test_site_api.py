@@ -76,6 +76,9 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
             'amcl_available': True,
             'pose_required': False,
             'pose_confirmed': True,
+            'imu_bias_ready': True,
+            'imu_bias_fresh': True,
+            'imu_data_fresh': True,
         })
         self.arbiter = ControlArbiter()
         self.modes = ModeManager()
@@ -150,7 +153,7 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_mission_create_and_initial_pose(self):
         response = await self.client.post('/api/v1/missions', json={
-            'start_node': 'a', 'goal_node': 'b'})
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
         self.assertEqual(response.status, 202)
         payload = await response.json()
         self.assertEqual(payload['mission']['state'], 'ACCEPTED')
@@ -165,6 +168,54 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
             })
         self.assertEqual(pose.status, 202)
         self.assertEqual(self.command_bus.pending(), 2)
+
+    async def test_motion_readiness_endpoint(self):
+        self.status.update({'amcl_available': True})
+        response = await self.client.get(
+            '/api/v1/motion/readiness?kind=NAV_ONLY')
+        self.assertEqual(response.status, 200)
+        payload = await response.json()
+        self.assertEqual(payload['schema_version'], 2)
+        self.assertEqual(payload['kind'], 'NAV_ONLY')
+        self.assertIsInstance(payload['blockers'], list)
+        self.assertIn('can_start', payload)
+        bad = await self.client.get('/api/v1/motion/readiness?kind=FLY')
+        self.assertEqual(bad.status, 422)
+
+    async def test_motion_readiness_hides_nothing_when_blocked(self):
+        self.status.update({'imu_bias_ready': False, 'lidar_available': False})
+        response = await self.client.get(
+            '/api/v1/motion/readiness?kind=NAV_ONLY')
+        payload = await response.json()
+        codes = [item['code'] for item in payload['blockers']]
+        self.assertFalse(payload['can_start'])
+        self.assertIn('IMU_NOT_CALIBRATED', codes)
+        self.assertIn('SCAN_STALE', codes)
+
+    async def test_mission_without_kind_is_rejected(self):
+        response = await self.client.post('/api/v1/missions', json={
+            'start_node': 'a', 'goal_node': 'b'})
+        self.assertEqual(response.status, 422)
+
+    async def test_imu_calibration_endpoints_require_confirmation(self):
+        bad = await self.client.post('/api/v1/imu/calibration', json={})
+        self.assertEqual(bad.status, 400)
+        ok = await self.client.post('/api/v1/imu/calibration', json={
+            'stationary_confirmed': True, 'request_id': 'r-1'})
+        self.assertEqual(ok.status, 202)
+        cancel = await self.client.post(
+            '/api/v1/imu/calibration/cancel', json={})
+        self.assertEqual(cancel.status, 202)
+        allow = await self.client.post(
+            '/api/v1/imu/residual/allow', json={})
+        self.assertEqual(allow.status, 202)
+        revoke = await self.client.post(
+            '/api/v1/imu/residual/revoke', json={})
+        self.assertEqual(revoke.status, 202)
+        actions = [command.action for command in self.command_bus.drain()]
+        self.assertEqual(actions, [
+            'imu_calibrate', 'imu_cancel',
+            'imu_residual_allow', 'imu_residual_revoke'])
 
     async def test_diagnostics_and_events(self):
         self.store.add_event('info', 'test_event', 'tester')
