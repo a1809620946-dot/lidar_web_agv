@@ -21,10 +21,12 @@
       <button data-wb-tab="mapping" class="is-selected" type="button">建图与地图</button>
       <button data-wb-tab="topology" type="button">拓扑编辑器</button>
       <button data-wb-tab="missions" type="button">任务</button>
+      <button data-wb-tab="docking" type="button">精确停靠调试</button>
       <button data-wb-tab="diagnostics" type="button">诊断</button>
     </nav>
     <p id="wbMessage" class="workbench-message" role="status"></p>
 
+    <section data-wb-panel="docking" class="workbench-panel" hidden></section>
     <section data-wb-panel="mapping" class="workbench-panel">
       <div class="mapping-layout">
         <div class="workbench-card mapping-live-card">
@@ -200,9 +202,24 @@
 
     <section data-wb-panel="missions" class="workbench-panel" hidden>
       <div class="workbench-card">
+        <h3>运动准备</h3>
+        <p id="wbReadinessBadge" class="readiness-badge" data-ready="unknown">未知</p>
+        <ul id="wbReadinessBlockers" class="readiness-list"></ul>
+        <div class="readiness-actions">
+          <button class="compact-button" id="wbImuCalibrate" type="button">确认静止并校准</button>
+          <button class="compact-button" id="wbImuCancel" type="button">取消校准</button>
+          <button class="compact-button" id="wbResidualAllow" type="button">允许残差收敛</button>
+          <button class="compact-button" id="wbResidualRevoke" type="button">撤销残差授权</button>
+        </div>
+      </div>
+      <div class="workbench-card">
         <div class="mission-form">
           <label>起点<select id="wbStartNode"></select></label>
           <label>终点<select id="wbGoalNode"></select></label>
+          <label>类型<select id="wbMissionKind">
+            <option value="NAV_ONLY">仅导航到目标</option>
+            <option value="NAV_DOCK">导航 + 视觉精停</option>
+          </select></label>
           <button class="compact-button primary" id="wbPlanRoute" type="button">预览路线</button>
           <button class="compact-button" id="wbCreateMission" type="button">创建并启动</button>
           <button class="compact-button" id="wbCancelMission" type="button">取消当前任务</button>
@@ -334,6 +351,7 @@
     document.querySelectorAll("[data-wb-panel]").forEach((panel) => {
       panel.hidden = panel.dataset.wbPanel !== tab;
     });
+    window.dispatchEvent(new CustomEvent("s100:workbench-tab", { detail: { tab } }));
     // Refresh on open instead of waiting for the 6 s background poll.
     if (changed) {
       if (tab === "topology") refreshMaps().then(drawGraph);
@@ -2796,19 +2814,76 @@
     }
   });
 
-  el("wbCreateMission").addEventListener("click", async () => {
+  el("wbImuCalibrate").addEventListener("click", async () => {
+    if (!window.confirm("确认车体已完全静止、周围无人？校准期间请勿触碰车辆。")) {
+      return;
+    }
     try {
+      const requestId = (globalThis.crypto?.randomUUID?.()
+        || `cal-${Date.now()}`);
+      await api("/api/v1/imu/calibration", {
+        method: "POST",
+        body: { stationary_confirmed: true, request_id: requestId },
+      });
+      setMessage("已提交校准：保持车辆静止，预热结束后自动采集");
+      await refreshReadiness();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbImuCancel").addEventListener("click", async () => {
+    try {
+      await api("/api/v1/imu/calibration/cancel", { method: "POST", body: {} });
+      setMessage("已请求取消校准");
+      await refreshReadiness();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbResidualAllow").addEventListener("click", async () => {
+    if (!window.confirm("仅在车辆确认静止、没有任务时允许残差收敛，继续？")) {
+      return;
+    }
+    try {
+      await api("/api/v1/imu/residual/allow", { method: "POST", body: {} });
+      setMessage("已允许残差收敛（有时限，任务开始自动撤销）");
+      await refreshReadiness();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbResidualRevoke").addEventListener("click", async () => {
+    try {
+      await api("/api/v1/imu/residual/revoke", { method: "POST", body: {} });
+      setMessage("已撤销残差学习授权");
+      await refreshReadiness();
+    } catch (error) {
+      setMessage(error.message, true);
+    }
+  });
+
+  el("wbCreateMission").addEventListener("click", async () => {    try {
+      const kind = el("wbMissionKind")?.value || "NAV_ONLY";
+      const requestId = (globalThis.crypto?.randomUUID?.()
+        || `req-${Date.now()}-${Math.random().toString(16).slice(2)}`);
       const result = await api("/api/v1/missions", {
         method: "POST",
         body: {
           start_node: el("wbStartNode").value,
           goal_node: el("wbGoalNode").value,
+          kind,
+          request_id: requestId,
         },
       });
-      setMessage(`任务已接受: ${result.mission.id}`);
+      setMessage(`任务已接受: ${result.mission.id}（${kind}）`);
       await refreshMissions();
+      await refreshReadiness();
     } catch (error) {
       setMessage(error.message, true);
+      await refreshReadiness();
     }
   });
 
@@ -2864,7 +2939,17 @@
         const title = document.createElement("strong");
         title.textContent = `${mission.id} · ${mission.start_node} → ${mission.goal_node}`;
         const detail = document.createElement("span");
-        detail.textContent = `${mission.state} · graph r${mission.graph_revision}`;
+        const stage = mission.phase ? ` · ${mission.phase}` : "";
+        detail.textContent = `${mission.state}${stage} · ${mission.kind || "历史记录"} · graph r${mission.graph_revision}`;
+        row.append(title, detail);
+        if (mission.reason_code || mission.reason_message) {
+          const reason = document.createElement("span");
+          reason.className = "mission-reason";
+          reason.textContent = mission.reason_message
+            ? `${mission.reason_code || "FAILED"}：${mission.reason_message}`
+            : mission.reason_code;
+          row.append(reason);
+        }
         const cancel = document.createElement("button");
         cancel.className = "compact-button";
         cancel.type = "button";
@@ -2880,7 +2965,7 @@
             setMessage(error.message, true);
           }
         });
-        row.append(title, detail, cancel);
+        row.append(cancel);
         list.append(row);
       }
       updateMissionGate();
@@ -2981,14 +3066,47 @@
     refreshMaps();
     refreshProfiles();
     refreshMissions();
+    refreshReadiness();
     updateMappingPanel();
     if (state.tab === "diagnostics") refreshDiagnostics();
+  }
+
+  async function refreshReadiness() {
+    const badge = el("wbReadinessBadge");
+    const list = el("wbReadinessBlockers");
+    if (!badge || !list) return;
+    const kind = el("wbMissionKind")?.value || "NAV_ONLY";
+    try {
+      const payload = await api(
+        `/api/v1/motion/readiness?kind=${encodeURIComponent(kind)}`);
+      badge.dataset.ready = payload.can_start ? "ready" : "blocked";
+      badge.textContent = payload.can_start
+        ? `可以启动（${payload.motion_state || "IDLE"}）`
+        : `暂不能启动：${payload.blockers.length} 项未满足`;
+      list.replaceChildren();
+      for (const blocker of payload.blockers) {
+        const item = document.createElement("li");
+        item.textContent = `${blocker.code} · ${blocker.message}`;
+        if (!blocker.retryable_without_operator) {
+          item.className = "needs-operator";
+        }
+        list.append(item);
+      }
+    } catch (error) {
+      badge.dataset.ready = "unknown";
+      badge.textContent = "准备状态未知";
+      list.replaceChildren();
+      const item = document.createElement("li");
+      item.textContent = error.message;
+      list.append(item);
+    }
   }
 
   refreshAll();
   updateAlignControls();
   setTab("mapping");
   syncMapSocket();
+  el("wbMissionKind")?.addEventListener("change", refreshReadiness);
   setInterval(refreshAll, 6000);
   if (window.S100_AUTH?.loaded) {
     el("wbRole").textContent = window.S100_AUTH.role || "viewer";
