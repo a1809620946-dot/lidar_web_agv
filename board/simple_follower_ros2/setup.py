@@ -59,6 +59,7 @@ setup(
             'auth_tool = simple_follower_ros2.auth_tool:main',
             'camera_stream = simple_follower_ros2.camera_stream:main',
             'imu_bias_filter = simple_follower_ros2.imu_bias_filter:main',
+            'motion_policy_node = simple_follower_ros2.motion_policy_node:main',
             'imu_ekf_config = simple_follower_ros2.imu_ekf_config:main',
             'drift_probe = simple_follower_ros2.drift_probe:main',
         ],
