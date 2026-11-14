@@ -65,14 +65,18 @@ test("frontend validates live or dry-run mode and contains no ROS output path", 
   }
 });
 
-test("navigation and fine docking lock while the lease is held", () => {
-  assert.match(app, /!navReady \|\| automationBlockedByTeleop/);
-  assert.match(app, /busy \|\| estop \|\| automationBlockedByTeleop/);
+test("module start/stop lock while the teleop lease is held", () => {
+  // Plan 72 P3 removed the old A/B/C station buttons, so the navigation guard
+  // moved to the module/action layer; the safety buttons must stay reachable.
+  assert.match(app, /busy \|\| automationBlockedByTeleop/);
   assert.match(app, /s100:teleop-state/);
   assert.match(teleop, /setAutomationBlocked\(true\)/);
   assert.match(app, /automationBlockedByTeleop \|\| !module\?\.managed/);
   assert.match(teleop, /s100:status-update/);
   assert.doesNotMatch(app, /\b(?:let|const)\s+teleopBlocksAutomation\b/);
+  // E-stop / reset must never be gated by the teleop lease.
+  assert.doesNotMatch(app, /stopButton\.disabled = [^;]*automationBlockedByTeleop/);
+  assert.doesNotMatch(app, /resetButton\.disabled = [^;]*automationBlockedByTeleop/);
 });
 
 test("control strip has stable desktop and mobile dimensions", () => {

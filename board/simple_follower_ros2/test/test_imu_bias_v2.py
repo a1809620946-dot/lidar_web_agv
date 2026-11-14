@@ -582,5 +582,161 @@ class WarmupTest(unittest.TestCase):
         self.assertTrue(rig.cal.ready)
 
 
+try:
+    import rclpy  # noqa: F401  (only to decide whether the wiring test can run)
+    HAS_RCLPY = True
+except Exception:  # noqa: BLE001 - desktop check-outs have no rclpy
+    HAS_RCLPY = False
+
+
+class ResidualLoopConvergenceTest(unittest.TestCase):
+    """2026-11-03: the tracker must observe the *published* (corrected) rate.
+
+    Feeding the pre-residual rate turns the loop into an integrator that winds
+    up to its clamp and then leaves ``offset - limit`` uncorrected (measured
+    1.35e-4 rad/s = 0.46 deg/min with residual pinned at -3e-4).
+    """
+
+    DT = 0.05
+    SECONDS = 600.0
+    OFFSET = 1.2e-4
+
+    def _run(self, closed_loop, offset=None):
+        from simple_follower_ros2.imu_bias import StationaryResidualTracker
+
+        offset = self.OFFSET if offset is None else offset
+        tracker = StationaryResidualTracker(tau=20.0, limit=3.0e-4,
+                                            enabled=True, still_streak=3.0)
+        now = 0.0
+        residual = 0.0
+        for _ in range(int(self.SECONDS / self.DT)):
+            now += self.DT
+            feed = offset - residual if closed_loop else offset
+            residual = tracker.observe(now, feed, True)
+        return offset - residual, residual
+
+    def test_closed_loop_removes_the_offset(self):
+        remaining, residual = self._run(closed_loop=True)
+        self.assertAlmostEqual(remaining, 0.0, delta=1.0e-5)
+        self.assertAlmostEqual(residual, self.OFFSET, delta=1.0e-4)
+
+    def test_open_loop_winds_up_to_the_clamp(self):
+        remaining, residual = self._run(closed_loop=False)
+        self.assertAlmostEqual(residual, 3.0e-4, places=9)
+        self.assertAlmostEqual(remaining, self.OFFSET - 3.0e-4, places=9)
+
+    def test_closed_loop_stays_inside_the_clamp_for_small_offsets(self):
+        remaining, residual = self._run(closed_loop=True, offset=5.0e-5)
+        self.assertAlmostEqual(remaining, 0.0, delta=1.0e-5)
+        self.assertLess(abs(residual), 3.0e-4)
+
+
+class ResidualSaturationTest(unittest.TestCase):
+    """Plan 63 B: a clamp that is pinned must be diagnosable, not invisible.
+
+    Field data 2026-11-05: ``residual_z`` was exactly ``+3e-4`` (the limit)
+    while the corrected gyro still showed ``+5.2e-4 rad/s``.  That state must be
+    reported as ``at_limit``; it is a display hint, not a new start gate.
+    """
+
+    def _tracker(self, limit=3.0e-4):
+        return StationaryResidualTracker(
+            tau=20.0, limit=limit, enabled=True, still_streak=0.0)
+
+    def test_a_fresh_tracker_is_ok(self):
+        saturation = self._tracker().saturation()
+        self.assertEqual(saturation['state'], 'ok')
+        self.assertFalse(saturation['saturated'])
+        self.assertEqual(saturation['ratio'], 0.0)
+
+    def test_a_pinned_residual_is_at_limit(self):
+        tracker = self._tracker()
+        # An offset far above the clamp winds the residual up to the limit.
+        for index in range(600):
+            tracker.observe(index * 0.05, 2.0e-3, True)
+        saturation = tracker.saturation()
+        self.assertEqual(saturation['state'], 'at_limit')
+        self.assertTrue(saturation['saturated'])
+        self.assertAlmostEqual(saturation['ratio'], 1.0, places=3)
+        self.assertAlmostEqual(saturation['limit'], 3.0e-4, places=12)
+
+    def test_ninety_five_percent_is_reported_as_near_the_limit(self):
+        tracker = self._tracker()
+        tracker._residual = 2.9e-4
+        self.assertEqual(tracker.saturation()['state'], 'near_limit')
+        self.assertFalse(tracker.saturation()['saturated'])
+
+    def test_recalibration_resets_the_residual_and_the_saturation(self):
+        tracker = self._tracker()
+        for index in range(600):
+            tracker.observe(index * 0.05, 2.0e-3, True)
+        self.assertTrue(tracker.saturation()['saturated'])
+        # The node calls reset() only when the calibrator committed a new bias
+        # (``ImuBiasCalibrator.update`` returning a result); the compensation
+        # must then start from zero instead of the old clamp.
+        tracker.reset()
+        saturation = tracker.saturation()
+        self.assertEqual(saturation['state'], 'ok')
+        self.assertEqual(tracker.residual, 0.0)
+
+    def test_parked_learning_never_absorbs_a_real_rotation(self):
+        # Learning allowed (the parked path) is not the same as "still": a real
+        # rotation must pass through the corrected stream untouched and must not
+        # move the residual.
+        tracker = self._tracker()
+        for index in range(600):
+            tracker.observe(index * 0.05, -5.0e-5, True)
+        before = tracker.residual
+        self.assertGreater(abs(before), 0.0)
+        for index in range(20):
+            tracker.observe(30.0 + index * 0.05, 0.4, False)
+        self.assertEqual(tracker.residual, before)
+        from types import SimpleNamespace
+        message = SimpleNamespace(
+            header=None,
+            angular_velocity=SimpleNamespace(z=0.4),
+            angular_velocity_covariance=[0.0] * 9)
+        corrected = apply_bias_to_imu(
+            message, 0.006927 + tracker.residual, 1.0e-6)
+        self.assertAlmostEqual(corrected.angular_velocity.z,
+                               0.4 - 0.006927 - tracker.residual, places=9)
+
+
+try:
+    import simple_follower_ros2.imu_bias_filter  # noqa: F401
+    HAS_FILTER_NODE = True
+except Exception:  # noqa: BLE001 - desktop check-outs lack rclpy/diagnostic_msgs
+    HAS_FILTER_NODE = False
+
+
+@unittest.skipUnless(HAS_FILTER_NODE,
+                     'rclpy and diagnostic_msgs are required for the filter node')
+class ResidualTrackerWiringTest(unittest.TestCase):
+    """2026-11-03: the tracker enable flag must come from the configuration.
+
+    The regression was ``enabled=False`` hard-coded while ``residual_enabled``
+    defaulted to True, which left a 1.7e-4 rad/s residual that the EKF turned
+    into 0.6 deg/min of heading drift.
+    """
+
+    def test_configuration_controls_the_enable_flag(self):
+        from types import SimpleNamespace
+        from simple_follower_ros2.imu_bias_filter import residual_tracker_enabled
+
+        self.assertTrue(residual_tracker_enabled(None))
+        self.assertTrue(residual_tracker_enabled(
+            SimpleNamespace(residual_enabled=True)))
+        self.assertFalse(residual_tracker_enabled(
+            SimpleNamespace(residual_enabled=False)))
+
+    def test_default_parameters_enable_the_tracker(self):
+        from simple_follower_ros2.imu_bias_filter import (
+            PARAMETER_DEFAULTS, residual_tracker_enabled)
+        from simple_follower_ros2.imu_bias import config_from_parameters
+
+        config, _notes = config_from_parameters(dict(PARAMETER_DEFAULTS))
+        self.assertTrue(residual_tracker_enabled(config))
+
+
 if __name__ == '__main__':
     unittest.main()

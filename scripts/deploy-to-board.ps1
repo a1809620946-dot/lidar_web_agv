@@ -89,14 +89,21 @@ if ($LASTEXITCODE -ne 0) {
     throw "Board backup failed; deployment was not started."
 }
 
-# Pack sources without local test caches or bytecode. Windows scp -r can fail
-# on sandbox-owned cache directories and would otherwise ship PC bytecode.
+# Plan 54 G1/G2: the archive that is uploaded and the archive that was
+# verified must be the same object. deployment-preflight build stages the
+# complete release tree, writes release_manifest.json, builds the tar and
+# verifies that tar member by member (hashes, sizes, recomputed identity,
+# install metadata and template). Nothing is uploaded when it fails.
 $deployArchive = Join-Path ([System.IO.Path]::GetTempPath()) "s100-deploy-$timestamp-$([guid]::NewGuid().ToString('N')).tar.gz"
 $remoteArchive = "/home/wheeltec/s100-backups/deploy-$timestamp.tar.gz"
 try {
-    & $PythonExecutable (Join-Path $PSScriptRoot "package-board-source.py") $sourceRoot $deployArchive @sourceDirectories
+    [string[]]$packageArgs = @()
+    foreach ($name in $sourceDirectories) {
+        $packageArgs += @("--package", $name)
+    }
+    & $PythonExecutable (Join-Path $PSScriptRoot "deployment-preflight.py") build --output $deployArchive @packageArgs
     if ($LASTEXITCODE -ne 0) {
-        throw "Source packaging failed; board backup: source-$timestamp.tar.gz"
+        throw "Release build/verification failed; nothing was uploaded. Board backup: source-$timestamp.tar.gz"
     }
     & scp -q -i $KeyPath -o BatchMode=yes -o ConnectTimeout=5 $deployArchive "${target}:$remoteArchive"
     if ($LASTEXITCODE -ne 0) {

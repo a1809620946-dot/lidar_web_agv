@@ -18,6 +18,18 @@ SCAN_STALE_SECONDS = 1.0
 POSE_STALE_SECONDS = 30.0
 
 
+def quaternion_yaw(orientation):
+    """Yaw of a ROS quaternion, or 0.0 when the message has no orientation."""
+
+    if orientation is None:
+        return 0.0
+    x = float(getattr(orientation, 'x', 0.0))
+    y = float(getattr(orientation, 'y', 0.0))
+    z = float(getattr(orientation, 'z', 0.0))
+    w = float(getattr(orientation, 'w', 1.0))
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y ** 2 + z ** 2))
+
+
 class ScanBuffer:
     """Thread-safe, single-frame scan cache for the browser-only data path."""
 
@@ -110,11 +122,7 @@ class PoseBuffer:
             if self._clients == 0:
                 return False
         orientation = message.pose.pose.orientation
-        yaw = math.atan2(
-            2.0 * (orientation.w * orientation.z
-                   + orientation.x * orientation.y),
-            1.0 - 2.0 * (orientation.y ** 2 + orientation.z ** 2),
-        )
+        yaw = quaternion_yaw(orientation)
         position = message.pose.pose.position
         with self._lock:
             self._seq += 1
@@ -133,8 +141,12 @@ class PoseBuffer:
             if self._pose is None:
                 return None
             pose = dict(self._pose)
-        pose['stale'] = (
-            self._clock() - pose['received_at'] > POSE_STALE_SECONDS)
+        # ``age_s`` is what the pairing overlay shows next to the cloud: the
+        # page must be able to say "this pose is 41 s old" instead of drawing
+        # it as if it were current.
+        age = self._clock() - pose['received_at']
+        pose['age_s'] = round(max(0.0, age), 4)
+        pose['stale'] = age > POSE_STALE_SECONDS
         return pose
 
 
@@ -198,6 +210,12 @@ class MapBuffer:
                 'resolution': float(message.info.resolution),
                 'origin_x': float(message.info.origin.position.x),
                 'origin_y': float(message.info.origin.position.y),
+                # The map frame itself can be rotated against the image axes
+                # (``origin.orientation``); the paired projection needs it, so
+                # it is published next to origin_x/origin_y instead of being
+                # assumed to be zero.
+                'origin_yaw': quaternion_yaw(
+                    getattr(message.info.origin, 'orientation', None)),
                 'shades': bytes(shades),
             }
             self._png_seq = 0

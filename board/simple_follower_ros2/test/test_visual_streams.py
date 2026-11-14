@@ -6,8 +6,10 @@ import unittest
 
 from simple_follower_ros2.web_backend.streams import (
     MAX_SCAN_POINTS,
+    MapBuffer,
     PoseBuffer,
     ScanBuffer,
+    quaternion_yaw,
 )
 
 
@@ -49,6 +51,26 @@ def _pose(x=1.0, y=2.0, yaw=0.0, frame_id='map'):
                 ),
             ),
         ),
+    )
+
+
+def _map_message(width=4, height=3, yaw=0.0, resolution=0.05):
+    return SimpleNamespace(
+        info=SimpleNamespace(
+            width=width,
+            height=height,
+            resolution=resolution,
+            origin=SimpleNamespace(
+                position=SimpleNamespace(x=-3.26, y=-6.44),
+                orientation=SimpleNamespace(
+                    x=0.0,
+                    y=0.0,
+                    z=math.sin(yaw / 2.0),
+                    w=math.cos(yaw / 2.0),
+                ),
+            ),
+        ),
+        data=bytes([0] * (width * height)),
     )
 
 
@@ -137,10 +159,62 @@ class PoseBufferTest(unittest.TestCase):
         clock.now += 2.0
         self.assertTrue(buffer.latest()['stale'])
 
+    def test_pose_reports_its_age_in_seconds(self):
+        """The pairing overlay shows how old /amcl_pose is, not just a flag."""
+
+        clock = _Clock()
+        buffer = PoseBuffer(clock=clock)
+        buffer.add_client()
+        buffer.update(_pose())
+        clock.now += 41.25
+        pose = buffer.latest()
+        self.assertAlmostEqual(pose['age_s'], 41.25, places=3)
+        self.assertTrue(pose['stale'])
+
     def test_pose_is_ignored_without_a_client(self):
         buffer = PoseBuffer()
         self.assertFalse(buffer.update(_pose()))
         self.assertIsNone(buffer.latest())
+
+
+class MapBufferTest(unittest.TestCase):
+    """The map frame is published with its own origin rotation."""
+
+    def test_origin_yaw_is_published_next_to_origin_xy(self):
+        buffer = MapBuffer()
+        self.assertTrue(buffer.update(_map_message(yaw=0.0)))
+        grid = buffer.snapshot()
+        self.assertEqual(grid['origin_x'], -3.26)
+        self.assertEqual(grid['origin_y'], -6.44)
+        self.assertEqual(grid['origin_yaw'], 0.0)
+
+    def test_a_rotated_map_origin_is_not_flattened_to_zero(self):
+        buffer = MapBuffer()
+        buffer.update(_map_message(yaw=math.pi / 2.0))
+        self.assertAlmostEqual(
+            buffer.snapshot()['origin_yaw'], math.pi / 2.0, places=6)
+
+    def test_missing_orientation_defaults_to_zero(self):
+        buffer = MapBuffer()
+        message = _map_message()
+        del message.info.origin.orientation
+        buffer.update(message)
+        self.assertEqual(buffer.snapshot()['origin_yaw'], 0.0)
+
+
+class QuaternionYawTest(unittest.TestCase):
+    def test_identity_yaw(self):
+        orientation = SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0)
+        self.assertEqual(quaternion_yaw(orientation), 0.0)
+
+    def test_none_is_zero(self):
+        self.assertEqual(quaternion_yaw(None), 0.0)
+
+    def test_quarter_turn(self):
+        orientation = SimpleNamespace(
+            x=0.0, y=0.0, z=math.sin(math.pi / 4), w=math.cos(math.pi / 4))
+        self.assertAlmostEqual(
+            quaternion_yaw(orientation), math.pi / 2, places=6)
 
 
 if __name__ == '__main__':

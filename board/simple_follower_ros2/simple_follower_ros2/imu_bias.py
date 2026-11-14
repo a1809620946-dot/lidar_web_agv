@@ -30,6 +30,10 @@ from dataclasses import dataclass
 from enum import Enum
 
 
+# 2026-11-11: measured stationary residual demand reached 7.14e-4 rad/s.
+# Keep a finite budget above that observation; motion/permission gates and the
+# 20 s learning time constant still apply. Recalibrate if this budget saturates.
+DEFAULT_RESIDUAL_LIMIT = 1.0e-3
 DEFAULT_BIAS_UNCERTAINTY = 5.0e-4
 DEFAULT_RGZ_FLOOR = 1.0e-8
 DEFAULT_RGZ_CEILING = 1.0e-4
@@ -89,7 +93,7 @@ class BiasConfig:
     verification_mean_limit: float = 0.0005
     residual_still_rate_limit: float = 0.005
     residual_tau: float = 20.0
-    residual_limit: float = 3.0e-4
+    residual_limit: float = DEFAULT_RESIDUAL_LIMIT
     residual_still_streak: float = 3.0
     residual_enabled: bool = True
     bias_uncertainty: float = DEFAULT_BIAS_UNCERTAINTY
@@ -854,7 +858,7 @@ class StationaryResidualTracker:
     in the corrected stream during motion.
     """
 
-    def __init__(self, tau=20.0, limit=3.0e-4, enabled=True, still_streak=3.0,
+    def __init__(self, tau=20.0, limit=DEFAULT_RESIDUAL_LIMIT, enabled=True, still_streak=3.0,
                  clock=None):
         self.tau = max(1.0e-3, float(tau))
         self.limit = abs(float(limit))
@@ -937,6 +941,31 @@ class StationaryResidualTracker:
             'residual_z': self._residual,
             'limit': self.limit,
             'tracking': self.tracking,
+        }
+
+    def saturation(self, near=0.95):
+        """How close the compensation is to its clamp (plan 63 B).
+
+        The 2026-11-05 field data showed ``residual_z`` pinned exactly at
+        ``residual_limit`` while the corrected gyro still had about
+        ``+5.2e-4 rad/s`` left, i.e. the closed loop could not remove the
+        remainder any more.  A pinned clamp must be diagnosable, not silently
+        look like "READY".
+        """
+
+        limit = abs(float(self.limit))
+        ratio = abs(self._residual) / limit if limit > 0.0 else 0.0
+        if ratio >= 0.999:
+            state = 'at_limit'
+        elif ratio >= float(near):
+            state = 'near_limit'
+        else:
+            state = 'ok'
+        return {
+            'limit': limit,
+            'ratio': ratio,
+            'state': state,
+            'saturated': state == 'at_limit',
         }
 
 

@@ -17,7 +17,10 @@ const backendRoot = path.join(
 const read = (name) => fs.readFileSync(path.join(webRoot, name), "utf8");
 
 const html = read("index.html");
+const appJs = read("app.js");
 const workbench = read("workbench.js");
+const dockingSource = read("docking.js");
+const dockingCss = read("docking.css");
 const visualization = read("visualization.js");
 const liveSource = read("live.js");
 const geometrySource = read("geometry.js");
@@ -164,6 +167,91 @@ test("density step halves the points without changing geometry", () => {
     scan, { x: 0, y: 0, yaw: 0, frame_id: "map" }, out, { step: 2 });
   assert.equal(full, 5);
   assert.equal(half, 3);
+});
+
+// ---- V3 S1: scan-stamp pairing -----------------------------------------
+
+const unitScan = () => ({
+  frame_id: "laser",
+  ranges: [1.0],
+  angle_min: 0,
+  angle_increment: 0.1,
+  stride: 1,
+  range_min: 0.05,
+  range_max: 50,
+});
+
+test("a paired transform already contains the laser offset", () => {
+  const out = new Float32Array(2);
+  const count = geo.scanPointsWithTransform(
+    unitScan(), { x: 5, y: 7, yaw: 0 }, out);
+  assert.equal(count, 1);
+  // 5 + 1.0, NOT 5 + 1.089: adding LASER_X again would double-count it.
+  assert.ok(Math.abs(out[0] - 6.0) < 1e-6, `x=${out[0]}`);
+  assert.ok(Math.abs(out[1] - 7.0) < 1e-6, `y=${out[1]}`);
+});
+
+test("a paired transform rotates the cloud by its own yaw", () => {
+  const out = new Float32Array(2);
+  geo.scanPointsWithTransform(
+    unitScan(), { x: 5, y: 7, yaw: Math.PI / 2 }, out);
+  assert.ok(Math.abs(out[0] - 5.0) < 1e-6, `x=${out[0]}`);
+  assert.ok(Math.abs(out[1] - 8.0) < 1e-6, `y=${out[1]}`);
+});
+
+test("an unusable pairing yields no transform at all", () => {
+  assert.equal(geo.pairedTransform(null), null);
+  assert.equal(geo.pairedTransform({ available: false }), null);
+  assert.equal(geo.pairedTransform({ available: true, transform: null }), null);
+  assert.equal(geo.pairedTransform({
+    available: true,
+    transform: { scan_to_map: { x: Number.NaN, y: 0, yaw: 0 } },
+  }), null);
+  assert.deepEqual(
+    geo.pairedTransform({
+      available: true,
+      transform: { scan_to_map: { x: 1, y: 2, yaw: 0.3 } },
+    }),
+    { x: 1, y: 2, yaw: 0.3 });
+});
+
+test("the paired body pose stays a map-frame pose", () => {
+  const pose = geo.pairedBodyPose({
+    base: { x: 1, y: 2, yaw: 0.5, stamp: 5, age_s: 0.01 },
+  });
+  assert.equal(pose.frame_id, "map");
+  assert.equal(pose.source, "tf");
+  assert.equal(geo.poseIsUsable(pose), true);
+  assert.equal(geo.pairedBodyPose({ base: null }), null);
+  assert.equal(geo.pairedBodyPose(null), null);
+
+  const out = new Float32Array(2);
+  assert.equal(
+    geo.scanPointsWithTransform(unitScan(), null, out), 0);
+});
+
+test("paired mode never falls back to the newest-TF projection", () => {
+  // The block is stored (even when unavailable) so the page can tell an old
+  // backend from a failed lookup.
+  assert.match(workbench, /visual\.pairing = frame\.visual \|\| null/);
+  assert.match(workbench, /geo\.pairedTransform\(pairing\)/);
+  assert.match(workbench, /geo\.scanPointsWithTransform\(/);
+  // The legacy path must remain reachable when the block is absent.
+  assert.match(workbench, /geo\.scanPointsToMap\(/);
+  assert.match(workbench, /id="wbPairInfo"/);
+  assert.match(workbench, /dropReasonText\(/);
+  // A frozen /amcl_pose must be visible as an age, not just "stale".
+  assert.match(workbench, /poseAgeText\(\)/);
+  assert.match(workbench, /amcl_pose \$\{age\} s 未更新/);
+});
+
+test("the backend marks paired mode by always sending the visual block", () => {
+  assert.match(appSource, /visual_feed=None\)/);
+  assert.match(appSource, /pairing = visual_feed\.latest\(\)/);
+  assert.match(appSource, /visual_feed\.waiting_payload\(\)/);
+  assert.match(appSource, /payload\['visual'\] = pairing/);
+  assert.match(appSource, /'pairing_enabled'/);
+  assert.match(streamsSource, /'origin_yaw': quaternion_yaw\(/);
 });
 
 class FakeSocket {
@@ -340,4 +428,177 @@ test("workbench wires the calibration UI to the safe API", () => {
   assert.match(workbench, /frameCheck\(visual\.scan\)/);
   // The calibration page must never gain a velocity output path.
   assert.doesNotMatch(workbench, /Twist|publish\(|\/ws\/teleop/);
+});
+
+test("workbench selects a versioned execution profile, never a loose policy", () => {
+  // Plan 50 replaces the report 44 checkbox: the mission form names one
+  // execution profile and the server expands it.  The old checkbox (which sent
+  // arrival_policy by hand) must be gone so a page cannot assemble a
+  // combination the server never previewed.
+  assert.match(workbench, /id="wbExecutionProfile"/);
+  assert.doesNotMatch(workbench, /id="wbArrivalOrdinary"/);
+  assert.match(workbench, /value="nav_line_stop_v2"/);
+  assert.match(workbench, /value="legacy_v1"/);
+  assert.match(workbench, /function missionRequest\(\)/);
+  assert.match(workbench, /function updateProfileGate\(\)/);
+  assert.match(workbench, /function updateArrivalStatus\(\)/);
+  assert.match(workbench, /function profileBlockers\(\)/);
+  // Preview and creation share one request builder.
+  assert.equal(
+    (workbench.match(/missionRequest\(\)/g) || []).length >= 2, true);
+  assert.match(workbench, /execution_profile:/);
+  assert.match(workbench, /state\.profileTouched = true/);
+  // A readiness change may not rewrite the operator's selection.
+  assert.doesNotMatch(workbench, /checkbox\.checked = false/);
+  assert.match(workbench, /preview_route_hash/);
+  assert.match(workbench, /yaw_deg/);
+  assert.match(workbench, /ARRIVAL_PHASE_TEXT/);
+  assert.match(workbench, /line_stop_v2/);
+  assert.match(workbench, /segment_capabilities/);
+  assert.match(workbench, /missions\/\$\{encodeURIComponent\(mission\.id\)\}\/evidence/);
+  // The page never fabricates a permission, a node list or a rotation flag.
+  assert.doesNotMatch(workbench, /ordinary_node_ids\s*=/);
+  assert.doesNotMatch(workbench, /spin_allowed\s*=\s*true/);
+});
+
+test("workbench offers exactly the two business node types", () => {
+  // Plan 72: station/junction are import aliases only; the inspector must not
+  // keep offering them, and the old dock_mode/dock_distance form is gone.
+  assert.match(workbench, /id="wbNodeKind"/);
+  assert.match(workbench, /value="normal">普通节点/);
+  assert.match(workbench, /value="dock">码头/);
+  assert.doesNotMatch(workbench, /value="station"/);
+  assert.doesNotMatch(workbench, /value="junction"/);
+  assert.doesNotMatch(workbench, /id="wbNodeDock"/);
+  assert.doesNotMatch(workbench, /id="wbNodeDockDistance"/);
+  // Every enabled node is routable, not just the old "station" kind.
+  assert.match(workbench, /\.filter\(\(node\) => node\.enabled\)/);
+  assert.doesNotMatch(workbench, /node\.kind === "station"/);
+});
+
+test("dock binding reads the saved config and never posts form values", () => {
+  // Plan 72 P1: one click binds the *saved* revision/hash; the 28 parameters
+  // stay on the docking page.
+  assert.match(workbench, /id="wbDockFields"/);
+  assert.match(workbench, /id="wbDockBind"/);
+  assert.match(workbench, /id="wbDockHandover"/);
+  assert.match(workbench, /id="wbDockTeachYaw"/);
+  assert.match(workbench, /id="wbDockReturnSpeed"/);
+  assert.match(workbench, /id="wbDockReturnLateral"/);
+  assert.match(workbench, /\/api\/v1\/dock-profiles\/from-saved/);
+  assert.match(workbench, /expected_source_revision: dock\.revision/);
+  assert.match(workbench, /expected_source_hash: dock\.config_hash/);
+  assert.match(workbench, /\/api\/v1\/docking"/);
+  // Teaching records the live body pose, not a screenshot-derived guess.
+  assert.match(workbench, /const pose = bodyPose\(\)/);
+  assert.match(workbench, /visual_reverse_experiment/);
+  assert.match(workbench, /reverse_only/);
+  // Plan 79: the return mode and its own bounds are edited per dock, and the
+  // preview states that the experiment does not observe the rear.
+  assert.match(workbench, /id="wbDockReturnMode"/);
+  assert.match(workbench, /id="wbDockReturnNearSpeed"/);
+  assert.match(workbench, /id="wbDockReturnTurnYaw"/);
+  assert.match(workbench, /后方不探测/);
+});
+
+test("NAV_DOCK is offered only for a dock goal and reports its blockers", () => {
+  assert.match(workbench, /function updateMissionKindGate\(\)/);
+  assert.match(workbench, /option\.disabled = !isDock/);
+  assert.match(workbench, /function goalDockNode\(\)/);
+  assert.match(workbench, /id="wbDockMissionHint"/);
+  assert.match(workbench, /DOCK_PROFILE_MISSING|未绑定精停配置/);
+  assert.match(workbench, /DOCK_HANDOVER_UNTRAINED|未示教交接朝向/);
+  // Preview output surfaces the frozen dock identity and return bounds.
+  assert.match(workbench, /result\.dock/);
+  assert.match(workbench, /dock\.return\.mode/);
+});
+
+test("P3 keeps exactly three main entries and deletes the old cards", () => {
+  // Plan 72 §6.1 A: 地图与任务 / 精停调试 / 系统状态.
+  const pages = [...html.matchAll(/data-app-page="([a-z]+)"/g)]
+    .map((match) => match[1]);
+  assert.deepEqual(pages, ["map", "docking", "system"]);
+  for (const id of ["pageMap", "pageDocking", "pageSystem"]) {
+    assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1);
+  }
+  // The A/B/C station cards, the old task-control card and its direct fine
+  // docking button are gone, with no empty residue.
+  assert.doesNotMatch(html, /data-station=/);
+  assert.doesNotMatch(html, /选择工作站|运行操作|直接精停/);
+  assert.doesNotMatch(html, /class="(?:station|control)-section"/);
+  assert.doesNotMatch(appJs, /stationButtons|fineButton|data-station/);
+  // One shared operation bar carries the safety actions.
+  assert.match(html, /id="operationBar"/);
+  for (const id of ["cancelButton", "stopButton", "resetButton"]) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  // The migrated actions keep the original shared endpoints.
+  assert.match(appJs, /cancelButton\.addEventListener[\s\S]{0,120}\/api\/tasks\/cancel/);
+  assert.match(appJs, /stopButton\.addEventListener[\s\S]{0,120}\/api\/emergency-stop/);
+  assert.match(appJs, /resetButton\.addEventListener[\s\S]{0,120}\/api\/emergency-stop\/reset/);
+  // The docking page lives in the main navigation, not inside the workbench.
+  assert.equal((html.match(/id="dockingPage"/g) || []).length, 1);
+  const workbenchAt = html.indexOf('id="workbenchSection"');
+  const dockingAt = html.indexOf('id="dockingPage"');
+  assert.ok(workbenchAt > 0 && dockingAt > workbenchAt);
+  // The workbench must not keep a second "精确停靠调试" tab/panel.
+  assert.doesNotMatch(workbench, /data-wb-tab="docking"/);
+  assert.doesNotMatch(workbench, /data-wb-panel="docking"/);
+});
+
+test("app.js owns the page router and the six dock stages", () => {
+  assert.match(appJs, /function setPage\(/);
+  assert.match(appJs, /CustomEvent\("s100:page"/);
+  assert.match(appJs, /const DOCK_STEPS/);
+  assert.match(appJs, /id="dockProgress"|dockProgress/);
+  for (const label of ["粗导航", "等标签", "精停", "精停停车", "倒车返航", "返航停车"]) {
+    assert.ok(appJs.includes(label), `missing dock stage ${label}`);
+  }
+  // Docking completion is explicitly not task completion.
+  assert.match(appJs, /精停已达标，仍待倒车返航；整项未完成/);
+  assert.match(appJs, /整项完成（已回到交接点）/);
+  // Plan 79 adds the visual retreat and the optional handover-area turn.
+  for (const label of ["视觉倒退", "倒退停车", "交接区转向"]) {
+    assert.ok(appJs.includes(label), `missing visual stage ${label}`);
+  }
+  assert.match(appJs, /const DOCK_VISUAL_PHASE_INDEX/);
+  assert.match(appJs, /RETREAT_STOP_CONFIRM/);
+  assert.match(appJs, /交接区转向中（标签可能离开画面，属正常）/);
+  assert.match(appJs, /visual_reverse/);
+});
+
+test("docking page is normal document flow, not a sticky overlay", () => {
+  // Plan 72 §6.1 C: .dock-bar must not cover the camera.
+  assert.doesNotMatch(dockingCss, /position:\s*(?:sticky|fixed)/);
+  assert.match(dockingCss, /#dockingPage\s*\{/);
+  assert.match(dockingCss, /\.dock-bar\s*\{[\s\S]*?display:\s*grid/);
+  assert.match(dockingCss, /@media \(max-width: 1050px\)/);
+  // One status line / one reason line / one result; the rest is folded.
+  assert.match(dockingSource, /id="dockReason"/);
+  assert.match(dockingSource, /id="dockPrepDetails"/);
+  assert.match(dockingSource, /id="dockResult"/);
+  assert.equal((dockingSource.match(/id="dockResult"/g) || []).length, 1);
+  // Export of the saved run record is kept.
+  assert.match(dockingSource, /id="dockExport"/);
+  assert.match(dockingSource, /\/api\/v1\/docking\/report/);
+  // It reacts to the main-entry page switch, never to a workbench panel.
+  assert.match(dockingSource, /s100:page/);
+  assert.doesNotMatch(dockingSource, /data-wb-panel/);
+});
+
+test("workbench shows six dock segments and a real dock readiness summary", () => {
+  assert.match(workbench, /DOCK_MISSION_STEPS/);
+  assert.match(workbench, /appendMissionProgress/);
+  assert.match(workbench, /精停已达标，仍待倒车返航；整项未完成/);
+  assert.match(workbench, /id="wbDockReadiness"/);
+  assert.match(workbench, /交接朝向：/);
+  assert.match(workbench, /仅倒车（后方雷达）/);
+  // Plan 79: the visual experiment has its own eight-segment history.
+  assert.match(workbench, /DOCK_VISUAL_MISSION_STEPS/);
+  assert.match(workbench, /视觉倒退/);
+  assert.match(workbench, /交接区转向/);
+  assert.match(workbench, /精停已达标，仍待视觉倒退退回交接区；整项未完成/);
+  // Only the map page may keep the map/visual sockets open.
+  assert.match(workbench, /state\.pageVisible/);
+  assert.match(workbench, /pageVisible\s*\n?\s*&&\s*state\.tab === "mapping"/);
 });

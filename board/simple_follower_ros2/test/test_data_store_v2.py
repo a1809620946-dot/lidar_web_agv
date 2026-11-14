@@ -104,7 +104,7 @@ class StoreV2Test(unittest.TestCase):
             self.saved, 'a', 'b', self.map_id, self.map_revision)
 
     def test_schema_version_and_columns(self):
-        self.assertEqual(self.store.schema_version, 2)
+        self.assertEqual(self.store.schema_version, 5)
         columns = {
             row['name']
             for row in self.store._db.execute('PRAGMA table_info(missions)')
@@ -112,10 +112,17 @@ class StoreV2Test(unittest.TestCase):
         for name in ('kind', 'phase', 'reason_code', 'reason_message',
                      'request_id', 'operation_id', 'session_id',
                      'generation', 'config_hash', 'started_at',
-                     'finished_at'):
+                     'finished_at', 'failure_phase', 'trigger_code',
+                     'stop_confirmed', 'request_fingerprint',
+                     'dock_snapshot_json'):
             self.assertIn(name, columns)
+        node_columns = {
+            row['name']
+            for row in self.store._db.execute('PRAGMA table_info(nodes)')
+        }
+        self.assertIn('docking_json', node_columns)
         self.assertEqual(
-            self.store._db.execute('PRAGMA user_version').fetchone()[0], 2)
+            self.store._db.execute('PRAGMA user_version').fetchone()[0], 5)
 
     def test_migration_of_an_existing_v1_database(self):
         v1_dir = Path(tempfile.mkdtemp(dir=self.directory.name))
@@ -131,16 +138,21 @@ class StoreV2Test(unittest.TestCase):
 
         reopened = SiteStore(v1_dir, clock=lambda: 2000.0)
         self.addCleanup(reopened.close)
-        self.assertEqual(reopened.schema_version, 2)
+        self.assertEqual(reopened.schema_version, 5)
         mission = reopened.get_mission('mission-old')
         self.assertEqual(mission['state'], 'ACCEPTED')
         self.assertEqual(mission['kind'], '')
+        # V2.1 attribution columns exist for old rows and default to empty,
+        # which reads as "not recorded" rather than a fabricated history.
+        self.assertEqual(mission['failure_phase'], '')
+        self.assertEqual(mission['trigger_code'], '')
+        self.assertIsNone(mission['stop_confirmed'])
         reopened.close()
 
         # Running the migration again must not fail or duplicate anything.
         again = SiteStore(v1_dir, clock=lambda: 3000.0)
         self.addCleanup(again.close)
-        self.assertEqual(again.schema_version, 2)
+        self.assertEqual(again.schema_version, 5)
         self.assertEqual(len(again.list_missions()), 1)
 
     def test_mission_kind_and_phase_are_stored(self):
@@ -224,6 +236,35 @@ class StoreV2Test(unittest.TestCase):
         self.store.update_mission_state(mission['id'], 'RUNNING')
         self.assertEqual(
             self.store.get_mission(mission['id'])['started_at'], started)
+
+
+    def test_dock_profile_revisions_and_latest_lookup(self):
+        params = {'marker_id': 582, 'marker_size': 0.10,
+                  'target_distance': 0.23}
+        calibration = {'status': 'none', 'model': None, 'points': []}
+        first = self.store.save_dock_profile(
+            'n2', params, calibration, 16, 'hash-a', target_z=0.23)
+        second = self.store.save_dock_profile(
+            'n2', dict(params, marker_id=583), calibration, 17, 'hash-b',
+            target_z=0.23)
+        self.assertEqual(first['revision'], 1)
+        self.assertEqual(second['revision'], 2)
+        self.assertEqual(first['id'], 'dock-n2')
+        latest = self.store.get_dock_profile('dock-n2')
+        self.assertEqual(latest['revision'], 2)
+        self.assertEqual(latest['params']['marker_id'], 583)
+        self.assertEqual(
+            self.store.get_dock_profile('dock-n2', 1)['source_hash'],
+            'hash-a')
+        self.assertEqual(len(self.store.list_dock_profiles('n2')), 2)
+
+    def test_mission_stores_frozen_dock_snapshot(self):
+        snapshot = {'profile_id': 'dock-n2', 'revision': 2,
+                    'handover_yaw': 0.5}
+        mission = self.store.create_mission(
+            self.compiled, kind='NAV_DOCK', dock_snapshot=snapshot)
+        stored = self.store.get_mission(mission['id'])
+        self.assertEqual(stored['dock_snapshot'], snapshot)
 
 
 class ActivitySlotTest(unittest.TestCase):

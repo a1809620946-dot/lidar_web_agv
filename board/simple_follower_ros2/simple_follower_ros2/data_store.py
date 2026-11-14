@@ -36,7 +36,7 @@ from simple_follower_ros2.topology import (
 
 
 MAP_ID_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 5
 MISSION_STATES = (
     'ACCEPTED', 'PREPARING', 'RUNNING', 'CANCELING', 'SUCCEEDED',
     'CANCELED', 'FAILED', 'BLOCKED',
@@ -158,6 +158,7 @@ class SiteStore:
                 approach_yaw REAL,
                 dock_mode TEXT,
                 dock_distance REAL,
+                docking_json TEXT,
                 enabled INTEGER NOT NULL,
                 PRIMARY KEY (map_id, map_revision, graph_revision, id)
             );
@@ -185,7 +186,21 @@ class SiteStore:
                 state TEXT NOT NULL,
                 actor TEXT NOT NULL,
                 created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
+                updated_at REAL NOT NULL,
+                dock_snapshot_json TEXT
+            );
+            CREATE TABLE IF NOT EXISTS dock_profiles (
+                id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                node_id TEXT NOT NULL,
+                params_json TEXT NOT NULL,
+                calibration_json TEXT NOT NULL,
+                target_z REAL,
+                source_revision INTEGER NOT NULL,
+                source_hash TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                actor TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (id, revision)
             );
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -218,6 +233,15 @@ class SiteStore:
         if version < 2:
             self._migrate_v2()
             version = 2
+        if version < 3:
+            self._migrate_v3()
+            version = 3
+        if version < 4:
+            self._migrate_v4()
+            version = 4
+        if version < 5:
+            self._migrate_v5()
+            version = 5
         self._db.execute(f'PRAGMA user_version = {int(version)}')
         self._db.commit()
         return version
@@ -262,6 +286,91 @@ class SiteStore:
                 ON missions(request_id) WHERE request_id IS NOT NULL;
             CREATE INDEX IF NOT EXISTS missions_state ON missions(state);
             CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+        ''')
+        self._db.commit()
+
+    def _migrate_v3(self):
+        """V2.1: keep the original cause separate from the final state.
+
+        ``STOP_NOT_CONFIRMED`` must not overwrite ``TF_STALE``: one column says
+        why the mission was stopped, the other says whether the stop itself
+        could be proven.  Existing rows keep empty defaults.
+        """
+
+        columns = {
+            row['name']
+            for row in self._db.execute('PRAGMA table_info(missions)')
+        }
+        additions = (
+            ('failure_phase', "TEXT NOT NULL DEFAULT ''"),
+            ('trigger_code', "TEXT NOT NULL DEFAULT ''"),
+            ('stop_confirmed', 'INTEGER'),
+        )
+        for name, spec in additions:
+            if name not in columns:
+                self._db.execute(
+                    f'ALTER TABLE missions ADD COLUMN {name} {spec}')
+        self._db.commit()
+
+    def _migrate_v4(self):
+        """Plan 50: a request fingerprint so a reused request_id is provable.
+
+        Additive and compatible: existing rows keep ``NULL`` and are compared by
+        their recoverable frozen semantics instead (see ``create_mission``).
+        A SQLite backup is *not* taken here: the migration only adds a nullable
+        column, which the old reader ignores, so it is reversible by dropping
+        the column and never rewrites mission content.
+        """
+
+        columns = {
+            row['name']
+            for row in self._db.execute('PRAGMA table_info(missions)')
+        }
+        if 'request_fingerprint' not in columns:
+            self._db.execute(
+                'ALTER TABLE missions ADD COLUMN request_fingerprint TEXT')
+        self._db.commit()
+
+    def _migrate_v5(self):
+        """Plan 72 P1: dock data as first-class node/profile state.
+
+        Additive only.  ``nodes`` keeps the legacy dock_mode/dock_distance
+        columns untouched (historical readers still see them); the new
+        ``docking_json`` carries profile binding, handover heading and the
+        reverse-return bounds.  ``dock_profiles`` is a small append-only table:
+        each bind writes a new revision so an old mission's frozen snapshot can
+        always be resolved.  No live graph row is rewritten here.
+        """
+
+        node_columns = {
+            row['name']
+            for row in self._db.execute('PRAGMA table_info(nodes)')
+        }
+        if 'docking_json' not in node_columns:
+            self._db.execute('ALTER TABLE nodes ADD COLUMN docking_json TEXT')
+        mission_columns = {
+            row['name']
+            for row in self._db.execute('PRAGMA table_info(missions)')
+        }
+        if 'dock_snapshot_json' not in mission_columns:
+            self._db.execute(
+                'ALTER TABLE missions ADD COLUMN dock_snapshot_json TEXT')
+        self._db.executescript('''
+            CREATE TABLE IF NOT EXISTS dock_profiles (
+                id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                node_id TEXT NOT NULL,
+                params_json TEXT NOT NULL,
+                calibration_json TEXT NOT NULL,
+                target_z REAL,
+                source_revision INTEGER NOT NULL,
+                source_hash TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                actor TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (id, revision)
+            );
+            CREATE INDEX IF NOT EXISTS dock_profiles_node
+                ON dock_profiles(node_id, revision);
         ''')
         self._db.commit()
 
@@ -477,6 +586,7 @@ class SiteStore:
             'approach_yaw': row['approach_yaw'],
             'dock_mode': row['dock_mode'],
             'dock_distance': row['dock_distance'],
+            'docking': _loads(row['docking_json'], None),
             'enabled': bool(row['enabled']),
         } for row in node_rows)
         edges = tuple({
@@ -517,10 +627,14 @@ class SiteStore:
                 db.execute(
                     'INSERT INTO nodes (map_id, map_revision, graph_revision, '
                     'id, kind, label, x, y, approach_yaw, dock_mode, '
-                    'dock_distance, enabled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                    'dock_distance, docking_json, enabled) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (graph.map_id, graph.map_revision, new_revision, node.id,
                      node.kind, node.label, node.x, node.y, node.approach_yaw,
-                     node.dock_mode, node.dock_distance, int(node.enabled)))
+                     node.dock_mode, node.dock_distance,
+                     (_json(node.docking.to_dict())
+                      if node.docking is not None else None),
+                     int(node.enabled)))
             for edge in graph.edges:
                 db.execute(
                     'INSERT INTO edges (map_id, map_revision, graph_revision, '
@@ -545,17 +659,105 @@ class SiteStore:
         })
         return saved
 
+    # Dock profiles ---------------------------------------------------------
+
+    def save_dock_profile(self, node_id, params, calibration, source_revision,
+                          source_hash, target_z=None, actor='system'):
+        """Append one bound docking profile revision (plan 70 section 5).
+
+        ``params`` is the already-saved ``DockingSettings`` config, never a
+        browser draft.  ``source_revision``/``source_hash`` identify exactly
+        which saved version was bound, so a later config edit can be detected
+        instead of silently changing what an existing dock means.
+        """
+
+        if not MAP_ID_PATTERN.fullmatch(str(node_id)):
+            raise ValidationError(f'节点 ID 无效: {node_id}')
+        if not isinstance(params, dict) or not params:
+            raise ValidationError('精停参数快照为空')
+        if not isinstance(calibration, dict):
+            raise ValidationError('精停标定快照必须是对象')
+        if (isinstance(source_revision, bool)
+                or not isinstance(source_revision, int)
+                or source_revision < 1):
+            raise ValidationError('源配置 revision 必须是正整数')
+        if not isinstance(source_hash, str) or not source_hash:
+            raise ValidationError('源配置 hash 缺失')
+        profile_id = f'dock-{node_id}'
+        with self._transaction() as db:
+            row = db.execute(
+                'SELECT MAX(revision) AS revision FROM dock_profiles '
+                'WHERE id = ?', (profile_id,)).fetchone()
+            revision = ((int(row['revision'])
+                         if row and row['revision'] is not None else 0) + 1)
+            db.execute(
+                'INSERT INTO dock_profiles (id, revision, node_id, params_json, '
+                'calibration_json, target_z, source_revision, source_hash, '
+                'created_at, actor) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                (profile_id, revision, str(node_id), _json(params),
+                 _json(calibration),
+                 (None if target_z is None else float(target_z)),
+                 int(source_revision), str(source_hash),
+                 float(self._clock()), str(actor or '')))
+            self._insert_event(db, 'info', 'dock_profile_bound', actor, None, {
+                'profile_id': profile_id,
+                'revision': revision,
+                'node_id': str(node_id),
+                'source_revision': int(source_revision),
+                'source_hash': str(source_hash),
+            })
+        return self.get_dock_profile(profile_id, revision)
+
+    def get_dock_profile(self, profile_id, revision=None):
+        with self._lock:
+            if revision is None:
+                row = self._db.execute(
+                    'SELECT * FROM dock_profiles WHERE id = ? '
+                    'ORDER BY revision DESC LIMIT 1',
+                    (str(profile_id),)).fetchone()
+            else:
+                row = self._db.execute(
+                    'SELECT * FROM dock_profiles WHERE id = ? AND revision = ?',
+                    (str(profile_id), int(revision))).fetchone()
+        if row is None:
+            raise NotFound(f'码头配置不存在: {profile_id}')
+        data = dict(row)
+        data['params'] = _loads(data.pop('params_json'), {})
+        data['calibration'] = _loads(data.pop('calibration_json'), {})
+        return data
+
+    def list_dock_profiles(self, node_id=None):
+        query = 'SELECT * FROM dock_profiles'
+        params = ()
+        if node_id is not None:
+            query += ' WHERE node_id = ?'
+            params = (str(node_id),)
+        query += ' ORDER BY id, revision DESC'
+        with self._lock:
+            rows = self._db.execute(query, params).fetchall()
+        result = []
+        for row in rows:
+            data = dict(row)
+            data['params'] = _loads(data.pop('params_json'), {})
+            data['calibration'] = _loads(data.pop('calibration_json'), {})
+            result.append(data)
+        return result
+
     # Missions -------------------------------------------------------------
 
     def create_mission(self, compiled, actor='system', operation_id=None,
                        kind=DEFAULT_MISSION_KIND, request_id=None,
-                       session_id='', generation=0, config_hash=None):
+                       session_id='', generation=0, config_hash=None,
+                       request_fingerprint=None, dock_snapshot=None):
         """Persist one mission and its first audit event in one transaction.
 
         ``request_id`` makes the call idempotent: the same id with the same
         payload returns the existing mission instead of creating a second one;
         the same id with a different payload is a conflict.  The unique partial
-        index on ``request_id`` is the real guard under concurrency.
+        index on ``request_id`` is the real guard under concurrency.  When a
+        ``request_fingerprint`` is supplied it is the comparison key, so a
+        reused id with a different start/goal/kind/profile cannot be mistaken
+        for the old task (plan section 3.3).
         """
 
         if kind not in MISSION_KINDS:
@@ -572,11 +774,11 @@ class SiteStore:
         if request_id:
             existing = self._mission_by_request(str(request_id))
             if existing is not None:
-                if (existing['route_hash'] == compiled.route_hash
-                        and existing['kind'] == kind
-                        and existing['goal_node'] == compiled.goal_node):
+                if self._same_request(existing, compiled, kind,
+                                      request_fingerprint):
                     return existing
-                raise Conflict('request_id 已用于另一份任务请求')
+                raise Conflict(
+                    'REQUEST_ID_CONFLICT: request_id 已用于另一份任务请求')
         mission_id = f'mission-{self._id_factory()[:16]}'
         now = float(self._clock())
         payload = compiled.to_payload()
@@ -587,8 +789,9 @@ class SiteStore:
                     'graph_revision, start_node, goal_node, node_ids, '
                     'edge_ids, route_json, route_hash, state, actor, '
                     'created_at, updated_at, kind, phase, request_id, '
-                    'session_id, generation, config_hash, operation_id) '
-                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    'session_id, generation, config_hash, operation_id, '
+                    'request_fingerprint, dock_snapshot_json) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (mission_id, compiled.map_id, compiled.map_revision,
                      compiled.graph_revision, compiled.start_node,
                      compiled.goal_node, _json(list(compiled.node_ids)),
@@ -597,7 +800,11 @@ class SiteStore:
                      kind, 'QUEUED',
                      (str(request_id) if request_id else None),
                      str(session_id or ''), int(generation or 0),
-                     config_hash, operation_id))
+                     config_hash, operation_id,
+                     (str(request_fingerprint)
+                      if request_fingerprint else None),
+                     (None if dock_snapshot is None
+                      else _json(dock_snapshot))))
                 self._insert_event(
                     db, 'info', 'mission_created', actor, operation_id, {
                         'mission_id': mission_id,
@@ -605,14 +812,43 @@ class SiteStore:
                         'start_node': compiled.start_node,
                         'goal_node': compiled.goal_node,
                         'request_id': str(request_id or ''),
+                        'execution_profile': payload.get(
+                            'execution_profile'),
                     })
         except sqlite3.IntegrityError as error:
             if request_id:
                 existing = self._mission_by_request(str(request_id))
                 if existing is not None:
-                    return existing
+                    if self._same_request(existing, compiled, kind,
+                                          request_fingerprint):
+                        return existing
+                    raise Conflict(
+                        'REQUEST_ID_CONFLICT: request_id 已用于另一份任务请求'
+                    ) from error
             raise Conflict(f'任务创建冲突: {error}') from error
         return self.get_mission(mission_id)
+
+    @staticmethod
+    def _same_request(existing, compiled, kind, request_fingerprint):
+        """Is this the same request, or merely the same id?
+
+        A recorded fingerprint is authoritative.  Rows created before plan 50
+        have no fingerprint, so their *recoverable frozen semantics* are
+        compared; if those cannot be shown to be equivalent, the id is refused
+        instead of silently returning the old task.
+        """
+
+        recorded = existing.get('request_fingerprint')
+        if request_fingerprint and recorded:
+            return (str(recorded) == str(request_fingerprint)
+                    and existing.get('kind') == kind)
+        route = existing.get('route') or {}
+        return (existing.get('route_hash') == compiled.route_hash
+                and existing.get('kind') == kind
+                and existing.get('goal_node') == compiled.goal_node
+                and existing.get('start_node') == compiled.start_node
+                and route.get('execution_profile')
+                == (compiled.to_payload().get('execution_profile')))
 
     def mission_by_request(self, request_id):
         """Return the mission created for ``request_id`` (idempotency lookup)."""
@@ -638,7 +874,98 @@ class SiteStore:
         data['route'] = _loads(data.pop('route_json'), {})
         data['node_ids'] = _loads(data.get('node_ids'), [])
         data['edge_ids'] = _loads(data.get('edge_ids'), [])
+        if 'dock_snapshot_json' in data:
+            data['dock_snapshot'] = _loads(
+                data.pop('dock_snapshot_json'), None)
         return data
+
+    def mission_evidence(self, mission_id):
+        """One mission as an exportable evidence bundle (plan section 7).
+
+        It joins the frozen route, the mission row, every event written for it
+        and a per-node stop summary.  Angles are given in both rad and degrees
+        so a report never has to guess the unit.
+        """
+
+        mission = self.get_mission(mission_id)
+        with self._lock:
+            # Early events (mission_created, activity_*) are written before the
+            # command bus exists, so they carry no operation_id.  They are still
+            # part of this mission's evidence, so the payload is searched too.
+            rows = self._db.execute(
+                'SELECT * FROM events WHERE operation_id = ? '
+                'OR payload_json LIKE ? ORDER BY id ASC',
+                (str(mission_id), f'%{mission_id}%')).fetchall()
+        events = [{
+            'id': row['id'],
+            'ts': row['ts'],
+            'level': row['level'],
+            'kind': row['kind'],
+            'payload': _loads(row['payload_json'], {}),
+        } for row in rows]
+        route = mission.get('route') or {}
+        node_stops = []
+        departures = []
+        corrections = 0
+        for event in events:
+            payload = event['payload'] or {}
+            if event['kind'] == 'node_stop_confirmed':
+                node_stops.append({
+                    'node_id': payload.get('node_id'),
+                    'point_index': payload.get('point_index'),
+                    'incoming_edge_id': payload.get('incoming_edge_id'),
+                    'incoming_edge_status': payload.get('incoming_edge_status'),
+                    'request_id': payload.get('request_id'),
+                    'generation': payload.get('generation'),
+                    'target_yaw_rad': payload.get('target_yaw'),
+                    'actual_yaw_rad': payload.get('actual_map_yaw'),
+                    'e_yaw_rad': payload.get('e_yaw'),
+                    'e_yaw_deg': payload.get('e_yaw_deg'),
+                    'e_long_m': payload.get('e_long'),
+                    'e_lat_m': payload.get('e_lat'),
+                    'correction_entries': payload.get('correction_entries'),
+                    'correction_seconds': payload.get('correction_seconds'),
+                    'capture': payload.get('capture'),
+                    'confirmed': payload.get('confirmed'),
+                    'revoked': payload.get('revoked'),
+                })
+            elif event['kind'] == 'departure_aligned':
+                departures.append({
+                    'node_id': payload.get('node_id'),
+                    'theta': payload.get('theta'),
+                })
+            if payload.get('correction_entries'):
+                corrections = max(corrections,
+                                  int(payload['correction_entries']))
+        return {
+            'schema': 's100.mission-evidence/1',
+            'exported_at': float(self._clock()),
+            'mission': mission,
+            'route': route,
+            'identity': {
+                'execution_profile': route.get('execution_profile'),
+                'pilot_version': route.get('pilot_version'),
+                'guidance_policy': route.get('guidance_policy'),
+                'arrival_policy': route.get('arrival_policy'),
+                'contract_version': route.get('contract_version'),
+                'implementation_id': route.get('implementation_id'),
+                'config_hash': route.get('config_hash'),
+            },
+            'events': events,
+            'summary': {
+                'state': mission.get('state'),
+                'kind': mission.get('kind'),
+                'reason_code': mission.get('reason_code'),
+                'trigger_code': mission.get('trigger_code'),
+                'failure_phase': mission.get('failure_phase'),
+                'stop_confirmed': mission.get('stop_confirmed'),
+                'node_count': len(mission.get('node_ids') or []),
+                'nodes_confirmed': len(node_stops),
+                'node_stops': node_stops,
+                'departures': departures,
+                'max_correction_entries': corrections,
+            },
+        }
 
     def list_missions(self, limit=50):
         with self._lock:
@@ -649,7 +976,9 @@ class SiteStore:
 
     def update_mission_state(self, mission_id, state, actor='system',
                              message=None, phase=None, reason_code=None,
-                             expected=None, operation_id=None):
+                             expected=None, operation_id=None,
+                             failure_phase=None, trigger_code=None,
+                             stop_confirmed=None):
         """Transition one mission with a guarded, transactional write.
 
         ``expected`` implements compare-and-set (a late callback cannot
@@ -681,6 +1010,12 @@ class SiteStore:
                 fields['reason_message'] = str(message)
             if reason_code is not None:
                 fields['reason_code'] = str(reason_code)
+            if failure_phase is not None:
+                fields['failure_phase'] = str(failure_phase)
+            if trigger_code is not None:
+                fields['trigger_code'] = str(trigger_code)
+            if stop_confirmed is not None:
+                fields['stop_confirmed'] = 1 if stop_confirmed else 0
             if state == 'RUNNING' and row['started_at'] is None:
                 fields['started_at'] = now
             if state in TERMINAL_STATES:
@@ -697,6 +1032,9 @@ class SiteStore:
                     'previous': current,
                     'phase': phase,
                     'reason_code': reason_code,
+                    'failure_phase': failure_phase,
+                    'trigger_code': trigger_code,
+                    'stop_confirmed': stop_confirmed,
                     'message': message,
                 })
         return self.get_mission(mission_id)

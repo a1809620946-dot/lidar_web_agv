@@ -358,3 +358,37 @@ gdb /opt/ros/humble/lib/rclcpp_components/component_container_isolated core.* -b
 - 旧配置备份：`rviz/wheeltec.rviz.bak.20261029-acc-test`。
 - 精度测试节点 `acc_test` 只**旁听** `/goal_pose`（另见 HANDOFF_20261029 §3.4），
   它不发目标、不发速度，改它不影响导航行为。
+
+## 2026-11-11：99 号初始位姿与 Fast DDS 传输故障
+
+现象：AMCL 节点 active、状态服务可查询、ROS 图可发现订阅者，但网页发布
+`/initialpose` 后没有接收回调，扫描/TF 数据也未完成定位。新建默认传输发布者
+同样失败；相同确认位姿用 UDP-only 和 Cyclone DDS 发送，AMCL 可记录
+`initialPoseReceived` / `Setting pose`，但原进程的扫描接收仍异常。
+
+处理：`localization_only.launch.py` 在包含 Nav2 定位 launch 前，仅为本次
+定位进程设置 `FASTRTPS_DEFAULT_PROFILES_FILE`，指向安装目录下
+`param/fastdds_localization_udp.xml`。该 profile 只启用 UDPv4，禁用内置
+SHM 传输；不改 AMCL 算法参数、话题 QoS、坐标帧或 IMU 校准算法。
+新 XML 首次部署后需要构建 wheeltec_nav2 以安装文件，然后明确重载定位。
+
+仍保留人工设置初始位姿；不会在启动时自动猜位置。判断成功须看到新的
+`/amcl_pose`、持续更新的地图 TF 和页面 `pose_confirmed=true`，不能把 HTTP
+accepted、节点 active 或“已发布”日志当作接收成功。静止时 AMCL pose 不必
+连续发布，地图 TF 持续更新才是正常现象。
+
+这次与近期 ROS 进程重建在时间上相关，但没有证明是哪一次重载单独触发
+共享内存通道异常；98 号去漂逻辑没有修改初始位姿代码。不要通过放宽
+AMCL 受限参数来处理通信故障，不要删除正在使用的 /dev/shm/fastrtps 文件。
+完整定位、复现、维护范围和静态验收见用户 docs 的 99 号记录。
+
+
+## 2026-11-12：V2 TF时间确认与末端交接修复（plan106）
+
+- 运行版本 `impl-6b585efb408d8431`；起步4次更新必须有直接地图TF时间证明，控制时间越过最后证明后重新计0.5s/5帧稳定；总期限仍8s。
+- 按速度、减速度、响应和航向时间提前进入接近，现有测试配置约0.680m；横向合格后锁定边轴方向。捕获/末端硬门限未放宽。
+- PC全量1164项回归通过；最终针对性12项通过（含全量后补加的1项）。仅station-web经人类明确允许后重载，AMCL/EKF/底盘保持运行；静止复核通过，未做实车运动验收。
+- IMU原始四元数短窗漂移约1.76°，但活动EKF仅融合去偏yaw角速度，没有融合该四元数；EKF同期约0.04°。不能把显示四元数漂移直接当作EKF故障。
+- 底盘aarch64二进制确认InvSqrt从float位置执行8字节long读取，存在类型/对象边界缺陷；串口读取2s超时位于ROS回调之前且忽略返回字节数。两项尚未改底盘，也不是已证明的n4失败原因，应在长任务验收前处理。
+- 地图上方区域排除对照仍存在近似等分的厘米级候选，当前n1静止视角不足以证明凹陷变化为主因；未改图或参数。
+- 本轮独立证据：`lidar_web/docs/evidence/plan106_20261112_tf_capture_sensor_audit/`。网页初始位姿确认因station重载清除，下一次任务前按原流程人工发布。

@@ -1,11 +1,20 @@
 """Tests for the application-level map/graph/mission/mode coordinator."""
 
 from pathlib import Path
+import math
 import tempfile
+import time
 import unittest
 
 from simple_follower_ros2.data_store import SiteStore
-from simple_follower_ros2.topology import Edge, GraphSnapshot, Node
+from simple_follower_ros2.docking_debug import DEFAULTS as DOCKING_DEFAULTS
+from simple_follower_ros2.topology import (
+    DockConfig,
+    DockReturn,
+    Edge,
+    GraphSnapshot,
+    Node,
+)
 from simple_follower_ros2.web_backend.commands import CommandBus
 from simple_follower_ros2.web_backend.control import (
     ControlArbiter,
@@ -67,6 +76,7 @@ class SiteServiceTest(unittest.TestCase):
         self.shared_status.update({
             'state': 'IDLE',
             'mode': 'IDLE',
+            'status_mono': time.monotonic(),
             'base_available': True,
             'lidar_available': True,
             'amcl_available': False,
@@ -278,12 +288,87 @@ class SiteServiceTest(unittest.TestCase):
         self.assertIn('IMU_NOT_CALIBRATED', codes)
         self.assertIn('SCAN_STALE', codes)
 
+    def _ready_for_start(self):
+        """Same health state as ``test_readiness_is_ready_when_everything_holds``.
+
+        Needed because the pilot version is validated *after* the hard blockers
+        (a doomed task must not be created just to report a bad field).
+        """
+
+        self.enable_topology()
+        self.shared_status.update({
+            'amcl_available': True, 'tf_fresh': True,
+            'tf': {'healthy': True, 'code': 'OK', 'detail': '定位正常',
+                   'combined_age_s': 0.05},
+            'scan_fresh': True, 'base_fresh': True,
+            'status_mono': time.monotonic(),
+        })
+
+    def test_unknown_pilot_version_is_rejected(self):
+        self.enable_topology()
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route({
+                'start_node': 'a', 'goal_node': 'b',
+                'pilot_version': 'navigation_v4'})
+        self.assertEqual(error.exception.status, 422)
+        self.assertEqual(error.exception.code, 'invalid_pilot_version')
+
+    def test_pilot_version_is_stored_in_the_mission_snapshot(self):
+        self._ready_for_start()
+        mission = self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY',
+            'pilot_version': 'navigation_v3'})
+        stored = self.service.get_mission(mission['id'])
+        self.assertEqual(stored['route']['pilot_version'], 'navigation_v3')
+
+    def test_legacy_mission_snapshot_has_no_pilot_version(self):
+        self._ready_for_start()
+        mission = self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})
+        stored = self.service.get_mission(mission['id'])
+        self.assertNotIn('pilot_version', stored['route'])
+
     def test_readiness_is_ready_when_everything_holds(self):
         self.enable_topology()
-        self.shared_status.update({'amcl_available': True})
+        self.shared_status.update({
+            'amcl_available': True, 'tf_fresh': True,
+            'tf': {'healthy': True, 'code': 'OK', 'detail': '定位正常',
+                   'combined_age_s': 0.05},
+            'scan_fresh': True, 'base_fresh': True,
+            'status_mono': time.monotonic(),
+        })
         result = self.service.readiness('NAV_ONLY')
         self.assertEqual(result['blockers'], [])
         self.assertTrue(result['can_start'])
+        self.assertEqual(result['localization']['code'], 'OK')
+
+    def test_availability_without_freshness_is_blocked(self):
+        """amcl_available only proves the node exists (plan 1.4)."""
+
+        self.enable_topology()
+        self.shared_status.update({
+            'amcl_available': True, 'tf_fresh': False,
+            'tf': {'healthy': False, 'code': 'TF_STALE',
+                   'detail': '定位时间戳过期 0.853s（上限 0.75s）',
+                   'combined_age_s': 0.853},
+            'scan_fresh': True, 'base_fresh': True,
+            'status_mono': time.monotonic(),
+        })
+        result = self.service.readiness('NAV_ONLY')
+        codes = [item['code'] for item in result['blockers']]
+        self.assertIn('TF_STALE', codes)
+        self.assertEqual(result['localization']['code'], 'TF_STALE')
+        self.assertAlmostEqual(result['localization']['age_s'], 0.853)
+
+    def test_stale_status_snapshot_blocks_a_start(self):
+        self.enable_topology()
+        self.shared_status.update({
+            'tf_fresh': True, 'scan_fresh': True, 'base_fresh': True,
+            'status_mono': time.monotonic() - 5.0,
+        })
+        codes = [item['code']
+                 for item in self.service.readiness('NAV_ONLY')['blockers']]
+        self.assertIn('STATUS_STALE', codes)
 
     def test_profile_transition_and_initial_pose(self):
         self.service.start_profile('localization')
@@ -419,6 +504,458 @@ class SiteServiceTest(unittest.TestCase):
         with self.assertRaises(ApiError) as error:
             self.service.save_map('site_20261030')
         self.assertEqual(error.exception.code, 'mode_denied')
+
+
+class OrdinaryPolicyServiceTest(unittest.TestCase):
+    """Report 44: plan/create acceptance for ``incoming_heading_v1``.
+
+    The route compiler and the pilot are tested in ``test_ordinary_arrival``;
+    this class covers the service gate: one configuration read per request, the
+    controller/kind combinations, the preview hash, and the stable error codes.
+    """
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.store = SiteStore(self.root)
+        self.addCleanup(self.store.close)
+        self.map = self.store.import_map(
+            write_map(self.root), name='warehouse')
+        self.store.activate_map(self.map['id'], self.map['revision'])
+        self.shared_status = SharedStatus()
+        self.shared_status.update({
+            'state': 'IDLE',
+            'mode': 'IDLE',
+            'status_mono': time.monotonic(),
+            'base_available': True,
+            'lidar_available': True,
+            'amcl_available': False,
+            'imu_bias_ready': True,
+            'imu_bias_fresh': True,
+            'imu_data_fresh': True,
+        })
+        self.arbiter = ControlArbiter()
+        self.modes = ModeManager()
+        self.pose_gate = PoseGate()
+        self.command_bus = CommandBus()
+        self.gateway = FakeGateway()
+        self.config_path = str(self.root / 'ordinary_stop.json')
+        self.service = self._service(self.config_path)
+        graph = GraphSnapshot(
+            self.map['id'], self.map['revision'], 0,
+            (
+                Node('a', 'station', 'A', 1.0, 1.0),
+                Node('b', 'station', 'B', 4.0, 1.0),
+                Node('c', 'station', 'C', 7.0, 1.0),
+            ),
+            (Edge('ab', 'a', 'b'), Edge('bc', 'b', 'c'),
+             Edge('cb', 'c', 'b'), Edge('ba', 'b', 'a')),
+        )
+        self.store.save_graph(graph, 0)
+        self.enable_topology()
+
+    def _service(self, path):
+        return SiteService(
+            self.store, self.gateway, self.modes, self.arbiter,
+            self.pose_gate, self.command_bus, self.shared_status,
+            ordinary_config_path=path)
+
+    def enable_topology(self):
+        self.shared_status.update({
+            'mode': 'TOPOLOGY',
+            'pose_required': False,
+            'pose_confirmed': True,
+        })
+        self.pose_gate.clear()
+
+    def write_config(self, **overrides):
+        import json
+        data = {
+            'schema_version': 1,
+            'enabled': True,
+            'config_id': 'site-1',
+            'map_id': self.map['id'],
+            'map_revision': self.map['revision'],
+            'graph_revision': self.store.get_graph(
+                self.map['id'], self.map['revision']).graph_revision,
+            'robot_geometry_hash': 'geom-1',
+            'clearance_evidence_id': 'clear-1',
+            'ordinary_node_ids': ['a', 'b', 'c'],
+            'spin_node_ids': ['a', 'b', 'c'],
+            'robot_radius_m': 0.30,
+            'clearance_margin_m': 0.05,
+        }
+        data.update(overrides)
+        with open(self.config_path, 'w', encoding='utf-8') as handle:
+            json.dump(data, handle)
+        return data
+
+    def payload(self, **overrides):
+        body = {
+            'start_node': 'a',
+            'goal_node': 'c',
+            'kind': 'NAV_ONLY',
+            'pilot_version': 'navigation_v3',
+            'arrival_policy': 'incoming_heading_v1',
+        }
+        body.update(overrides)
+        return body
+
+    def test_policy_without_a_configuration_is_refused(self):
+        self.service = self._service('')
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route(self.payload())
+        self.assertEqual(error.exception.code, 'ORDINARY_STOP_CONFIG_INVALID')
+        self.assertEqual(error.exception.status, 409)
+
+    def test_disabled_configuration_is_refused(self):
+        self.write_config(enabled=False)
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route(self.payload())
+        self.assertEqual(error.exception.code, 'ORDINARY_STOP_CONFIG_INVALID')
+
+    def test_legacy_and_shadow_controllers_are_refused(self):
+        self.write_config()
+        for version in (None, 'legacy', 'navigation_v3_shadow'):
+            body = self.payload()
+            body.pop('pilot_version')
+            if version:
+                body['pilot_version'] = version
+            with self.assertRaises(ApiError) as error:
+                self.service.plan_route(body)
+            self.assertEqual(error.exception.code,
+                             'ARRIVAL_POLICY_UNSUPPORTED', version)
+
+    def test_docking_kinds_are_refused(self):
+        self.write_config()
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route(self.payload(kind='NAV_DOCK'))
+        self.assertEqual(error.exception.code, 'DOCK_GOAL_REQUIRED')
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route(self.payload(kind='DOCK_DEBUG'))
+        self.assertEqual(error.exception.code, 'ARRIVAL_POLICY_UNSUPPORTED')
+
+    def test_unknown_policy_is_refused(self):
+        self.write_config()
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route(
+                self.payload(arrival_policy='incoming_heading_v9'))
+        self.assertEqual(error.exception.code, 'ARRIVAL_POLICY_UNSUPPORTED')
+        self.assertEqual(error.exception.status, 422)
+
+    def test_node_without_permission_is_refused(self):
+        self.write_config(ordinary_node_ids=['a', 'b'],
+                          spin_node_ids=['a', 'b'])
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route(self.payload())
+        self.assertEqual(error.exception.code, 'NODE_TURN_NOT_ALLOWED')
+
+    def test_stale_graph_binding_is_refused(self):
+        self.write_config(graph_revision=0)
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route(self.payload())
+        self.assertEqual(error.exception.code, 'ORDINARY_STOP_CONFIG_STALE')
+
+    def test_plan_exposes_headings_and_the_preview_hash(self):
+        self.write_config()
+        plan = self.service.plan_route(self.payload())
+        self.assertTrue(plan['safe'])
+        self.assertEqual(plan['arrival_policy'], 'incoming_heading_v1')
+        self.assertTrue(plan['ordinary_stop']['ready'])
+        self.assertEqual(plan['preview_route_hash'],
+                         plan['route']['route_hash'])
+        points = plan['arrival_points']
+        self.assertEqual([point['node_id'] for point in points],
+                         ['a', 'b', 'c'])
+        self.assertIsNone(points[0]['yaw'])
+        self.assertIsNone(points[0]['yaw_deg'])
+        self.assertAlmostEqual(points[1]['yaw_deg'], 0.0, places=6)
+        self.assertAlmostEqual(points[2]['yaw_deg'], 0.0, places=6)
+        self.assertTrue(all(point['spin_allowed'] for point in points))
+
+    def test_create_uses_the_previewed_hash(self):
+        self.write_config()
+        plan = self.service.plan_route(self.payload())
+        mission = self.service.create_mission(
+            self.payload(preview_route_hash=plan['preview_route_hash']))
+        self.assertEqual(mission['state'], 'ACCEPTED')
+        stored = self.store.get_mission(mission['id'])
+        self.assertEqual(stored['route']['arrival_policy'],
+                         'incoming_heading_v1')
+        self.assertEqual(
+            stored['route']['points'][1]['stop_role'], 'ordinary_stop')
+        self.assertEqual(stored['config_hash'],
+                         stored['route']['arrival_config']['config_hash'])
+
+    def test_stale_preview_is_refused_before_queueing(self):
+        self.write_config()
+        plan = self.service.plan_route(self.payload())
+        # The permission file changes between preview and creation.
+        self.write_config(config_id='site-2')
+        with self.assertRaises(ApiError) as error:
+            self.service.create_mission(
+                self.payload(preview_route_hash=plan['preview_route_hash']))
+        self.assertEqual(error.exception.code, 'PREVIEW_STALE')
+        self.assertEqual(self.command_bus.pending(), 0)
+        self.assertIsNone(self.store.active_activity())
+
+    def test_client_cannot_shrink_the_geometry_for_the_new_policy(self):
+        self.write_config(robot_radius_m=10.0)
+        plan = self.service.plan_route(
+            self.payload(robot_radius=0.01, clearance_margin=0.0))
+        self.assertFalse(plan['safe'])
+        self.assertTrue(any('净空' in item for item in plan['errors']))
+
+    def test_legacy_route_has_no_arrival_fields(self):
+        plan = self.service.plan_route(
+            {'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_ONLY'})
+        self.assertTrue(plan['safe'])
+        self.assertNotIn('arrival_policy', plan['route'])
+        self.assertNotIn('node_id', plan['route']['points'][0])
+        self.assertIsNone(plan['arrival_policy'])
+
+
+class FakeDockingSettings:
+    """Minimal saved-config source: one file, one revision, one hash."""
+
+    def __init__(self):
+        self.revision = 16
+        self.config_hash = '4e92760e26f62e5d'
+        # A bound profile always embeds the *complete* saved parameter set;
+        # a partial one is refused at preview (DOCK_CONFIG_INVALID).
+        self.config = dict(DOCKING_DEFAULTS)
+        self.config.update({
+            'marker_id': 582, 'marker_size': 0.10,
+            'target_distance': 0.23, 'target_gap': 0.0,
+        })
+
+    def snapshot(self):
+        return {
+            'config': dict(self.config), 'revision': self.revision,
+            'config_hash': self.config_hash, 'error': '', 'review': [],
+            'schema_version': 2,
+        }
+
+    def calibration_snapshot(self, with_config=True):
+        return {'status': 'none', 'model': None, 'points': [], 'error': ''}
+
+    def bump(self):
+        self.revision += 1
+        self.config_hash = 'changed-hash'
+
+
+class DockBindingServiceTest(unittest.TestCase):
+    """Plan 72 P1: dock data, saved-config binding, preview refusal."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.store = SiteStore(self.root)
+        self.addCleanup(self.store.close)
+        self.map = self.store.import_map(
+            write_map(self.root), name='warehouse')
+        self.store.activate_map(self.map['id'], self.map['revision'])
+        self.shared_status = SharedStatus()
+        self.shared_status.update({
+            'state': 'IDLE', 'mode': 'TOPOLOGY',
+            'status_mono': time.monotonic(),
+            'pose_required': False, 'pose_confirmed': True,
+            # Plan 72 P2: creation of a NAV_DOCK now reaches the mission row,
+            # so the pre-check needs the same healthy facts a real page has.
+            'tf_fresh': True, 'scan_fresh': True, 'base_fresh': True,
+            'imu_bias_ready': True, 'imu_bias_fresh': True,
+            'imu_data_fresh': True,
+        })
+        self.settings = FakeDockingSettings()
+        self.service = SiteService(
+            self.store, FakeGateway(), ModeManager(), ControlArbiter(),
+            PoseGate(), CommandBus(), self.shared_status,
+            docking_settings=self.settings)
+        self.graph = GraphSnapshot(
+            self.map['id'], self.map['revision'], 0,
+            (
+                Node('a', 'normal', 'A', 1.0, 1.0),
+                Node('b', 'normal', 'B', 4.0, 1.0),
+                Node('c', 'dock', 'C', 7.0, 1.0,
+                     docking=DockConfig(handover_yaw=0.5)),
+            ),
+            (Edge('ab', 'a', 'b'), Edge('bc', 'b', 'c'),
+             Edge('cb', 'c', 'b'), Edge('ba', 'b', 'a')),
+        )
+        self.store.save_graph(self.graph, 0)
+
+    def bind(self, **overrides):
+        body = {'node_id': 'c', 'base_graph_revision': 1,
+                'expected_source_revision': 16,
+                'expected_source_hash': '4e92760e26f62e5d'}
+        body.update(overrides)
+        return self.service.bind_dock_profile('c', body, 'tester')
+
+    def test_unbound_dock_preview_names_the_missing_profile(self):
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route({
+                'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
+        self.assertEqual(error.exception.code, 'DOCK_PROFILE_MISSING')
+        self.assertEqual(error.exception.status, 422)
+
+    def test_binding_uses_the_saved_snapshot_and_writes_the_graph(self):
+        result = self.bind()
+        profile = result['profile']
+        self.assertEqual(profile['id'], 'dock-c')
+        self.assertEqual(profile['revision'], 1)
+        self.assertEqual(profile['source_revision'], 16)
+        self.assertEqual(profile['source_hash'], '4e92760e26f62e5d')
+        self.assertEqual(profile['params']['marker_id'], 582)
+        self.assertEqual(profile['target_z'], 0.23)
+        self.assertEqual(result['graph'].graph_revision, 2)
+        node = [item for item in result['graph'].nodes
+                if item.id == 'c'][0]
+        self.assertEqual(node.docking.profile_id, 'dock-c')
+        self.assertEqual(node.docking.profile_revision, 1)
+
+    def test_bound_dock_preview_is_ready(self):
+        self.bind()
+        plan = self.service.plan_route({
+            'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
+        self.assertTrue(plan['dock']['ready'])
+        self.assertEqual(plan['dock']['profile']['id'], 'dock-c')
+        self.assertEqual(plan['dock']['handover_yaw'], 0.5)
+        self.assertEqual(plan['dock']['return']['mode'], 'reverse_only')
+
+    def visual_graph(self):
+        policy = DockReturn(
+            mode='visual_reverse_experiment',
+            scene='lab_clear_corridor', rotation_policy='lab_taught_clear_area',
+            speed_m_s=0.01, near_speed_m_s=0.005, max_angular_rad_s=0.08,
+            turn_yaw=math.pi, turn_rate_rad_s=0.10, turn_timeout_s=60.0)
+        graph = GraphSnapshot(
+            self.map['id'], self.map['revision'], 0,
+            (
+                Node('a', 'normal', 'A', 1.0, 1.0),
+                Node('c', 'dock', 'C', 7.0, 1.0,
+                     docking=DockConfig(handover_yaw=0.5,
+                                        return_policy=policy)),
+            ),
+            (Edge('ac', 'a', 'c'), Edge('ca', 'c', 'a')),
+        )
+        self.store.save_graph(graph, 1)
+
+    def test_visual_return_preview_freezes_mode_and_turn(self):
+        self.visual_graph()
+        self.bind(base_graph_revision=2)
+        plan = self.service.plan_route({
+            'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
+        dock = plan['dock']
+        self.assertTrue(dock['ready'], dock['blockers'])
+        self.assertTrue(dock['experimental_return'])
+        self.assertEqual(dock['return']['mode'], 'visual_reverse_experiment')
+        self.assertEqual(dock['return']['scene'], 'lab_clear_corridor')
+        # Plan 79 §7.1: the experiment never reports rear clearance.
+        self.assertIs(dock['rear_observation_available'], False)
+        self.assertEqual(dock['rear_policy'], 'lab_clear_corridor')
+        self.assertAlmostEqual(dock['turn_yaw_deg'], 180.0, places=3)
+        self.assertIn('后方不探测', dock['mode_notice'])
+        mission = self.service.create_mission({
+            'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK',
+            'preview_dock_hash': plan['preview_dock_hash']})
+        snapshot = self.store.get_mission(mission['id'])['dock_snapshot']
+        self.assertEqual(snapshot['return']['mode'],
+                         'visual_reverse_experiment')
+        self.assertAlmostEqual(snapshot['return']['turn_yaw'], math.pi)
+        self.assertEqual(snapshot['return']['near_speed_m_s'], 0.005)
+
+    def test_stale_source_revision_is_refused(self):
+        with self.assertRaises(ApiError) as error:
+            self.bind(expected_source_revision=15)
+        self.assertEqual(error.exception.code, 'DOCK_SETTINGS_STALE')
+        self.assertEqual(error.exception.status, 409)
+
+    def test_config_change_after_binding_requires_rebinding(self):
+        self.bind()
+        self.settings.bump()
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route({
+                'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
+        self.assertEqual(error.exception.code, 'DOCK_PROFILE_STALE')
+
+    def test_untrained_handover_is_reported(self):
+        graph = GraphSnapshot(
+            self.map['id'], self.map['revision'], 0,
+            (
+                Node('a', 'normal', 'A', 1.0, 1.0),
+                Node('c', 'dock', 'C', 7.0, 1.0, docking=DockConfig()),
+            ),
+            (Edge('ac', 'a', 'c'),),
+        )
+        self.store.save_graph(graph, 1)
+        self.bind(base_graph_revision=2)
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route({
+                'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
+        self.assertEqual(
+            error.exception.code, 'DOCK_HANDOVER_UNTRAINED')
+
+    def test_nav_dock_creation_requires_the_previewed_dock_hash(self):
+        self.bind()
+        with self.assertRaises(ApiError) as error:
+            self.service.create_mission({
+                'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
+        self.assertEqual(error.exception.code, 'DOCK_PREVIEW_STALE')
+        self.assertEqual(self.command_bus_count(), 0)
+
+    def test_nav_dock_creation_freezes_the_bound_snapshot(self):
+        self.bind()
+        body = {'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'}
+        plan = self.service.plan_route(body)
+        self.assertTrue(plan['dock']['ready'])
+        self.assertTrue(plan['preview_dock_hash'])
+        mission = self.service.create_mission(
+            dict(body, preview_dock_hash=plan['preview_dock_hash']))
+        self.assertEqual(mission['state'], 'ACCEPTED')
+        self.assertEqual(mission['kind'], 'NAV_DOCK')
+        self.assertEqual(self.command_bus_count(), 1)
+        # The row really carries the frozen dock half, not a later read.
+        stored = self.store.get_mission(mission['id'])
+        snapshot = stored['dock_snapshot']
+        self.assertEqual(snapshot['snapshot_hash'],
+                         plan['preview_dock_hash'])
+        self.assertEqual(snapshot['schema'], 's100.dock-snapshot/1')
+        self.assertEqual(snapshot['profile']['source_hash'],
+                         '4e92760e26f62e5d')
+        self.assertEqual(snapshot['profile']['params']['marker_id'], 582)
+        self.assertEqual(snapshot['handover']['yaw'], 0.5)
+        self.assertEqual(snapshot['return']['mode'], 'reverse_only')
+        # Changing the saved config afterwards must not rewrite that mission.
+        self.settings.bump()
+        again = self.store.get_mission(mission['id'])
+        self.assertEqual(again['dock_snapshot'], snapshot)
+
+    def test_stale_dock_preview_hash_is_refused(self):
+        self.bind()
+        body = {'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'}
+        self.service.plan_route(body)
+        with self.assertRaises(ApiError) as error:
+            self.service.create_mission(
+                dict(body, preview_dock_hash='deadbeefdeadbeef'))
+        self.assertEqual(error.exception.code, 'DOCK_PREVIEW_STALE')
+        self.assertEqual(self.command_bus_count(), 0)
+
+    def test_rebinding_is_refused_while_a_dock_mission_runs(self):
+        self.bind()
+        body = {'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'}
+        plan = self.service.plan_route(body)
+        self.service.create_mission(
+            dict(body, preview_dock_hash=plan['preview_dock_hash']))
+        revision = self.store.get_graph(
+            self.map['id'], self.map['revision']).graph_revision
+        with self.assertRaises(ApiError) as error:
+            self.bind(base_graph_revision=revision)
+        self.assertEqual(error.exception.code, 'DOCK_MISSION_ACTIVE')
+
+    def command_bus_count(self):
+        return self.service.command_bus.pending()
 
 
 if __name__ == '__main__':

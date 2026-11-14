@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 const { JSDOM } = require(process.env.JSDOM_PATH || 'jsdom');
 const source = fs.readFileSync(new URL('../simple_follower_ros2/web/docking.js', import.meta.url), 'utf8');
 const data = await (await fetch('http://127.0.0.1:18088/api/v1/docking')).json();
-const dom = new JSDOM('<section data-wb-panel="docking" hidden></section>', {
+const dom = new JSDOM('<div data-app-panel="docking"><section id="dockingPage" hidden></section></div>', {
   url: 'http://127.0.0.1:18088', pretendToBeVisual: true, runScripts: 'outside-only',
 });
 const w = dom.window, doc = w.document;
@@ -30,17 +30,19 @@ w.s100Api = async (path, options = {}) => {
 function click(id) { doc.querySelector(`#${id}`).click(); }
 function value(name) { return doc.querySelector(`[name="${name}"]`); }
 function tab(hidden) {
-  doc.querySelector('section').hidden = hidden;
-  w.dispatchEvent(new w.CustomEvent('s100:workbench-tab', { detail: { tab: hidden ? 'missions' : 'docking' } }));
+  doc.querySelector('#dockingPage').hidden = hidden;
+  w.dispatchEvent(new w.CustomEvent('s100:page', {
+    detail: { page: hidden ? 'map' : 'docking' },
+  }));
 }
 try {
   w.eval(source);
   assert.equal(requests.length, 0);
   tab(false); await sleep(60);
-  assert.equal(doc.querySelectorAll('#dockFields input').length, 17);
+  assert.equal(doc.querySelectorAll('#dockFields input').length, 29);
   assert.equal(post.length, 0);
   assert.equal(doc.querySelector('#dockStart').disabled, true);
-  console.log('PASS open is observe-only and all 17 parameters render');
+  console.log('PASS open is observe-only and all 29 grouped parameters render');
   value('target_distance').value = '.52';
   value('target_distance').dispatchEvent(new w.Event('input', { bubbles: true }));
   await sleep(1150);
@@ -80,8 +82,8 @@ try {
   console.log('PASS hung status request invalidates telemetry and start controls');
 } finally { w.close(); }
 
-// A fast click can reveal the workbench panel before docking.js executes.
-const early = new JSDOM('<section data-wb-panel="docking"></section>', {
+// A fast click can reveal the docking page before docking.js executes.
+const early = new JSDOM('<div data-app-panel="docking"><section id="dockingPage"></section></div>', {
   url: 'http://127.0.0.1:18088', pretendToBeVisual: true, runScripts: 'outside-only',
 });
 let earlyFrames = 0;

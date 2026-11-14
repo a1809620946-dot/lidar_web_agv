@@ -3,6 +3,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/
+# Local pytest base directory: %TEMP% carries a restrictive ACL on this machine,
+# so the documented command (plan 50 section 10.6) uses --basetemp=.pytest_tmp.
+.pytest_tmp/
+.pytest-tmp-*/
+archive/backups/
 
 # ROS / colcon
 build/

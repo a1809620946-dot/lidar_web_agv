@@ -45,6 +45,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
 from simple_follower_ros2.imu_bias import (
+    DEFAULT_RESIDUAL_LIMIT,
     BiasHealthMonitor,
     BiasState,
     CalibrationSample,
@@ -86,13 +87,30 @@ PARAMETER_DEFAULTS = {
     'verification_mean_limit': 0.0005,
     'residual_still_rate_limit': 0.005,
     'residual_tau': 20.0,
-    'residual_limit': 3.0e-4,
+    'residual_limit': DEFAULT_RESIDUAL_LIMIT,
     'residual_still_streak': 3.0,
     'residual_enabled': True,
     'bias_uncertainty': 5.0e-4,
     'cmd_epsilon': 1.0e-6,
     'future_stamp_limit': 0.5,
 }
+
+
+def residual_tracker_enabled(config):
+    """Tracker enable flag, taken from the validated configuration.
+
+    2026-11-03: the tracker used to be constructed with a hard-coded
+    ``enabled=False`` while ``residual_enabled`` defaulted to True, so the
+    parameter was dead code and the residual gyro bias (about 1.7e-4 rad/s)
+    was integrated by the EKF into 0.6 deg/min of heading drift (measured
+    6.06 deg in 10 min; docs/17 accepted 0.125 deg with the tracker on).
+    The controller permission gate (``allow_residual``) still decides *when*
+    an enabled tracker may learn.
+    """
+
+    if config is None:
+        return True
+    return bool(config.residual_enabled)
 
 
 class ImuBiasFilter(Node):
@@ -121,8 +139,8 @@ class ImuBiasFilter(Node):
         self.calibrator = ImuBiasCalibrator(config) if config else None
         self.tracker = StationaryResidualTracker(
             tau=(config.residual_tau if config else 20.0),
-            limit=(config.residual_limit if config else 3.0e-4),
-            enabled=False,
+            limit=(config.residual_limit if config else DEFAULT_RESIDUAL_LIMIT),
+            enabled=residual_tracker_enabled(config),
             still_streak=(config.residual_still_streak if config else 3.0))
         self.health = BiasHealthMonitor()
         self.policy = PolicyTracker(ttl=POLICY_TTL_SECONDS)
@@ -164,6 +182,7 @@ class ImuBiasFilter(Node):
         self._still = False
         self._last_reject_reason = ''
         self._policy_errors = 0
+        self._last_saturation_state = 'ok'
 
         self.imu_sub = self.create_subscription(
             Imu, raw_topic, self._on_imu, qos_profile_sensor_data)
@@ -280,7 +299,15 @@ class ImuBiasFilter(Node):
             self.tracker.resume()
         else:
             self.tracker.freeze()
-        residual = self.tracker.observe(now, without_bias, self._still)
+        # The tracker is a closed loop: it must observe the rate we actually
+        # publish (bias AND the current residual removed), otherwise it keeps
+        # integrating a constant offset until it hits its clamp and then
+        # over-corrects by (offset - limit).  Measured 2026-11-03: feeding the
+        # pre-residual rate left +1.35e-4 rad/s (0.46 deg/min) of uncorrected
+        # drift with residual pinned at -3e-4.
+        residual_before = float(self.tracker.residual)
+        residual = self.tracker.observe(
+            now, without_bias - residual_before, self._still)
         try:
             corrected = apply_bias_to_imu(
                 message, float(bias) + float(residual), self.calibrator.r_gz)
@@ -514,7 +541,13 @@ class ImuBiasFilter(Node):
                                   else 'fault')
             elif snapshot['ready']:
                 status.level = DiagnosticStatus.OK
-                status.message = 'bias frozen'
+                saturation = self.tracker.saturation()
+                if saturation['state'] != 'ok':
+                    status.level = DiagnosticStatus.WARN
+                    status.message = ('stationary residual ' + saturation['state']
+                                      + '; keep still and recalibrate IMU')
+                else:
+                    status.message = 'bias frozen' 
             elif snapshot['calibrating']:
                 status.level = DiagnosticStatus.WARN
                 status.message = 'calibrating'
@@ -545,6 +578,20 @@ class ImuBiasFilter(Node):
         add('attempt_request_id', snapshot.get('attempt_request_id'))
         add('grant_request_id', snapshot.get('grant_request_id'))
         add('residual_z', fmt(self.tracker.residual))
+        # Plan 63 B: a residual pinned at its clamp is a diagnosed limit, not a
+        # reason to look healthy.  Display only; no new start gate.
+        saturation = self.tracker.saturation()
+        if saturation['state'] != self._last_saturation_state:
+            self._last_saturation_state = saturation['state']
+            if saturation['state'] != 'ok':
+                self.get_logger().warning(
+                    'IMU stationary residual %s: %.9g / %.9g rad/s; '
+                    'keep still and recalibrate if sustained'
+                    % (saturation['state'], self.tracker.residual,
+                       saturation['limit']))
+        add('residual_limit', fmt(saturation['limit']))
+        add('residual_ratio', f'{saturation["ratio"]:.3f}')
+        add('residual_saturation', saturation['state'])
         add('residual_tracking', self._still and self.tracker.tracking)
         add('residual_frozen', self.tracker.frozen)
         add('residual_enabled', self.tracker.enabled)

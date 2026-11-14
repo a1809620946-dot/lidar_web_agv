@@ -110,6 +110,103 @@ def test_sensor_block_stops_immediately_then_aborts():
     assert run.step(sample(3, distance=.8), 6, ready=False) == ('lost', 0, 0)
 
 
+def test_accepted_yaw_noise_does_not_hide_slow_forward_progress():
+    config = {**DEFAULTS, 'target_distance': .23,
+              'distance_tolerance': .03, 'yaw_tolerance_deg': 3.,
+              'final_max_linear': .005, 'max_duration': 60.}
+    run = DockingRun(config, 0.)
+    for index in range(101):
+        now = index * .1
+        observation = {**sample(index, distance=.38 - .005 * now),
+                       'yaw_deg': min(2.9, .35 * now)}
+        assert run.step(observation, now)[0] == 'approaching'
+    arrival = run.arrival(observation, now)
+    assert arrival['axes']['yaw_deg']['within_tolerance']
+    assert not arrival['axes']['distance']['within_tolerance']
+    assert not arrival['complete']
+
+
+def test_forward_progress_survives_yaw_rising_above_arrival_tolerance():
+    config = {**DEFAULTS, 'target_distance': .23, 'max_duration': 45.}
+    run = DockingRun(config, 0.)
+    # Field case: forward speed about 1.2 cm/s, tag yaw rises from ~3.6 to
+    # ~8.2 degrees. Yaw is inside the entry envelope, outside final acceptance.
+    for index in range(81):
+        now = index * .1
+        observation = {**sample(index, distance=.851 - .012 * now),
+                       'yaw_deg': 3.6 if index == 0 else 8.2}
+        phase, v, _w = run.step(observation, now)
+        if index in (1, 2):
+            # The 4.6-degree single-frame jump is now a quality pause. Fresh
+            # consistent frames resume with the original task deadline.
+            assert phase == 'waiting' and v == 0.
+        else:
+            assert phase == 'approaching' and v > 0.
+    assert not run.arrival(observation, now)['complete']
+    assert not run.arrival(observation, now)['axes']['yaw_deg']['within_tolerance']
+
+
+def test_improving_alignment_cannot_hide_no_forward_progress():
+    config = {**DEFAULTS, 'target_distance': .23, 'max_duration': 45.}
+    run = DockingRun(config, 0.)
+    for index in range(33):
+        now = index * .1
+        observation = {**sample(index, distance=.8),
+                       'lateral': max(0., .01 - .002 * now),
+                       'yaw_deg': 6. - now}
+        phase, v, w = run.step(observation, now)
+        if phase == 'stalled':
+            break
+    assert (phase, v, w) == ('stalled', 0., 0.)
+    assert 3. < now <= 3.2
+
+
+def test_distance_acceptance_still_requires_final_yaw_alignment():
+    config = {**DEFAULTS, 'target_distance': .23}
+    run = DockingRun(config, 0.)
+    for index in range(36):
+        observation = {**sample(index, distance=.23), 'yaw_deg': 8.2}
+        expected = 'waiting' if index < 30 else 'alignment_required'
+        assert run.step(observation, index * .1) == (expected, 0., 0.)
+    arrival = run.arrival(observation, 1.9)
+    assert arrival['axes']['distance']['within_tolerance']
+    assert not arrival['axes']['yaw_deg']['within_tolerance']
+    assert not arrival['complete']
+
+
+def test_recorded_stop_position_is_not_docking_success():
+    config = {**DEFAULTS, 'target_distance': .23,
+              'distance_tolerance': .03, 'stable_seconds': 1.2,
+              'yaw_tolerance_deg': 3.}
+    run = DockingRun(config, 0.)
+    for index in range(40):
+        observation = {**sample(index, distance=.3787038922),
+                       'lateral': .00605377, 'yaw_deg': 2.24211}
+        phase, v, w = run.step(observation, index * .1)
+        if phase == 'stalled':
+            break
+        assert phase == 'approaching'
+    assert (phase, v, w) == ('stalled', 0., 0.)
+    arrival = run.arrival(observation, index * .1)
+    assert not arrival['geometry_accepted'] and not arrival['complete']
+    assert arrival['axes']['lateral']['within_tolerance']
+    assert arrival['axes']['yaw_deg']['within_tolerance']
+
+
+def test_arrival_diagnostic_distinguishes_geometry_hold_and_completion():
+    config = {**DEFAULTS, 'target_distance': .23, 'stable_seconds': 1.2}
+    run = DockingRun(config, 0.)
+    for index in range(14):
+        observation = sample(index, distance=.23)
+        phase, v, w = run.step(observation, index * .1)
+        arrival = run.arrival(observation, index * .1)
+        assert arrival['geometry_accepted']
+        assert arrival['complete'] is (phase == 'docked')
+        assert (v, w) == (0., 0.)
+    assert arrival['complete']
+    assert arrival['held_seconds'] >= 1.2
+
+
 def test_preview_on_demand_freshness_and_size_bound():
     now = [100.]
     preview = CameraPreview(lambda: now[0])
@@ -126,6 +223,25 @@ def test_preview_on_demand_freshness_and_size_bound():
     assert preview.latest() is None
     preview.update(b'not jpeg')
     assert preview.latest() is None
+
+
+def test_preview_prefers_a_frame_with_a_same_stamp_overlay():
+    now = [100.]
+    preview = CameraPreview(lambda: now[0])
+    assert preview.latest() is None  # lease the reader
+    first, second = b'\xff\xd8one', b'\xff\xd8two'
+    preview.update(first, 0., 'stamp-1')
+    preview.remember('stamp-1', {'corners': [[1, 2]]})
+    detail = preview.latest_detail()
+    assert detail['stamp'] == 'stamp-1'
+    assert detail['overlay'] == {'corners': [[1, 2]]}
+    preview.update(second, 0., 'stamp-2')
+    detail = preview.latest_detail()
+    assert detail['stamp'] == 'stamp-1'  # newest frame has no observation yet
+    preview.remember('stamp-2', {'corners': [[3, 4]]})
+    detail = preview.latest_detail()
+    assert detail['stamp'] == 'stamp-2'
+    assert detail['overlay'] == {'corners': [[3, 4]]}
 
 
 def test_only_config_command_accepts_long_payload():
@@ -196,4 +312,43 @@ def test_viewer_cannot_save_start_or_control_detector(tmp_path):
                 r = await getattr(client, method)(path, json=data)
                 assert r.status == 403
             assert bus.pending() == 0
+    asyncio.run(scenario())
+
+
+def test_api_exposes_groups_calibration_and_report(tmp_path):
+    async def scenario():
+        bus = CommandBus()
+        settings = DockingSettings(tmp_path / 'settings.json')
+        preview = CameraPreview()
+        assert preview.latest() is None  # lease the reader
+        preview.update(b'\xff\xd8frame', 0., 's-1')
+        preview.remember('s-1', {'stamp': 's-1', 'corners': [[1, 1]]})
+        status = SharedStatus({'state': 'IDLE', 'docking': {
+            'updated_at': time.time(), 'start_blocked': ''}})
+        app = create_app(bus, status, ScanBuffer(), PoseBuffer(),
+                         docking_settings=settings,
+                         camera_preview=preview)
+        async with TestClient(TestServer(app)) as client:
+            payload = await (await client.get('/api/v1/docking')).json()
+            assert [group['id'] for group in payload['groups']] == [
+                'marker', 'entry', 'approach', 'final', 'safety']
+            assert len(payload['fields']) == 29
+            assert payload['fields']['entry_max_range']['group'] == 'entry'
+            r = await client.get('/api/v1/docking/camera.jpg')
+            assert r.headers['X-Frame-Stamp'] == 's-1'
+            assert 'corners' in r.headers['X-Frame-Overlay']
+            r = await client.post('/api/v1/docking/calibration/point',
+                                  json={'gap_m': .08})
+            assert r.status == 202
+            r = await client.post('/api/v1/docking/calibration/remove')
+            assert r.status == 202
+            r = await client.post('/api/v1/docking/calibration/point',
+                                  json={'gap_m': .5})
+            assert r.status == 400
+            r = await client.get('/api/v1/docking/report')
+            assert r.status == 404
+            (tmp_path / 'docking_runs.jsonl').write_text(
+                '{"run_id":"abc"}\n', 'utf-8')
+            r = await client.get('/api/v1/docking/report')
+            assert r.status == 200 and (await r.json())['run_id'] == 'abc'
     asyncio.run(scenario())

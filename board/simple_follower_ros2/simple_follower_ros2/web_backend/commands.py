@@ -24,6 +24,7 @@ COMMAND_ACTIONS = frozenset((
     'docking_config',
     'docking_start',
     'docking_detector',
+    'docking_calibration',
     'cancel',
     'estop',
     'reset_estop',
@@ -145,7 +146,7 @@ class CommandBus:
         """
 
         action = _validate_action(action)
-        if action == 'docking_config':
+        if action in ('docking_config', 'docking_calibration'):
             if not isinstance(value, str) or len(value) > 4096:
                 raise InvalidCommand('精停参数必须为不超过 4096 字符的 JSON')
         else:

@@ -1,6 +1,7 @@
 """HTTP integration tests for the /api/v1 site workbench endpoints."""
 
 import tempfile
+import time
 import unittest
 
 from simple_follower_ros2.data_store import SiteStore
@@ -71,6 +72,7 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.status.update({
             'state': 'IDLE',
             'mode': 'TOPOLOGY',
+            'status_mono': time.monotonic(),
             'base_available': True,
             'lidar_available': True,
             'amcl_available': True,
@@ -170,12 +172,14 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.command_bus.pending(), 2)
 
     async def test_motion_readiness_endpoint(self):
-        self.status.update({'amcl_available': True})
+        self.status.update({'amcl_available': True, 'tf_fresh': True,
+                            'scan_fresh': True, 'base_fresh': True,
+                            'status_mono': time.monotonic()})
         response = await self.client.get(
             '/api/v1/motion/readiness?kind=NAV_ONLY')
         self.assertEqual(response.status, 200)
         payload = await response.json()
-        self.assertEqual(payload['schema_version'], 2)
+        self.assertEqual(payload['schema_version'], 4)
         self.assertEqual(payload['kind'], 'NAV_ONLY')
         self.assertIsInstance(payload['blockers'], list)
         self.assertIn('can_start', payload)

@@ -134,6 +134,25 @@
   gap: 9px;
 }
 
+/* Plan 72: dock attributes live in the node inspector, but only for a dock.
+   The block stays in normal document flow so it never covers the canvas. */
+.dock-fields {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #d8c9a8;
+  border-radius: 10px;
+  background: #fbf7ec;
+}
+
+.dock-fields[hidden] {
+  display: none;
+}
+
+.dock-fields .hint {
+  margin: 0;
+}
+
 .stack-form label,
 .inline-form label {
   display: grid;
@@ -260,10 +279,76 @@
   margin-top: 10px;
 }
 
-.mission-reason {
+.mission-reason,
+.mission-info {
   flex: 1 0 100%;
   font-size: 12px;
+}
+
+.mission-reason {
   color: #9c2b2b;
+}
+
+.mission-info {
+  color: #28654a;
+}
+
+/* Plan 72 §6.2 B: the six dock segments, in the mission history row. */
+.mission-progress {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.mission-step {
+  padding: 2px 7px;
+  border: 1px solid #cfdad2;
+  border-radius: 999px;
+  background: #fff;
+  color: #68716c;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mission-step.is-done {
+  border-color: #a7c9b6;
+  background: #e3f5ea;
+  color: #1f6b45;
+}
+
+.mission-step.is-current {
+  border-color: #8fb3cc;
+  background: #dfeaf1;
+  color: #245f82;
+}
+
+.mission-step.is-failed {
+  border-color: #d8a7a2;
+  background: #f6dfdc;
+  color: #9c2b2b;
+}
+
+.mission-progress-note {
+  font-size: 11px;
+  color: #68716c;
+}
+
+.mission-progress-note.is-error {
+  color: #9c2b2b;
+}
+
+.dock-readiness {
+  color: #2f4a3b;
+}
+
+.dock-readiness.error {
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: #fdf3df;
+  color: #7a4d0b;
 }
 
 .mission-form {
@@ -354,6 +439,11 @@
 }
 
 @media (max-width: 760px) {
+  .workbench-tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
   .workbench-columns,
   .topology-layout {
     grid-template-columns: 1fr;

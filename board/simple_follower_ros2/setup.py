@@ -62,6 +62,7 @@ setup(
             'motion_policy_node = simple_follower_ros2.motion_policy_node:main',
             'imu_ekf_config = simple_follower_ros2.imu_ekf_config:main',
             'drift_probe = simple_follower_ros2.drift_probe:main',
+            'tf_probe = simple_follower_ros2.tf_probe:main',
         ],
     },
 )

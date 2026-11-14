@@ -16,7 +16,6 @@ import time
 
 from aiohttp import web
 import rclpy
-from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import (
     DurabilityPolicy,
@@ -24,7 +23,6 @@ from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
 )
-from sensor_msgs.msg import LaserScan
 
 from simple_follower_ros2.station_demo import (
     ROUTES_DIR,
@@ -54,10 +52,27 @@ from simple_follower_ros2.web_backend.streams import (
     PoseBuffer,
     ScanBuffer,
 )
+from simple_follower_ros2.web_backend.visual_feed import (
+    VisualFeed,
+    make_pairing_lookup,
+)
+from simple_follower_ros2.visual_tf import VisualPairer
 
 
 DEFAULT_HOST = '0.0.0.0'
 DEFAULT_PORT = 8088
+
+# Plan section 6 target structure: one control tick every 50 ms, a status
+# snapshot at 5 Hz and ROS graph queries at 1 Hz.  Before this the loop ran
+# "as fast as possible", spending roughly one full core on publisher counting
+# and snapshots while ``spin_once`` handled a single callback per pass.
+# The control tick is an rclpy timer inside the controller, so this loop only
+# has to keep the executor spinning.  Spinning is continuous on purpose: every
+# spin_once rebuilds a WaitSet (~3.4 ms on this board), so a paced loop would
+# cap callback throughput far below the sensor rate and starve /scan or /odom.
+SNAPSHOT_PERIOD_SECONDS = 0.2
+SYSTEM_TRACE_SECONDS = 1.0
+SPIN_TIMEOUT_SECONDS = 0.2
 
 # The Web service owns the ROS module lifecycle.  s100-base / s100-lidar stay
 # disabled in systemd; station_web starts them a few seconds after the HTTP
@@ -71,6 +86,20 @@ AUTOSTART_MODULES = tuple(
     if item.strip()
 )
 AUTOSTART_DELAY_SECONDS = 3.0
+
+
+def _env_flag(name, default=False):
+    """Boolean environment switch, same acceptance as station_demo._env_flag."""
+
+    raw = os.environ.get(name)
+    if raw is None:
+        return bool(default)
+    text = str(raw).strip().lower()
+    if text in ('1', 'on', 'true', 'yes', 'enabled'):
+        return True
+    if text in ('0', 'off', 'false', 'no', 'disabled'):
+        return False
+    return bool(default)
 
 
 def _build_stamp():
@@ -107,31 +136,74 @@ def _autostart_robot_modules(gateway, shared_status, stop_event):
 
 def _attach_visual_subscriptions(controller, scan_buffer, pose_buffer,
                                  map_buffer):
-    sensor_qos = QoSProfile(
-        history=HistoryPolicy.KEEP_LAST,
-        depth=1,
-        reliability=ReliabilityPolicy.BEST_EFFORT,
-        durability=DurabilityPolicy.VOLATILE,
-    )
+    """Wire the browser buffers without adding a second reader per topic.
+
+    The controller already subscribes to /scan and /amcl_pose.  A duplicate
+    subscription doubles the message rate for the same data, and every extra
+    message costs a full executor pass (~4 ms on this board).
+    """
+
     map_qos = QoSProfile(
         history=HistoryPolicy.KEEP_LAST,
         depth=1,
         reliability=ReliabilityPolicy.RELIABLE,
         durability=DurabilityPolicy.TRANSIENT_LOCAL,
     )
-    controller.web_scan_subscription = controller.create_subscription(
-        LaserScan, '/scan', scan_buffer.update, sensor_qos)
-    controller.web_pose_subscription = controller.create_subscription(
-        PoseWithCovarianceStamped, '/amcl_pose', pose_buffer.update,
-        sensor_qos)
+    controller.web_scan_buffer = scan_buffer
+    controller.web_pose_buffer = pose_buffer
     controller.web_map_subscription = controller.create_subscription(
         OccupancyGrid, '/map', map_buffer.update, map_qos)
+
+
+def _visual_pairing_enabled():
+    """V3 S1 rollback switch: ``STATION_VISUAL_PAIRING=0`` turns pairing off."""
+
+    mode = os.environ.get('STATION_VISUAL_PAIRING', '1').strip().lower()
+    return mode not in ('0', 'off', 'false', 'no')
+
+
+def _build_visual_feed(controller, scan_buffer, shared_status):
+    """Start the read-only pairing worker, or return None when switched off."""
+
+    if not _visual_pairing_enabled():
+        print('[station_web] visual pairing disabled by environment',
+              flush=True)
+        return None
+
+    def context():
+        status = shared_status.get()
+        return {
+            'map_id': status.get('active_map_id'),
+            'map_revision': status.get('active_map_revision'),
+            'session': status.get('session_id'),
+        }
+
+    lookup = make_pairing_lookup(controller.tf_buffer)
+
+    def ros_now():
+        """ROS clock in seconds, or ``None`` when the node cannot supply it.
+
+        Ages of ROS header stamps must be measured against this clock, never
+        against ``time.monotonic`` (record 49: subtracting the two produced a
+        large negative transform age that the page then clamped to 0).
+        """
+        try:
+            return controller.get_clock().now().nanoseconds / 1e9
+        except Exception:  # noqa: BLE001 - a missing clock is data, not a crash
+            return None
+
+    pairer = VisualPairer(lookup, ros_clock=ros_now)
+    feed = VisualFeed(
+        scan_buffer, pairer, context=context,
+        composition=getattr(lookup, 'composition', None))
+    feed.start()
+    return feed
 
 
 async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
                  map_buffer, teleop_manager, systemd_gateway, security,
                  site_service, arbiter, stop_event, ready_event, host, port,
-                 docking_settings, camera_preview):
+                 docking_settings, camera_preview, visual_feed):
     runner = web.AppRunner(create_app(
         command_bus,
         shared_status,
@@ -149,6 +221,7 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
         build=_build_stamp(),
         docking_settings=docking_settings,
         camera_preview=camera_preview,
+        visual_feed=visual_feed,
     ))
     await runner.setup()
     site = web.TCPSite(runner, host, port)
@@ -170,13 +243,13 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
 def _run_server(command_bus, shared_status, scan_buffer, pose_buffer,
                 map_buffer, teleop_manager, systemd_gateway, security,
                 site_service, arbiter, stop_event, ready_event, host, port,
-                docking_settings, camera_preview):
+                docking_settings, camera_preview, visual_feed):
     try:
         asyncio.run(_serve(
             command_bus, shared_status, scan_buffer, pose_buffer,
             map_buffer, teleop_manager, systemd_gateway, security,
             site_service, arbiter, stop_event, ready_event, host, port,
-            docking_settings, camera_preview))
+            docking_settings, camera_preview, visual_feed))
     except Exception as error:
         shared_status.update({
             **shared_status.get(),
@@ -230,43 +303,84 @@ def main():
             command_bus,
             shared_status,
             stations_provider=lambda: controller.stations,
+            # Report 60: the controller already honours this switch when it
+            # re-checks an arrival snapshot, but the Web/API layer did not, so a
+            # test-only evidence file could never be used from the page even on
+            # an explicit test activation.  Off by default; when it is on, the
+            # capability block still reports ``test_only_evidence: true`` and the
+            # page shows it, so a test-only site can never look approved.
+            allow_test_evidence=_env_flag(
+                'STATION_LINE_STOP_V2_TEST_EVIDENCE', False),
+            # Plan 72 P1: binding always reads the saved docking config, so the
+            # service needs the same DockingSettings instance the debug page
+            # and runtime use (one file, one revision counter).
+            docking_settings=docking_settings,
         )
     scan_buffer = ScanBuffer()
     pose_buffer = PoseBuffer()
     map_buffer = MapBuffer()
     _attach_visual_subscriptions(
         controller, scan_buffer, pose_buffer, map_buffer)
+    # V3 S1: read-only scan-stamp pairing.  It owns a thread, reads only the
+    # scan slot and never publishes; the control path is untouched.
+    visual_feed = _build_visual_feed(controller, scan_buffer, shared_status)
 
+    # P0 (2026-11-02): a controller-loop exception used to reach the shutdown
+    # path as an anonymous "CANCELED / 控制器关闭", hiding a crashing stop state
+    # machine behind a normal operator cancel.  Keep the exception, hand it to
+    # ``shutdown`` so the mission is persisted as FAILED with the real cause,
+    # then let the process exit non-zero instead of reporting success.
+    fatal = None
     try:
         server_thread = threading.Thread(
             target=_run_server,
             args=(command_bus, shared_status, scan_buffer, pose_buffer,
                   map_buffer, teleop_manager, systemd_gateway, security,
                   site_service, arbiter, stop_event, ready_event,
-                  host, port, docking_settings, camera_preview),
+                  host, port, docking_settings, camera_preview, visual_feed),
             daemon=True,
         )
         server_thread.start()
         ready_event.wait(timeout=8)
 
         def stop(_signal=None, _frame=None):
-            controller.shutdown()
+            controller.shutdown(reason='signal')
             stop_event.set()
 
         signal.signal(signal.SIGINT, stop)
         signal.signal(signal.SIGTERM, stop)
 
-        while controller.running and not stop_event.is_set():
-            controller.spin_once()
+        next_system = time.monotonic()
+
+        def publish_status():
+            nonlocal next_system
             snapshot = controller.status_snapshot()
             shared_status.update(snapshot)
             pose_gate.observe(bool(snapshot.get('amcl_fresh')))
             shared_status.update(pose_gate.snapshot())
+            now = time.monotonic()
+            if now >= next_system:
+                controller.trace_system()
+                next_system = now + SYSTEM_TRACE_SECONDS
+
+        # Runs inside the control thread, 5 Hz, outside the callback path.
+        controller.status_hook = publish_status
+        while controller.running and not stop_event.is_set():
+            controller.spin_some(SPIN_TIMEOUT_SECONDS)
     except KeyboardInterrupt:
         pass
+    except BaseException as error:  # noqa: BLE001 - keep the cause, do not fake success
+        fatal = error
+        print(f'[station_web] controller loop failed: {error}', flush=True)
+        raise
     finally:
-        controller.shutdown()
+        try:
+            controller.shutdown(error=fatal)
+        except Exception as error:  # noqa: BLE001 - never mask the original fault
+            print(f'[station_web] shutdown failed: {error}', flush=True)
         controller.docking.close()
+        if visual_feed is not None:
+            visual_feed.stop()
         shared_status.update(controller.status_snapshot())
         stop_event.set()
         controller.destroy_node()

@@ -7,21 +7,63 @@ gateway.  HTTP handlers are thin adapters over these methods.
 
 import io
 import math
+import os
+import time
+from dataclasses import replace
 from pathlib import Path
 import uuid
 import zipfile
 
 import yaml
 
-from simple_follower_ros2.data_store import Conflict
+from simple_follower_ros2 import implementation_id as runtime_identity
+from simple_follower_ros2.data_store import Conflict, NotFound
+from simple_follower_ros2.docking_debug import FIELDS as DOCKING_FIELDS
+from simple_follower_ros2.docking_geometry import target_from_gap
 from simple_follower_ros2.map_data import MAP_ID_PATTERN, read_pgm
 from simple_follower_ros2.motion_supervisor import (
     LEGACY_STATE_MAP,
     evaluate_readiness,
 )
+from simple_follower_ros2.ordinary_arrival import (
+    EXECUTION_PROFILE_INCOMING_HEADING_V1,
+    EXECUTION_PROFILE_LEGACY,
+    EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+    EXECUTION_PROFILES,
+    FAIL_CONFIG_INVALID,
+    FAIL_CONFIG_STALE,
+    FAIL_CONTRACT_UNSUPPORTED,
+    FAIL_IMPLEMENTATION_MISMATCH,
+    FAIL_POLICY_UNSUPPORTED,
+    FAIL_PREVIEW_STALE,
+    FAIL_PROFILE_MISMATCH,
+    FAIL_PROFILE_REQUIRED,
+    FAIL_PROFILE_UNSUPPORTED,
+    FAIL_REQUEST_CONFLICT,
+    OrdinaryStopError,
+    POLICY_INCOMING_HEADING_V2,
+    PROFILE_LABELS,
+    SUPPORTED_CONTRACTS,
+    bind_line_stop_config,
+    check_profile_consistency,
+    expand_execution_profile,
+    line_stop_software_readiness,
+    load_config,
+    normalize_arrival_policy,
+    unconfigured_readiness,
+)
+from simple_follower_ros2.dock_mission import (
+    DockMissionError,
+    build_dock_snapshot,
+    dock_snapshot_hash,
+    validate_dock_snapshot,
+)
 from simple_follower_ros2.topology import (
     DEFAULT_CLEARANCE_MARGIN,
     DEFAULT_ROBOT_RADIUS,
+    DOCK_RETURN_MODES,
+    DockConfig,
+    DockReturn,
     TopologyError,
     compile_route,
     graph_from_dict,
@@ -45,7 +87,19 @@ PROFILE_TO_MODE = {
 }
 
 MISSION_KINDS = ('NAV_ONLY', 'NAV_DOCK', 'DOCK_DEBUG')
-READINESS_SCHEMA_VERSION = 2
+#: Controllers a mission snapshot may request (S2).  ``legacy`` and "no field"
+#: both mean the V2 pilot, so an old client keeps the old behaviour.
+PILOT_VERSIONS = ('legacy', 'navigation_v3', 'navigation_v3_shadow')
+READINESS_SCHEMA_VERSION = 4
+#: Plan 50: the new profile runs only after a deliberate maintenance step.
+#: Default false keeps every existing fleet on the historical behaviour, so a
+#: code deployment alone can never move a vehicle under a new control law.
+LINE_STOP_ACTIVATE_ENV = 'STATION_LINE_STOP_V2_ACTIVATE'
+LINE_STOP_CHECKPOINT_ENV = 'STATION_LINE_STOP_V2_CHECKPOINT'
+PROFILE_LABEL_LEGACY = PROFILE_LABELS[EXECUTION_PROFILE_LEGACY]
+# A status snapshot older than this is not evidence of health: the page and the
+# accept path must say UNKNOWN/STALE instead of reusing it (plan 5.1).
+STATUS_MAX_AGE_SECONDS = 0.5
 # Blockers that mean "do not even create the task"; the rest are short-lived
 # health waits the controller handles in PREPARING.
 HARD_MISSION_BLOCKERS = (
@@ -54,6 +108,32 @@ HARD_MISSION_BLOCKERS = (
     'CONFIG_INVALID', 'DOCKING_NOT_AVAILABLE', 'DOCK_EXIT_REQUIRED',
     'PROCESS_RESTARTED',
 )
+#: Plan 72 P2 wires the mission chain.  A NAV_DOCK task is accepted only when
+#: the dock data is complete, its frozen snapshot hash matches the preview, and
+#: the return policy is executable; a code deployment alone never starts motion
+#: (the vehicle still needs an operator to create the task).
+DOCK_MISSION_ENABLED = True
+
+
+def _env_flag(name, default=False):
+    raw = os.environ.get(name)
+    if raw is None:
+        return bool(default)
+    return str(raw).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _status_age(status):
+    """Age of the controller snapshot, in seconds, or ``None``.
+
+    The value comes from ``time.monotonic`` inside the controller process, so it
+    is only comparable within this process.  HTTP ``server_time`` is a
+    transport detail and must never refresh an old snapshot's lifetime.
+    """
+
+    produced = status.get('status_mono')
+    if not isinstance(produced, (int, float)):
+        return None
+    return max(0.0, time.monotonic() - float(produced))
 
 
 def _motion_state_name(status):
@@ -69,10 +149,18 @@ class ApiError(RuntimeError):
         self.code = code
 
 
+def node_by_id(graph, node_id):
+    for node in graph.nodes:
+        if node.id == node_id:
+            return node
+    return None
+
+
 class SiteService:
     def __init__(self, store, gateway, mode_manager, arbiter, pose_gate,
                  command_bus, shared_status, stations_provider=None,
-                 clock=None):
+                 clock=None, ordinary_config_path=None,
+                 allow_test_evidence=False, docking_settings=None):
         self.store = store
         self.gateway = gateway
         self.modes = mode_manager
@@ -80,8 +168,24 @@ class SiteService:
         self.pose_gate = pose_gate
         self.command_bus = command_bus
         self.shared_status = shared_status
+        #: Plan 72: the already-saved docking config is the only binding source.
+        #: ``None`` keeps this service usable in tests that never touch a dock.
+        self.docking_settings = docking_settings
         self.stations_provider = stations_provider or (lambda: {})
         self._clock = clock
+        # Report 44: absolute path override; ``None`` means "read the
+        # STATION_ORDINARY_STOP_CONFIG environment variable".  The service never
+        # writes this file and never invents permissions.
+        self.ordinary_config_path = ordinary_config_path
+        # Plan 50: staged by default.  Activation is a separate, explicit
+        # maintenance decision; a normal deployment must not flip it.
+        self.line_stop_activated = _env_flag(LINE_STOP_ACTIVATE_ENV)
+        #: Only the isolated acceptance instance sets this.  It lets a
+        #: ``test_only`` evidence file become site-ready *there*, and the
+        #: capability block keeps saying ``test_only_evidence: true``.
+        self.allow_test_evidence = bool(allow_test_evidence)
+        self.line_stop_checkpoint = (
+            str(os.environ.get(LINE_STOP_CHECKPOINT_ENV) or '').strip() or None)
         # A fresh process owns a fresh task session: interrupted missions are
         # closed with their real reason instead of being replayed.
         self.session_id = uuid.uuid4().hex[:16]
@@ -341,6 +445,314 @@ class SiteService:
             raise ApiError(str(error), 409, 'graph_conflict') from error
         return saved
 
+    # Docks ----------------------------------------------------------------
+
+    def _dock_profile_record(self, node):
+        """The bound profile, or ``None`` when it was never bound/vanished."""
+
+        dock = node.docking
+        if dock is None or not dock.profile_id:
+            return None
+        try:
+            return self.store.get_dock_profile(
+                dock.profile_id, dock.profile_revision)
+        except NotFound:
+            try:
+                # Pinned revision gone: report the latest so the blocker can
+                # say "stale" instead of hiding the real record.
+                return self.store.get_dock_profile(dock.profile_id)
+            except NotFound:
+                return None
+
+    def _dock_snapshot(self, node):
+        """Freeze everything one NAV_DOCK mission executes (plan 70 §5).
+
+        Built only from server-side data: the bound profile record (which is
+        itself a copy of the *saved* docking settings), the taught handover and
+        the return policy.  The browser never supplies parameters.
+        """
+
+        if node is None or node.kind != 'dock' or node.docking is None:
+            raise ApiError('码头配置不完整，无法生成任务快照', 422,
+                           'DOCK_PROFILE_MISSING')
+        profile = self._dock_profile_record(node)
+        if profile is None:
+            raise ApiError(f'码头 {node.id} 绑定的精停配置不存在', 422,
+                           'DOCK_PROFILE_MISSING')
+        active, graph = self._active_graph()
+        try:
+            return build_dock_snapshot(
+                node_id=node.id, node_x=node.x, node_y=node.y,
+                map_id=active['id'], map_revision=active['revision'],
+                graph_revision=graph.graph_revision,
+                profile=profile,
+                handover_yaw=node.docking.handover_yaw,
+                wait_timeout_s=node.docking.wait_timeout_s,
+                return_policy=node.docking.return_policy.to_dict(),
+                implementation_id=runtime_identity.implementation_id(),
+                now=time.time())
+        except DockMissionError as error:
+            raise ApiError(str(error), 422, 'DOCK_CONFIG_INVALID') from error
+
+    def dock_blockers(self, node):
+        """Everything that makes this dock unusable for NAV_DOCK, in order."""
+
+        blockers = []
+        if node is None or node.kind != 'dock':
+            return [{
+                'code': 'DOCK_GOAL_REQUIRED',
+                'message': 'NAV_DOCK 的终点必须是码头节点'}]
+        dock = node.docking
+        if dock is None or not dock.profile_id:
+            blockers.append({
+                'code': 'DOCK_PROFILE_MISSING',
+                'message': f'码头 {node.id} 尚未绑定已保存的精停配置'})
+        if dock is not None and dock.handover_yaw is None:
+            blockers.append({
+                'code': 'DOCK_HANDOVER_UNTRAINED',
+                'message': f'码头 {node.id} 尚未示教交接朝向'})
+        if dock is not None and dock.return_policy.mode not in DOCK_RETURN_MODES:
+            blockers.append({
+                'code': 'DOCK_RETURN_MODE_INVALID',
+                'message': '返航方式只能是 ' + ' 或 '.join(DOCK_RETURN_MODES)})
+        if (dock is not None
+                and dock.return_policy.mode == 'visual_reverse_experiment'):
+            if dock.return_policy.scene != 'lab_clear_corridor':
+                blockers.append({
+                    'code': 'DOCK_RETURN_SCENE_INVALID',
+                    'message': '视觉退出实验只允许 lab_clear_corridor 场景：'
+                               '退出通道须由现场保证空闲'})
+            if dock.return_policy.rotation_policy != 'lab_taught_clear_area':
+                blockers.append({
+                    'code': 'DOCK_RETURN_ROTATION_INVALID',
+                    'message': '交接区转向前提必须是 lab_taught_clear_area'})
+        snapshot = (None if self.docking_settings is None
+                    else self.docking_settings.snapshot())
+        if snapshot is None:
+            blockers.append({
+                'code': 'DOCK_SETTINGS_UNAVAILABLE',
+                'message': '精停参数服务不可用，无法校验码头绑定'})
+            return blockers
+        if snapshot.get('error') or snapshot.get('review'):
+            blockers.append({
+                'code': 'DOCK_CONFIG_INVALID',
+                'message': '已保存的精停参数需要人工复核后重新保存'})
+        if dock is not None and dock.profile_id:
+            profile = self._dock_profile_record(node)
+            if profile is None:
+                blockers.append({
+                    'code': 'DOCK_PROFILE_MISSING',
+                    'message': f'绑定的精停配置 {dock.profile_id} 不存在'})
+            else:
+                if profile.get('node_id') != node.id:
+                    blockers.append({
+                        'code': 'DOCK_PROFILE_NODE_MISMATCH',
+                        'message': '绑定的精停配置属于其它码头'})
+                if (int(profile.get('source_revision') or 0)
+                        != int(snapshot.get('revision') or 0)
+                        or str(profile.get('source_hash') or '')
+                        != str(snapshot.get('config_hash') or '')):
+                    blockers.append({
+                        'code': 'DOCK_PROFILE_STALE',
+                        'message': '精停参数在绑定后已修改：请重新绑定当前已保存配置'})
+                if (dock.profile_revision is not None
+                        and int(profile.get('revision') or 0)
+                        != int(dock.profile_revision)):
+                    blockers.append({
+                        'code': 'DOCK_PROFILE_STALE',
+                        'message': '码头引用的配置版本不是最近一次绑定：请重新绑定'})
+                params = profile.get('params') or {}
+                if ('marker_id' not in params
+                        or 'marker_size' not in params):
+                    blockers.append({
+                        'code': 'DOCK_CONFIG_INVALID',
+                        'message': '绑定的精停配置缺少标签 ID／边长，请重新绑定'})
+                missing = sorted(set(DOCKING_FIELDS) - set(params))
+                if missing:
+                    blockers.append({
+                        'code': 'DOCK_CONFIG_INVALID',
+                        'message': '绑定的精停配置不完整（缺少 '
+                                   + '、'.join(missing[:4]) + '），请重新绑定'})
+        return blockers
+
+    def dock_preview(self, node):
+        """Read-only dock block for preview; never raises on missing data."""
+
+        if node is None:
+            return None
+        snapshot = ({} if self.docking_settings is None
+                    else self.docking_settings.snapshot())
+        profile = self._dock_profile_record(node)
+        dock = node.docking
+        blockers = self.dock_blockers(node)
+        dock_snapshot_value = None
+        snapshot_hash = None
+        if not blockers:
+            try:
+                dock_snapshot_value = self._dock_snapshot(node)
+                snapshot_hash = dock_snapshot_value['snapshot_hash']
+            except ApiError as error:
+                blockers = blockers + [{
+                    'code': error.code,
+                    'message': str(error)}]
+        return {
+            'node_id': node.id,
+            'kind': node.kind,
+            'profile': (None if profile is None else {
+                'id': profile.get('id'),
+                'revision': profile.get('revision'),
+                'source_revision': profile.get('source_revision'),
+                'source_hash': profile.get('source_hash'),
+                'target_z': profile.get('target_z'),
+                'marker_id': (profile.get('params') or {}).get('marker_id'),
+                'marker_size': (profile.get('params') or {}).get('marker_size'),
+            }),
+            'handover_yaw': None if dock is None else dock.handover_yaw,
+            'handover_yaw_deg': (None if dock is None
+                                 or dock.handover_yaw is None
+                                 else round(math.degrees(dock.handover_yaw), 3)),
+            'wait_timeout_s': None if dock is None else dock.wait_timeout_s,
+            'return': None if dock is None else dock.return_policy.to_dict(),
+            'return_mode': None if dock is None else dock.return_policy.mode,
+            'experimental_return': bool(
+                dock is not None
+                and dock.return_policy.mode == 'visual_reverse_experiment'),
+            # Plan 79 §7.1: the experiment must never read as "rear clear".
+            'rear_observation_available': (
+                False if dock is not None
+                and dock.return_policy.mode == 'visual_reverse_experiment'
+                else None),
+            'rear_policy': (
+                'lab_clear_corridor' if dock is not None
+                and dock.return_policy.mode == 'visual_reverse_experiment'
+                else None),
+            'rotation_policy': (None if dock is None
+                                else dock.return_policy.rotation_policy),
+            'turn_yaw': None if dock is None else dock.return_policy.turn_yaw,
+            'turn_yaw_deg': (
+                None if dock is None or dock.return_policy.turn_yaw is None
+                else round(math.degrees(dock.return_policy.turn_yaw), 3)),
+            'mode_notice': (
+                '视觉倒退实验模式，后方不探测；退出通道须由现场保持空闲'
+                if dock is not None
+                and dock.return_policy.mode == 'visual_reverse_experiment'
+                else None),
+            'snapshot_hash': snapshot_hash,
+            'snapshot_ready': dock_snapshot_value is not None,
+            'current_settings': {
+                'revision': snapshot.get('revision'),
+                'config_hash': snapshot.get('config_hash'),
+            },
+            'ready': not blockers,
+            'blockers': blockers,
+        }
+
+    def bind_dock_profile(self, node_id, payload, actor='system'):
+        """Bind the *saved* docking config to one dock node (plan 70 §5).
+
+        The browser never supplies parameters: it names the source revision and
+        hash it saw, so a config edited in another tab is refused instead of
+        being silently bound.  Binding also writes the profile reference into
+        the graph (a new revision), keeping the node and the record consistent.
+        """
+
+        if self.docking_settings is None:
+            raise ApiError('精停参数服务不可用，无法绑定', 503,
+                           'DOCK_SETTINGS_UNAVAILABLE')
+        active, graph = self._active_graph()
+        node = node_by_id(graph, node_id)
+        if node is None:
+            raise ApiError(f'节点不存在: {node_id}', 404, 'not_found')
+        if node.kind != 'dock':
+            raise ApiError(
+                f'节点 {node.id} 不是码头：请先把节点类型改为码头并保存图',
+                422, 'DOCK_GOAL_REQUIRED')
+        # Plan 72 P2: a running NAV_DOCK task owns its frozen profile.  Rebinding
+        # the same dock mid-run would confuse the operator about what executes;
+        # the mission itself already ignores the new record.
+        activity = self.store.active_activity()
+        if activity is not None and activity.get('kind') == 'mission':
+            try:
+                running = self.store.get_mission(str(activity.get('ident')))
+            except Exception:  # noqa: BLE001 - an unknown activity is not ours
+                running = None
+            if (running is not None
+                    and running.get('kind') == 'NAV_DOCK'
+                    and str(running.get('goal_node')) == node.id
+                    and running.get('state') in (
+                        'ACCEPTED', 'PREPARING', 'RUNNING')):
+                raise ApiError(
+                    f'码头 {node.id} 的 NAV_DOCK 任务正在执行或等待启动，'
+                    '拒绝修改绑定', 409, 'DOCK_MISSION_ACTIVE')
+        snapshot = self.docking_settings.snapshot()
+        if snapshot.get('error') or snapshot.get('review'):
+            raise ApiError(
+                '已保存的精停参数需要人工复核后重新保存，不能绑定', 409,
+                'DOCK_CONFIG_INVALID')
+        expected_revision = payload.get('expected_source_revision')
+        if expected_revision not in (None, ''):
+            try:
+                expected_revision = int(expected_revision)
+            except (TypeError, ValueError) as error:
+                raise ApiError('expected_source_revision 必须是整数', 422,
+                               'invalid_source') from error
+            if expected_revision != int(snapshot.get('revision') or 0):
+                raise ApiError(
+                    f'精停参数已从 revision {expected_revision} 变为 '
+                    f'{snapshot.get("revision")}：请刷新后重新绑定', 409,
+                    'DOCK_SETTINGS_STALE')
+        expected_hash = str(payload.get('expected_source_hash') or '')
+        if expected_hash and expected_hash != str(
+                snapshot.get('config_hash') or ''):
+            raise ApiError(
+                '精停参数内容已变化（hash 不一致）：请刷新后重新绑定', 409,
+                'DOCK_SETTINGS_STALE')
+        calibration = self.docking_settings.calibration_snapshot()
+        model = calibration.get('model') or {}
+        target_z = None
+        if calibration.get('status') == 'valid':
+            target_z = target_from_gap(snapshot.get('config') or {}, model)
+        if target_z is None:
+            target_z = (snapshot.get('config') or {}).get('target_distance')
+        base = payload.get('base_graph_revision')
+        if base is None:
+            base = graph.graph_revision
+        if isinstance(base, bool) or not isinstance(base, int):
+            raise ApiError('base_graph_revision 必须是整数', 422,
+                           'invalid_base_revision')
+        profile = self.store.save_dock_profile(
+            node.id, snapshot.get('config') or {}, calibration,
+            int(snapshot.get('revision') or 0),
+            str(snapshot.get('config_hash') or ''),
+            target_z=target_z, actor=actor)
+        previous = node.docking
+        updated = replace(node, docking=DockConfig(
+            profile_id=profile['id'],
+            profile_revision=profile['revision'],
+            handover_yaw=(None if previous is None
+                          else previous.handover_yaw),
+            wait_timeout_s=(10.0 if previous is None
+                            else previous.wait_timeout_s),
+            return_policy=(DockReturn() if previous is None
+                           else previous.return_policy)))
+        new_graph = replace(
+            graph,
+            nodes=tuple(updated if item.id == node.id else item
+                        for item in graph.nodes))
+        try:
+            saved = self.store.save_graph(new_graph, int(base), actor=actor)
+        except Exception as error:
+            raise ApiError(
+                f'码头配置已生成 revision {profile["revision"]}，但图保存失败：'
+                f'{error}', 409, 'graph_conflict') from error
+        return {'profile': profile, 'graph': saved, 'node_id': node.id}
+
+    def get_dock_profile(self, profile_id, revision=None):
+        try:
+            return self.store.get_dock_profile(profile_id, revision)
+        except NotFound as error:
+            raise ApiError(str(error), 404, 'not_found') from error
+
     # Readiness ------------------------------------------------------------
 
     def _readiness_snapshot(self, kind):
@@ -356,6 +768,7 @@ class SiteService:
         except Exception:
             active_map = None
         pose_required = bool(status.get('pose_required'))
+        status_age = _status_age(status)
         return {
             'estop': bool(status.get('estop_active')),
             'calibration_active': bool(
@@ -376,15 +789,23 @@ class SiteService:
             'freeze_ack': True,
             'pose_confirmed': (
                 (not pose_required) or bool(status.get('pose_confirmed'))),
-            'tf_fresh': bool(status.get('amcl_available')),
+            # Availability is not freshness: a publisher can exist while its
+            # last message is 3 s old.  These come from the controller's own
+            # health model, and an old snapshot blocks a start instead of
+            # turning into a green badge (plan 5.1).
+            'tf_fresh': bool(status.get('tf_fresh')),
             'map_current': active_map is not None,
-            'scan_fresh': bool(status.get('lidar_available')),
-            'base_fresh': bool(status.get('base_available')),
+            'scan_fresh': bool(status.get('scan_fresh')),
+            'base_fresh': bool(status.get('base_fresh')),
+            'status_fresh': (
+                status_age is not None
+                and status_age <= STATUS_MAX_AGE_SECONDS),
             'config_ok': bool(status.get('docking_config_ok', True)),
             'dock_exit_done': not bool(status.get('docked_lock', False)),
-            # Automatic docking stays closed until a measured capture zone and
-            # envelope exist (plan 7.3); DOCK_DEBUG is the only motion entry.
-            'dock_enabled': False,
+            # Plan 72 P2 opens the mission chain: a dock with a complete,
+            # bound snapshot is executable.  Missing dock data is still
+            # refused by the specific DOCK_* code in ``_prepare_route``.
+            'dock_enabled': True,
             'dock_tag_fresh': bool(status.get('marker_visible')),
             'dock_envelope_ok': bool(
                 status.get('docking_envelope_ok', True)),
@@ -396,12 +817,32 @@ class SiteService:
         status = self._status()
         activity = self.store.active_activity()
         blockers = evaluate_readiness(kind, self._readiness_snapshot(kind))
+        localization = status.get('tf') or {}
         return {
             'schema_version': READINESS_SCHEMA_VERSION,
             'kind': kind,
             'can_start': not blockers,
             'motion_state': _motion_state_name(status),
             'blockers': [item.to_dict() for item in blockers],
+            'localization': {
+                'healthy': localization.get('healthy'),
+                'code': localization.get('code'),
+                'detail': localization.get('detail'),
+                'age_s': localization.get('combined_age_s'),
+                'progress_silence_s': localization.get('progress_silence_s'),
+                'session': localization.get('session'),
+                'edges': localization.get('edges'),
+            },
+            'scan': {
+                'fresh': bool(status.get('scan_fresh')),
+                'age_s': status.get('scan_age'),
+                'source_age_s': status.get('scan_source_age'),
+            },
+            'base': {
+                'fresh': bool(status.get('base_fresh')),
+                'age_s': status.get('base_age'),
+            },
+            'status_age_s': _status_age(status),
             'imu': {
                 'state': status.get('imu_bias_state'),
                 'ready': bool(status.get('imu_bias_ready')),
@@ -411,9 +852,33 @@ class SiteService:
             },
             'active_operation': activity,
             'session_id': self.session_id,
+            # Report 44: the ordinary-node stop permission is an *additional*
+            # gate for the new policy only; it never blocks legacy missions.
+            'ordinary_stop': self._ordinary_readiness(),
+            # Plan 50: staged/activated plus software_ready/site_ready.
+            'line_stop_v2': self._line_stop_block(),
+            'execution_profiles': list(EXECUTION_PROFILES),
+            'pilot_versions': list(PILOT_VERSIONS),
         }
 
     # Routes and missions --------------------------------------------------
+
+    def _pilot_version(self, payload):
+        """Validate the requested controller; ``None`` means the V2 pilot.
+
+        An unknown value is rejected instead of falling back: a typo must not
+        silently run the old controller while the task claims the new one.
+        """
+
+        value = payload.get('pilot_version')
+        if value in (None, ''):
+            return None
+        text = str(value).strip().lower()
+        if text not in PILOT_VERSIONS:
+            raise ApiError(
+                'pilot_version 只能是 '
+                + '/'.join(PILOT_VERSIONS), 422, 'invalid_pilot_version')
+        return None if text == 'legacy' else text
 
     def _mission_kind(self, payload):
         kind = payload.get('kind')
@@ -434,23 +899,383 @@ class SiteService:
             raise ApiError(f'未知任务类型: {kind}', 422, 'invalid_kind')
         return kind
 
-    def plan_route(self, payload):
+    def _arrival_policy(self, payload):
+        """Report 44 policy of this request; ``None`` means the legacy route."""
+
+        try:
+            return normalize_arrival_policy(payload.get('arrival_policy'))
+        except OrdinaryStopError as error:
+            raise ApiError(error.message, 422, error.code) from error
+
+    def ordinary_config(self):
+        """Current on-site permission file, or ``None`` when unconfigured."""
+
+        try:
+            return load_config(self.ordinary_config_path)
+        except OrdinaryStopError as error:
+            raise ApiError(error.message, 409, error.code) from error
+
+    def _ordinary_readiness(self):
+        """Non-raising readiness block for the topology page."""
+
+        try:
+            config = self.ordinary_config()
+        except ApiError as error:
+            data = unconfigured_readiness(str(error))
+            data['reason_code'] = error.code
+            return data
+        if config is None:
+            return unconfigured_readiness()
+        return config.readiness()
+
+    # Plan 50: two-level capability -------------------------------------
+    def _line_stop_block(self):
+        """``software_ready`` / ``site_ready`` / ``ready`` as separate claims.
+
+        Plan section 3.1 is explicit: "the code is wired" and "the site is
+        measured" are different facts, and neither may be reported as the
+        other.  ``activated`` is a third, deliberate maintenance flag.
+        """
+
+        current_impl = runtime_identity.implementation_id()
+        software = line_stop_software_readiness(
+            current_impl, SUPPORTED_CONTRACTS,
+            missing_files=runtime_identity.missing_files())
+        blockers = list(software['blockers'])
+        site = None
+        config = None
+        declared_impl = None
+        try:
+            config = self.ordinary_config()
+            declared_impl = getattr(config, 'implementation_id', None)
+            if config is not None and hasattr(config, 'guidance_params'):
+                active, graph = self._active_graph()
+                config = bind_line_stop_config(
+                    config, active['id'], active['revision'],
+                    graph.graph_revision, current_impl,
+                    allow_test_evidence=self.allow_test_evidence)
+                if (config.map_id != active['id']
+                        or config.map_revision != active['revision']
+                        or config.graph_revision != graph.graph_revision):
+                    blockers.append({
+                        'code': FAIL_CONFIG_STALE,
+                        'message': '现场配置的地图/拓扑版本已过期，请更新配置',
+                    })
+        except ApiError as error:
+            site = unconfigured_readiness(str(error))
+            site['reason_code'] = error.code
+            blockers.append({'code': error.code, 'message': str(error)})
+        except Exception as error:  # noqa: BLE001 - the card must still render
+            # A configuration that cannot even be parsed is "not ready", never
+            # a 500: the page has to show the reason (plan 52 R9).
+            site = unconfigured_readiness(f'现场配置无法读取: {error}')
+            site['reason_code'] = FAIL_CONFIG_INVALID
+            blockers.append({'code': FAIL_CONFIG_INVALID,
+                             'message': str(site['message'])})
+        if site is None:
+            if config is None:
+                site = unconfigured_readiness()
+                blockers.append({
+                    'code': site['reason_code'],
+                    'message': site['message'],
+                })
+            else:
+                site = config.readiness(
+                    allow_test_evidence=self.allow_test_evidence)
+                for item in site.get('blockers', []):
+                    blockers.append({'code': item['code'],
+                                     'message': item['message']})
+        if config is not None:
+            declared = getattr(config, 'implementation_id', None)
+            if declared and declared != current_impl:
+                blockers.append({
+                    'code': FAIL_IMPLEMENTATION_MISMATCH,
+                    'message': ('现场配置声明的实现版本'
+                                f' {declared} 与运行软件 {current_impl} 不一致'),
+                })
+            contract = getattr(config, 'contract_version', None)
+            if contract and contract not in SUPPORTED_CONTRACTS:
+                blockers.append({
+                    'code': FAIL_CONTRACT_UNSUPPORTED,
+                    'message': f'现场配置的契约 {contract} 不受支持',
+                })
+        site_ready = bool(site.get('site_ready', site.get('ready', False)))
+        ready = bool(not blockers and site_ready and self.line_stop_activated)
+        if not self.line_stop_activated and not blockers:
+            blockers.append({
+                'code': FAIL_PROFILE_UNSUPPORTED,
+                'message': ('新版尚未激活（staged）：需要维护步骤设置 '
+                            f'{LINE_STOP_ACTIVATE_ENV}=1 后才允许新建任务'),
+            })
+        return {
+            'execution_profile': EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+            'profile_label': PROFILE_LABELS[EXECUTION_PROFILE_NAV_LINE_STOP_V2],
+            'supported': True,
+            'staged': not self.line_stop_activated,
+            'activated': bool(self.line_stop_activated),
+            'software_ready': bool(software['software_ready']),
+            'site_ready': bool(site_ready),
+            'ready': ready,
+            'blockers': blockers,
+            'supported_contracts': list(software['supported_contracts']),
+            'contract_version': (None if not site_ready
+                                 else site.get('contract_version')),
+            'implementation_id': current_impl,
+            'declared_implementation_id': declared_impl,
+            'runtime_binding': ((getattr(config, 'evidence', None) or {})
+                                .get('runtime_binding')),
+            'production_ready': ready and not bool(
+                (getattr(config, 'evidence', None) or {}).get('test_only')),
+            'backup_checkpoint_id': (self.line_stop_checkpoint
+                                     or getattr(config, 'backup_checkpoint_id',
+                                                None)),
+            'test_only_evidence': bool(
+                (getattr(config, 'evidence', None) or {}).get('test_only')
+            ) if config is not None else False,
+            'config_id': site.get('config_id'),
+            'config_hash': site.get('config_hash'),
+            'site': site,
+        }
+
+    def capabilities(self):
+        """Everything the page needs to decide what to offer (plan 3.1)."""
+
+        return {
+            'schema_version': READINESS_SCHEMA_VERSION,
+            'line_stop_v2': self._line_stop_block(),
+            'execution_profiles': [{
+                'name': name,
+                'label': PROFILE_LABELS[name],
+                'legacy_compat': name != EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+                'default': name == EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+            } for name in EXECUTION_PROFILES],
+            'default_profile': (
+                EXECUTION_PROFILE_NAV_LINE_STOP_V2 if self.line_stop_activated
+                else EXECUTION_PROFILE_LEGACY),
+            'implementation_id': runtime_identity.implementation_id(),
+            'contract_version': (None if not self.line_stop_activated
+                                 else SUPPORTED_CONTRACTS[0]),
+        }
+
+    def _execution_profile(self, payload, kind, dock_goal=False):
+        """Expand/validate the requested profile; ``None`` = historical request.
+
+        After activation a new NAV_ONLY mission *must* name a profile: an old
+        cached page that omits it would otherwise run the historical law while
+        the operator believes the new one is in force (plan section 3.1).
+
+        ``dock_goal`` is the one case where the V2 arrival policy coexists with
+        a non-NAV_ONLY mission: the coarse segment still stops by incoming
+        heading, and the dock handover alignment is a separate later phase
+        (plan 70 section 6.1).  It is not a general relaxation.
+        """
+
+        requested = payload.get('execution_profile')
+        activated = self.line_stop_activated
+        if requested in (None, ''):
+            if activated and kind == 'NAV_ONLY':
+                raise ApiError(
+                    '新版已激活：新建仅导航任务必须显式提交 execution_profile'
+                    f'（{EXECUTION_PROFILE_NAV_LINE_STOP_V2} 或 '
+                    f'{EXECUTION_PROFILE_LEGACY}）',
+                    422, FAIL_PROFILE_REQUIRED)
+            return None
+        try:
+            expanded = expand_execution_profile(requested)
+            check_profile_consistency(requested, payload)
+        except OrdinaryStopError as error:
+            raise ApiError(error.message, 422, error.code) from error
+        if expanded is None:
+            return None
+        if expanded['arrival_policy'] == POLICY_INCOMING_HEADING_V2:
+            if kind != 'NAV_ONLY' and not dock_goal:
+                raise ApiError(
+                    '路径引导与正向停车 V2 只支持仅导航任务（NAV_ONLY）或码头终点',
+                    422, FAIL_PROFILE_UNSUPPORTED)
+            if not activated:
+                raise ApiError(
+                    '新版当前处于 staged（未激活）：不能新建 V2 任务，'
+                    '请用维护步骤显式激活',
+                    409, FAIL_PROFILE_UNSUPPORTED)
+        return expanded
+
+    def _profile_policies(self, expanded):
+        """What ``plan_route`` echoes back for one profile."""
+
+        if expanded is None:
+            return {
+                'execution_profile': None,
+                'profile_label': None,
+                'pilot_version': None,
+                'guidance_policy': None,
+                'arrival_policy': None,
+                'contract_version': None,
+                'legacy_compat': True,
+            }
+        return dict(expanded)
+
+    def _route_request_fingerprint(self, payload, kind, profile,
+                                   preview_hash, dock_hash=None):
+        """Stable request identity for ``request_id`` idempotency.
+
+        Only the fields that change *what will be executed* are included: a
+        network retry has all of them, and any real change produces a conflict
+        instead of silently returning the old mission.
+        """
+
+        import hashlib
+        import json
+
+        payload_id = {
+            'start_node': str(payload.get('start_node')
+                              or payload.get('start') or ''),
+            'goal_node': str(payload.get('goal_node')
+                             or payload.get('goal') or ''),
+            'kind': kind,
+            'execution_profile': (None if profile is None
+                                  else profile['execution_profile']),
+            'preview_route_hash': preview_hash,
+            'preview_dock_hash': dock_hash,
+        }
+        encoded = json.dumps(payload_id, sort_keys=True,
+                             separators=(',', ':')).encode('utf-8')
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _prepare_route(self, payload, kind=None):
+        """Validate, load the permission file **once**, compile, verify.
+
+        Planning and creation must not compile twice against two different
+        configuration reads: the preview and the queued mission would then be
+        able to disagree (plan section 4.3).  ``create_mission`` reuses the
+        compiled object from this call.
+        """
+
         active, graph = self._active_graph()
         start = str(payload.get('start_node') or payload.get('start') or '')
         goal = str(payload.get('goal_node') or payload.get('goal') or '')
         if not start or not goal:
             raise ApiError('必须指定 start_node 和 goal_node', 400)
-        try:
-            compiled = compile_route(
-                graph, start, goal, active['id'], active['revision'])
-        except TopologyError as error:
-            raise ApiError(str(error), 409, 'route_unreachable') from error
+        if kind is None:
+            # Preview keeps working without an explicit kind (the historical
+            # behaviour); a mission always passes its validated kind in.
+            kind = (self._mission_kind(payload)
+                    if (payload.get('kind') or payload.get('dock'))
+                    else 'NAV_ONLY')
+        goal_node = node_by_id(graph, goal)
+        dock_goal = goal_node is not None and goal_node.kind == 'dock'
+        if kind == 'NAV_DOCK' and goal_node is not None:
+            if not dock_goal:
+                raise ApiError(
+                    f'NAV_DOCK 的终点必须是码头节点（{goal} 目前是普通节点）',
+                    422, 'DOCK_GOAL_REQUIRED')
+            blockers = self.dock_blockers(goal_node)
+            if blockers:
+                first = blockers[0]
+                status = (409 if first['code'] in (
+                    'DOCK_PROFILE_STALE', 'DOCK_CONFIG_INVALID',
+                    'DOCK_SETTINGS_UNAVAILABLE') else 422)
+                raise ApiError(first['message'], status, first['code'])
+        expanded = self._execution_profile(payload, kind, dock_goal=dock_goal)
+        # Always validate an explicitly requested controller, even when no
+        # policy is involved: an unknown value must be refused, never ignored.
+        requested_pilot = self._pilot_version(payload)
+        policies = self._profile_policies(expanded)
+        policy = policies['arrival_policy']
+        pilot_version = (policies['pilot_version'] if expanded is not None
+                         else requested_pilot)
+        if (policy is None and payload.get('arrival_policy') not in (None, '')
+                and expanded is None):
+            # No profile: report 44's explicit opt-in is still allowed so an
+            # operator can run the V1 policy deliberately; it is labelled as
+            # compatibility, never as "this version accepted".
+            policy = self._arrival_policy(payload)
+            pilot_version = requested_pilot
+        config = None
+        if policy:
+            if pilot_version != 'navigation_v3':
+                raise ApiError(
+                    '普通节点按驶入方向停车必须显式选择 navigation_v3 '
+                    '控制器（当前为旧控制器或影子模式）',
+                    422, FAIL_POLICY_UNSUPPORTED)
+            if kind != 'NAV_ONLY' and not dock_goal:
+                raise ApiError(
+                    '普通节点按驶入方向停车只支持仅导航任务（NAV_ONLY）'
+                    '或码头终点',
+                    422, FAIL_POLICY_UNSUPPORTED)
+            config = self.ordinary_config()
+            is_v2 = policy == POLICY_INCOMING_HEADING_V2
+            if is_v2:
+                if expanded is None:
+                    raise ApiError(
+                        '选择 incoming_heading_v2 时必须提交 execution_profile',
+                        422, FAIL_PROFILE_REQUIRED)
+                if config is None or not hasattr(config, 'guidance_params'):
+                    raise ApiError(
+                        '选择的 V2 策略需要 schema_version=2 的现场配置，'
+                        '当前读取到的不是 V2 配置文件',
+                        409, FAIL_PROFILE_UNSUPPORTED)
+                declared = getattr(config, 'implementation_id', None)
+                current = runtime_identity.implementation_id()
+                config = bind_line_stop_config(
+                    config, active['id'], active['revision'],
+                    graph.graph_revision, current,
+                    allow_test_evidence=self.allow_test_evidence)
+                declared = config.implementation_id
+                if declared and declared != current:
+                    raise ApiError(
+                        '现场配置绑定的实现版本与当前运行软件不一致，'
+                        '请重新生成配置并预览',
+                        409, FAIL_IMPLEMENTATION_MISMATCH)
+            try:
+                compiled = compile_route(
+                    graph, start, goal, active['id'], active['revision'],
+                    pilot_version=pilot_version, arrival_policy=policy,
+                    ordinary_config=config,
+                    execution_profile=policies['execution_profile'],
+                    implementation_id=(runtime_identity.implementation_id()
+                                       if is_v2 else None),
+                    allow_test_evidence=self.allow_test_evidence)
+            except OrdinaryStopError as error:
+                raise ApiError(error.message, 409, error.code) from error
+            except TopologyError as error:
+                message = str(error)
+                code = ('EXECUTION_PROFILE_REQUIRED'
+                        if 'execution_profile' in message
+                        else 'route_unreachable')
+                raise ApiError(message, 409, code) from error
+        else:
+            try:
+                compiled = compile_route(
+                    graph, start, goal, active['id'], active['revision'],
+                    pilot_version=pilot_version,
+                    execution_profile=policies['execution_profile'])
+            except TopologyError as error:
+                raise ApiError(str(error), 409, 'route_unreachable') from error
+
         grid = self.store.read_grid(active['id'], active['revision'])
+        if config is not None and policy:
+            measurements = getattr(config, 'measurements', None)
+            if measurements:
+                # The new profile's geometry basis comes from the verified
+                # measurements; a client must not be able to submit a smaller
+                # radius than the site recorded.
+                robot_radius = float(measurements.get('robot_radius_m'))
+                margin = float(measurements.get('clearance_margin_m'))
+            else:
+                robot_radius = config.robot_radius_m
+                margin = config.clearance_margin_m
+        else:
+            try:
+                robot_radius = float(
+                    payload.get('robot_radius', DEFAULT_ROBOT_RADIUS))
+                margin = float(
+                    payload.get('clearance_margin',
+                                DEFAULT_CLEARANCE_MARGIN))
+            except (TypeError, ValueError) as error:
+                raise ApiError(
+                    'robot_radius / clearance_margin 必须是数值', 422,
+                    'invalid_clearance') from error
         try:
-            robot_radius = float(
-                payload.get('robot_radius', DEFAULT_ROBOT_RADIUS))
-            margin = float(
-                payload.get('clearance_margin', DEFAULT_CLEARANCE_MARGIN))
             validate_route_geometry(
                 grid, compiled, robot_radius=robot_radius,
                 clearance_margin=margin)
@@ -460,10 +1285,127 @@ class SiteService:
             safe = False
             errors = [str(error)]
         return {
-            'route': compiled.to_payload(),
+            'compiled': compiled,
+            'active': active,
+            'graph': graph,
+            'policy': policy,
+            'config': config,
+            'kind': kind,
+            'profile': policies,
             'safe': safe,
             'errors': errors,
         }
+
+    def plan_route(self, payload):
+        prepared = self._prepare_route(payload)
+        compiled = prepared['compiled']
+        profile = prepared['profile']
+        config = prepared['config']
+        measurements = getattr(config, 'measurements', None) if config else None
+        reference = None
+        if measurements:
+            reference = {
+                'reference_point_id': measurements.get('reference_point_id'),
+                'offset_m': measurements.get('reference_point_offset_m'),
+                'robot_radius_m': measurements.get('robot_radius_m'),
+                'clearance_margin_m': measurements.get('clearance_margin_m'),
+                'spin_envelope_radius_m': measurements.get(
+                    'spin_envelope_radius_m'),
+            }
+        result = {
+            'route': compiled.to_payload(),
+            'safe': prepared['safe'],
+            'errors': prepared['errors'],
+            # Creation compares this with the previewed hash instead of
+            # re-compiling something the operator never saw.
+            'preview_route_hash': compiled.route_hash,
+            'execution_profile': compiled.execution_profile,
+            'profile_label': compiled.profile_label,
+            'effective_profile': compiled.execution_profile,
+            'pilot_version': compiled.pilot_version,
+            'guidance_policy': compiled.guidance_policy,
+            'arrival_policy': compiled.arrival_policy,
+            'contract_version': compiled.contract_version,
+            'config_hash': compiled.config_hash,
+            'implementation_id': compiled.implementation_id,
+            'legacy_compat': bool(compiled.legacy_compat),
+            'kind': prepared['kind'],
+            'ordinary_stop': self._ordinary_readiness(),
+            'line_stop_v2': self._line_stop_block(),
+            'arrival_points': [
+                {
+                    'node_id': point.node_id,
+                    'stop_role': point.stop_role,
+                    'yaw_source': point.yaw_source,
+                    'yaw': point.yaw,
+                    'yaw_deg': (None if point.yaw is None
+                                else round(math.degrees(point.yaw), 3)),
+                    'spin_allowed': bool(point.spin_allowed),
+                    'incoming_edge_deg': (None if point.yaw is None
+                                          else round(math.degrees(point.yaw),
+                                                     3)),
+                }
+                for point in compiled.points
+            ],
+            'segment_capabilities': list(compiled.segment_capabilities),
+            'reference_point': reference,
+            # Plan 52 R1: the operator sees the numbers this preview was checked
+            # against, and they are the same frozen values the controller and the
+            # export use (measured brake delay/deceleration, not candidates).
+            'effective_control': dict(getattr(config, 'effective', {}) or {}),
+            'control_binding': dict(getattr(config, 'control_binding', {}) or {}),
+            'permissions': {
+                'ordinary_node_ids': list(getattr(
+                    config, 'ordinary_node_ids', ()) or ()),
+                'spin_node_ids': list(getattr(
+                    config, 'spin_node_ids', ()) or ()),
+            },
+        }
+        if profile and profile.get('execution_profile'):
+            result['blockers'] = [
+                item for item in self._line_stop_block()['blockers']]
+        goal_node = node_by_id(prepared['graph'], compiled.goal_node)
+        result['dock'] = (self.dock_preview(goal_node)
+                          if goal_node is not None
+                          and goal_node.kind == 'dock' else None)
+        # Plan 72 P2: creation must quote the hash of the dock half it saw, so
+        # a rebind/property edit between preview and create is a conflict, not
+        # a silently different task.
+        result['preview_dock_hash'] = (
+            (result['dock'] or {}).get('snapshot_hash')
+            if result['dock'] else None)
+        return result
+
+    def _request_identity(self, payload, kind, profile, preview_hash,
+                          dock_hash=None):
+        return {
+            'start_node': str(payload.get('start_node')
+                              or payload.get('start') or ''),
+            'goal_node': str(payload.get('goal_node')
+                             or payload.get('goal') or ''),
+            'kind': kind,
+            'execution_profile': (None if profile is None
+                                  else profile['execution_profile']),
+            'preview_route_hash': preview_hash,
+            'preview_dock_hash': dock_hash,
+        }
+
+    def _mission_matches_request(self, mission, identity):
+        """Does an already-created mission answer exactly this request?"""
+
+        route = mission.get('route') or {}
+        dock = mission.get('dock_snapshot') or {}
+        return (mission.get('start_node') == identity['start_node']
+                and mission.get('goal_node') == identity['goal_node']
+                and mission.get('kind') == identity['kind']
+                and route.get('execution_profile')
+                == identity['execution_profile']
+                and (not identity['preview_route_hash']
+                     or mission.get('route_hash')
+                     == identity['preview_route_hash'])
+                and (not identity.get('preview_dock_hash')
+                     or str(dock.get('snapshot_hash') or '')
+                     == identity['preview_dock_hash']))
 
     def create_mission(self, payload, actor='system', request_id=None):
         """Create and queue one mission with atomic acceptance semantics.
@@ -475,10 +1417,40 @@ class SiteService:
         """
 
         kind = self._mission_kind(payload)
+        if request_id is None:
+            # HTTP passes it separately; internal callers (scripts, tests, the
+            # runner) may put it in the body, and both must behave the same.
+            request_id = payload.get('request_id')
+        # The kind alone is not enough to expand a profile: V2 is allowed for a
+        # NAV_DOCK whose goal is a dock (plan 70 §6.1), so the goal type is
+        # resolved before the profile gate instead of defaulting to "not dock".
+        preview_goal = str(payload.get('goal_node') or payload.get('goal') or '')
+        try:
+            _active_now, graph_now = self._active_graph()
+            goal_now = node_by_id(graph_now, preview_goal)
+        except Exception:  # noqa: BLE001 - preview/creation checks below report
+            goal_now = None
+        dock_goal_now = goal_now is not None and goal_now.kind == 'dock'
+        profile = self._execution_profile(
+            payload, kind, dock_goal=dock_goal_now)
+        preview_hash = payload.get('preview_route_hash')
+        preview_hash = (str(preview_hash)
+                        if preview_hash not in (None, '') else None)
+        dock_preview_hash = payload.get('preview_dock_hash')
+        dock_preview_hash = (str(dock_preview_hash)
+                             if dock_preview_hash not in (None, '')
+                             else None)
+        identity = self._request_identity(
+            payload, kind, profile, preview_hash, dock_preview_hash)
         if request_id:
             existing = self.store.mission_by_request(request_id)
             if existing is not None:
-                return existing
+                if self._mission_matches_request(existing, identity):
+                    return self._annotate_profile(existing)
+                raise ApiError(
+                    'REQUEST_ID_CONFLICT: 该 request_id 已用于另一份不同的任务'
+                    '请求（起终点/类型/执行配置/预览不同），请使用新的 '
+                    'request_id', 409, FAIL_REQUEST_CONFLICT)
         self._require_mode(('TOPOLOGY',))
         snapshot = self._readiness_snapshot(kind)
         blockers = [
@@ -488,16 +1460,50 @@ class SiteService:
         if blockers:
             first = blockers[0]
             raise ApiError(first.message, 409, first.code)
-        plan = self.plan_route(payload)
+        prepared = self._prepare_route(payload, kind=kind)
+        plan = {'safe': prepared['safe'], 'errors': prepared['errors']}
         if not plan['safe']:
             raise ApiError(
                 '路线静态几何校验未通过，禁止启动: '
                 + '; '.join(plan['errors']), 409, 'route_unsafe')
-        active, graph = self._active_graph()
-        start = str(payload.get('start_node') or payload.get('start') or '')
-        goal = str(payload.get('goal_node') or payload.get('goal') or '')
-        compiled = compile_route(
-            graph, start, goal, active['id'], active['revision'])
+        compiled = prepared['compiled']
+        is_v2 = compiled.arrival_policy == POLICY_INCOMING_HEADING_V2
+        if is_v2:
+            # Plan section 3.2: a new-profile mission must be created from a
+            # preview the operator actually saw.  "Compile again and hope" is
+            # exactly how the old page kept executing V2 while claiming V2-stop.
+            if not preview_hash:
+                raise ApiError(
+                    '新建 V2 任务必须携带 preview_route_hash（请先预览路线）',
+                    409, FAIL_PREVIEW_STALE)
+            if preview_hash != compiled.route_hash:
+                raise ApiError(
+                    '路线或配置在预览后已变化（hash 不一致），请重新预览后再创建',
+                    409, FAIL_PREVIEW_STALE)
+        elif preview_hash not in (None, '') and preview_hash != compiled.route_hash:
+            raise ApiError(
+                '路线或配置在预览后已变化（hash 不一致），请重新预览后再创建',
+                409, FAIL_PREVIEW_STALE)
+        dock_snapshot = None
+        if kind == 'NAV_DOCK':
+            # Plan 72 P2: the dock half of the preview is frozen too.  The
+            # snapshot embeds the bound profile parameters and the return
+            # bounds, so a later edit of the debug page cannot change an
+            # already created task (plan 70 §5).
+            goal_node = node_by_id(prepared['graph'], compiled.goal_node)
+            dock_snapshot = self._dock_snapshot(goal_node)
+            if not dock_preview_hash:
+                raise ApiError(
+                    '新建 NAV_DOCK 必须携带 preview_dock_hash（请先预览路线）',
+                    409, 'DOCK_PREVIEW_STALE')
+            if dock_preview_hash != dock_snapshot['snapshot_hash']:
+                raise ApiError(
+                    '码头配置/返航参数在预览后已变化，请重新预览后再创建',
+                    409, 'DOCK_PREVIEW_STALE')
+        fingerprint = self._route_request_fingerprint(
+            payload, kind, profile, preview_hash,
+            (None if dock_snapshot is None
+             else dock_snapshot['snapshot_hash']))
         self._generation += 1
         generation = self._generation
         ident = str(request_id) if request_id else uuid.uuid4().hex[:12]
@@ -509,7 +1515,15 @@ class SiteService:
         try:
             mission = self.store.create_mission(
                 compiled, actor=actor, kind=kind, request_id=request_id,
-                session_id=self.session_id, generation=generation)
+                session_id=self.session_id, generation=generation,
+                config_hash=(compiled.arrival_config or {}).get('config_hash'),
+                request_fingerprint=fingerprint,
+                dock_snapshot=dock_snapshot)
+        except Conflict as error:
+            self.store.release_activity(ident, reason='create_conflict')
+            if 'REQUEST_ID_CONFLICT' in str(error):
+                raise ApiError(str(error), 409, FAIL_REQUEST_CONFLICT) from error
+            raise ApiError(str(error), 409, 'mission_conflict') from error
         except Exception:
             self.store.release_activity(ident, reason='create_failed')
             raise
@@ -524,7 +1538,28 @@ class SiteService:
             raise ApiError(str(error), 429, error.code) from error
         mission['operation_id'] = command.operation_id
         mission['revision'] = self.shared_status.revision
+        return self._annotate_profile(mission)
+
+    def _annotate_profile(self, mission):
+        """Show the frozen profile of the mission, never the page's selection."""
+
+        route = mission.get('route') or {}
+        profile = route.get('execution_profile')
+        mission['requested_profile'] = profile
+        mission['profile_label'] = (
+            PROFILE_LABELS.get(profile, PROFILE_LABEL_LEGACY)
+            if profile else PROFILE_LABEL_LEGACY)
+        mission['active_profile'] = None
+        mission['legacy_compat'] = profile != EXECUTION_PROFILE_NAV_LINE_STOP_V2
         return mission
+
+    def mission_evidence(self, mission_id):
+        """Export one mission's frozen route, events and node-stop summary."""
+
+        try:
+            return self.store.mission_evidence(str(mission_id))
+        except Exception as error:
+            raise ApiError(str(error), 404, 'not_found') from error
 
     def list_missions(self, limit=50):
         return self.store.list_missions(limit)

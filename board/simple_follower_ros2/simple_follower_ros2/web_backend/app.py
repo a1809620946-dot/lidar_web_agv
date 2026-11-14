@@ -8,6 +8,7 @@ writer of controller state.
 import asyncio
 import html
 import json
+import logging
 from pathlib import Path
 import re
 import tempfile
@@ -132,7 +133,7 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
                route_resolver=resolve_route_file, security=None,
                site_service=None, arbiter=None, map_buffer=None,
                autostart_modules=(), build='', docking_settings=None,
-               camera_preview=None):
+               camera_preview=None, visual_feed=None):
     security = security or SecurityManager({})
     arbiter = arbiter or ControlArbiter()
     web_root = Path(__file__).resolve().parent.parent / 'web'
@@ -373,57 +374,74 @@ a{{color:#244a39}}
         return accepted(command, accepted=accepted_name)
 
     async def fine_docking(request):
+        debug = request.path == '/api/v1/docking/start'
+        log = logging.getLogger('station_web.docking')
+
+        def reject(message, status=409):
+            if debug:
+                log.warning('docking start rejected: %s', message)
+            return _json_error(message, status)
+
         blocked = require(request, 'operator')
         if blocked is not None:
             return blocked
-        debug = request.path == '/api/v1/docking/start'
         debug_revision = None
         if debug:
             if docking_settings is None:
-                return _json_error('精停调试未配置', 503)
+                return reject('精停调试未配置', 503)
             try:
                 body = await request.json()
                 if not isinstance(body, dict) or body.get('confirm_motion') is not True:
-                    return _json_error('请确认现场具备运动测试条件', 400)
+                    return reject('请确认现场具备运动测试条件', 400)
                 debug_revision = body.get('revision')
                 if (isinstance(debug_revision, bool) or not isinstance(debug_revision, int)
                         or debug_revision != docking_settings.snapshot()['revision']):
-                    return _json_error('参数版本已变化，请刷新确认', 409)
+                    return reject('参数版本已变化，请刷新确认', 409)
             except (ValueError, TypeError):
-                return _json_error('请求格式无效', 400)
+                return reject('请求格式无效', 400)
         if teleop.snapshot()['claimed']:
-            return _json_error('手动驾驶已占用控制权，请先退出', 409)
+            return reject('手动驾驶已占用控制权，请先退出', 409)
         status = shared_status.get()
         if debug:
             runtime = status.get('docking') or {}
             if time.time() - runtime.get('updated_at', 0) > 2.:
-                return _json_error('控制器状态已过期', 409)
+                return reject('控制器状态已过期', 409)
             if status.get('state') not in ('IDLE', 'DOCKED'):
-                return _json_error('车辆未空闲', 409)
+                return reject('车辆未空闲', 409)
             if not runtime or runtime.get('start_blocked'):
-                return _json_error(runtime.get('start_blocked') or '等待调试状态', 409)
+                return reject(runtime.get('start_blocked') or '等待调试状态', 409)
         if status['estop_active']:
-            return _json_error('急停已锁定，请先复位', 423)
+            return reject('急停已锁定，请先复位', 423)
         if status['state'] in ACTIVE_ROBOT_STATES:
-            return _json_error(
+            return reject(
                 f"当前状态为 {status['state']}，不能进入精停", 409)
         if not status['camera_available']:
-            return _json_error('相机图像话题未就绪，请先启动相机', 409)
+            return reject('相机图像话题未就绪，请先启动相机', 409)
         if not status['aruco_available']:
-            return _json_error('ArUco 检测节点未就绪', 409)
+            return reject('ArUco 检测节点未就绪', 409)
         if site_service is not None and status.get('mode') not in (
                 'TOPOLOGY', 'LEGACY_NAV'):
-            return _json_error(
+            return reject(
                 f'当前模式 {status.get("mode")} 不允许精停', 409)
         lease, error = claim_owner('fine')
         if error is not None:
+            if debug:
+                log.warning('docking start rejected: control owner busy')
             return error
-        command = submit('docking_start', debug_revision) if debug else submit('fine')
+        if debug:
+            request_id = uuid.uuid4().hex[:12]
+            command = submit('docking_start', json.dumps({
+                'revision': debug_revision,
+                'confirm_motion': True,
+                'request_id': request_id}))
+        else:
+            command = submit('fine')
         if isinstance(command, web.Response):
             arbiter.release('fine', lease.generation)
             shared_status.update({'control_owner': None})
             return command
-        return accepted(command)
+        return (accepted(command, docking=True, request_id=request_id)
+                if debug else accepted(command))
 
     async def cancel_task(request):
         blocked = require(request, 'operator')
@@ -551,20 +569,41 @@ a{{color:#244a39}}
             while not socket.closed:
                 scan = scan_buffer.latest()
                 pose = pose_buffer.latest()
+                pairing = None
+                if visual_feed is not None:
+                    # The key is always present when pairing is enabled: the
+                    # frontend uses its presence to decide "paired mode" versus
+                    # the legacy hard-coded projection.  Omitting it would make
+                    # a not-yet-paired frame look like an old backend and
+                    # silently fall back to the lie this change removes.
+                    pairing = visual_feed.latest()
+                    if pairing is None:
+                        pairing = visual_feed.waiting_payload()
+                pairing_scan = None
+                pairing_reason = None
+                if pairing is not None:
+                    # 'scan' is null in the waiting/error payloads.
+                    pairing_scan = (pairing.get('scan') or {}).get('seq')
+                    pairing_reason = pairing.get('drop_reason')
                 signature = (
                     scan['seq'] if scan else None,
                     pose['seq'] if pose else None,
                     bool(pose and pose['stale']),
+                    pairing_scan,
+                    pairing_reason,
                 )
                 now = time.monotonic()
                 if ((signature != previous_signature
                      and now - last_sent_at >= min_interval)
                         or now - last_sent_at >= 1.0):
-                    await socket.send_json({
+                    payload = {
                         'type': 'visual',
                         'scan': scan,
                         'pose': pose,
-                    })
+                    }
+                    if pairing is not None:
+                        payload['visual'] = pairing
+                    await socket.send_json(payload)
                     previous_signature = signature
                     last_sent_at = now
                 try:
@@ -1111,6 +1150,43 @@ a{{color:#244a39}}
         response.headers['Cache-Control'] = 'no-store'
         return response
 
+    async def capabilities(request):
+        """Plan 50: staged/activated, software_ready/site_ready, contracts."""
+
+        blocked = require(request, 'viewer')
+        if blocked:
+            return blocked
+        if site_service is None:
+            return site_unavailable()
+        try:
+            result = await asyncio.to_thread(site_service.capabilities)
+        except ApiError as error:
+            return _api_error(error)
+        response = web.json_response(result)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    async def mission_evidence(request):
+        """Export one mission's frozen route, events and stop summary."""
+
+        blocked = require(request, 'viewer')
+        if blocked:
+            return blocked
+        if site_service is None:
+            return site_unavailable()
+        try:
+            payload = await asyncio.to_thread(
+                site_service.mission_evidence,
+                request.match_info['mission_id'])
+        except ApiError as error:
+            return _api_error(error)
+        response = web.json_response(payload)
+        response.headers['Content-Disposition'] = (
+            'attachment; filename="mission-{}.json"'.format(
+                request.match_info['mission_id']))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
     async def imu_calibration(request):
         blocked = require(request, 'operator')
         if blocked:
@@ -1312,6 +1388,13 @@ a{{color:#244a39}}
                 'pose_clients': pose_buffer.client_count,
                 'map_clients': (
                     map_buffer.client_count if map_buffer is not None else 0),
+                # V3 S1: scan-stamp pairing is read-only diagnostics.  Its
+                # counters are the evidence that the page showed the truth
+                # instead of "newest scan + newest pose".
+                'pairing_enabled': visual_feed is not None,
+                'pairing': (
+                    visual_feed.snapshot()
+                    if visual_feed is not None else None),
             },
             'status': shared_status.get(),
             'mode': site_service.modes.snapshot(),
@@ -1389,6 +1472,9 @@ a{{color:#244a39}}
     app.router.add_get('/api/v1/missions', list_missions)
     app.router.add_post('/api/v1/missions', create_mission)
     app.router.add_get('/api/v1/motion/readiness', motion_readiness)
+    app.router.add_get('/api/v1/capabilities', capabilities)
+    app.router.add_get(
+        '/api/v1/missions/{mission_id}/evidence', mission_evidence)
     app.router.add_post('/api/v1/imu/calibration', imu_calibration)
     app.router.add_post(
         '/api/v1/imu/calibration/cancel', imu_calibration_cancel)
@@ -1433,6 +1519,7 @@ a{{color:#244a39}}
     app.router.add_get('/ws/map', map_socket)
     app.router.add_get('/ws/teleop', teleop_socket)
     register_docking_api(app, shared_status, docking_settings, camera_preview,
-                         require, submit, accepted, fine_docking)
+                         require, submit, accepted, fine_docking,
+                         site_service=site_service)
     app.router.add_static('/static', web_root, show_index=False)
     return app

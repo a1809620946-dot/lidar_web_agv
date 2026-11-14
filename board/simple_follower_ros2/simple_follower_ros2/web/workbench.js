@@ -21,12 +21,10 @@
       <button data-wb-tab="mapping" class="is-selected" type="button">建图与地图</button>
       <button data-wb-tab="topology" type="button">拓扑编辑器</button>
       <button data-wb-tab="missions" type="button">任务</button>
-      <button data-wb-tab="docking" type="button">精确停靠调试</button>
       <button data-wb-tab="diagnostics" type="button">诊断</button>
     </nav>
     <p id="wbMessage" class="workbench-message" role="status"></p>
 
-    <section data-wb-panel="docking" class="workbench-panel" hidden></section>
     <section data-wb-panel="mapping" class="workbench-panel">
       <div class="mapping-layout">
         <div class="workbench-card mapping-live-card">
@@ -145,6 +143,7 @@
             <span><i class="legend-arrow"></i>车体</span>
             <span id="wbCloudStatus" class="cloud-status">等待雷达数据</span>
             <span id="wbCloudCount" class="hint">0 点</span>
+            <span id="wbPairInfo" class="hint"></span>
           </div>
           <div id="wbAlignHint" class="align-hint" hidden></div>
           <div id="wbConnectHint" class="connect-hint" role="status"
@@ -158,15 +157,45 @@
             <label>ID<input id="wbNodeId" required></label>
             <label>标签<input id="wbNodeLabel"></label>
             <label>类型
-              <select id="wbNodeKind"><option value="station">station</option><option value="junction">junction</option></select>
+              <select id="wbNodeKind"><option value="normal">普通节点</option><option value="dock">码头</option></select>
             </label>
             <label>X<input id="wbNodeX" type="number" step="0.01" required></label>
             <label>Y<input id="wbNodeY" type="number" step="0.01" required></label>
             <label>终点朝向 yaw<input id="wbNodeYaw" type="number" step="0.01"></label>
-            <label>精停方式
-              <select id="wbNodeDock"><option value="">默认</option><option value="nav">nav</option><option value="aruco">aruco</option></select>
-            </label>
-            <label>精停距离 m<input id="wbNodeDockDistance" type="number" step="0.01"></label>
+            <div id="wbDockFields" class="dock-fields" hidden>
+              <p class="hint">码头使用「已保存的精停配置」，不在本页填 28 个参数。</p>
+              <p id="wbDockBinding" class="hint">尚未绑定精停配置</p>
+              <p id="wbDockReadiness" class="hint dock-readiness">交接朝向与返航准备尚未核对</p>
+              <div class="button-row">
+                <button class="compact-button" id="wbDockBind" type="button">绑定当前已保存精停配置</button>
+              </div>
+              <label>交接朝向 yaw<input id="wbDockHandover" type="number" step="0.001" placeholder="未示教"></label>
+              <div class="button-row">
+                <button class="compact-button" id="wbDockTeachYaw" type="button">以当前位姿记录</button>
+              </div>
+              <label>等标签窗口 s<input id="wbDockWait" type="number" step="0.5" min="1" max="120"></label>
+              <label>返航方式
+                <select id="wbDockReturnMode">
+                  <option value="reverse_only">旧模式：沿入港轨迹倒车（要求后方雷达）</option>
+                  <option value="visual_reverse_experiment">视觉倒退实验（前方标签，后方不探测）</option>
+                </select>
+              </label>
+              <p id="wbDockReturnModeHint" class="hint"></p>
+              <p class="hint">下列为边界参考值，不是实测结论。</p>
+              <label>倒车速度 m/s<input id="wbDockReturnSpeed" type="number" step="0.005" min="0.005" max="0.1"></label>
+              <label>接近终点速度 m/s<input id="wbDockReturnNearSpeed" type="number" step="0.001" min="0.002" max="0.05"><small>本车建议 0.020；过低可能只发指令而车不动。</small></label>
+              <label>最高角速度 rad/s<input id="wbDockReturnAngular" type="number" step="0.01" min="0.02" max="0.3"></label>
+              <label>最大倒车距离 m<input id="wbDockReturnDistance" type="number" step="0.05" min="0.05" max="10"></label>
+              <label>到位容差 m<input id="wbDockReturnTolerance" type="number" step="0.01" min="0.01" max="0.3"></label>
+              <label>返航超时 s<input id="wbDockReturnTimeout" type="number" step="1" min="5" max="600"></label>
+              <label>轨迹横向偏差上限 m<input id="wbDockReturnLateral" type="number" step="0.01" min="0.02" max="0.5"></label>
+              <label>视觉车体纵向容差 m<input id="wbDockReturnVisualDistance" type="number" step="0.005" min="0.005" max="0.15"></label>
+              <label>视觉车体横向容差 m<input id="wbDockReturnVisualLateral" type="number" step="0.005" min="0.005" max="0.15"></label>
+              <label>视觉角度容差 °<input id="wbDockReturnVisualYaw" type="number" step="0.5" min="0.5" max="20"></label>
+              <label>退出转向朝向 yaw（空=不转）<input id="wbDockReturnTurnYaw" type="number" step="0.001" min="-3.1416" max="3.1416" placeholder="不额外转向"></label>
+              <label>转向角速度 rad/s<input id="wbDockReturnTurnRate" type="number" step="0.01" min="0.02" max="0.3"></label>
+              <label>转向超时 s<input id="wbDockReturnTurnTimeout" type="number" step="1" min="5" max="300"></label>
+            </div>
             <label class="checkbox-row"><input id="wbNodeEnabled" type="checkbox" checked>启用</label>
             <div class="button-row">
               <button class="compact-button primary" type="submit">应用</button>
@@ -220,11 +249,19 @@
             <option value="NAV_ONLY">仅导航到目标</option>
             <option value="NAV_DOCK">导航 + 视觉精停</option>
           </select></label>
+          <label>执行配置<select id="wbExecutionProfile">
+            <option value="nav_line_stop_v2">路径引导与正向停车 V2</option>
+            <option value="legacy_v1">旧模式：仅按原条件到达（未按本版验收）</option>
+          </select></label>
           <button class="compact-button primary" id="wbPlanRoute" type="button">预览路线</button>
           <button class="compact-button" id="wbCreateMission" type="button">创建并启动</button>
           <button class="compact-button" id="wbCancelMission" type="button">取消当前任务</button>
         </div>
+        <p id="wbProfileHint" class="hint" hidden></p>
+        <p id="wbArrivalHint" class="hint" hidden></p>
+        <p id="wbArrivalState" class="hint" hidden></p>
         <p id="wbMissionGate" class="hint error" hidden></p>
+        <p id="wbDockMissionHint" class="hint" hidden></p>
         <pre id="wbPlan" class="plan-output">选择起点和终点后预览。</pre>
       </div>
       <div class="workbench-card">
@@ -273,6 +310,14 @@
     connectBidirectional: false,
     plan: null,
     status: null,
+    // Plan 72 §6.1 A: the workbench lives on the "地图与任务" page only.  Keep
+    // its map socket and laser subscription off while another main entry is
+    // open, even though document.hidden stays false.
+    pageVisible: document.querySelector('[data-app-panel="map"]:not([hidden])') !== null,
+    // Plan 50: once the operator picks an execution profile the page must not
+    // silently change it when readiness dips.  Defaulting happens once.
+    profileTouched: false,
+    readiness: null,
     counter: 1,
     zoom: 1,
     panX: 0,
@@ -289,6 +334,7 @@
       frameAt: 0,
       scan: null,
       pose: null,
+      pairing: null,
       density: "full",
       follow: false,
       followSeq: null,
@@ -389,6 +435,8 @@
     updateAlignGate();
     updateMappingPanel();
     updateMissionGate();
+    updateProfileGate();
+    updateArrivalStatus();
     updateRobotState();
     if (state.tab === "mapping" && state.mapping.loaded) renderLiveMap();
   }
@@ -400,6 +448,16 @@
     const role = event.detail?.role || "viewer";
     el("wbRole").textContent = role;
     el("wbLogout").hidden = !event.detail?.enabled;
+  });
+
+  // Main-entry switch: only the 地图与任务 page may hold the map/visual streams.
+  window.addEventListener("s100:page", (event) => {
+    state.pageVisible = event.detail?.page === "map";
+    syncVisualSubscription();
+    syncMapSocket();
+    if (state.pageVisible && state.tab === "mapping" && state.mapping.loaded) {
+      renderLiveMap();
+    }
   });
 
   // Mission start needs a live map pose.  The gate is re-armed whenever
@@ -657,7 +715,8 @@
   // while the mapping tab is actually visible.
   function syncMapSocket() {
     const mapping = state.mapping;
-    const should = state.tab === "mapping"
+    const should = state.pageVisible
+      && state.tab === "mapping"
       && document.visibilityState === "visible";
     mapping.wantSocket = should;
     if (mapping.retryTimer) {
@@ -1066,6 +1125,26 @@
     return geo.poseIsUsable(state.visual.pose) ? state.visual.pose : null;
   }
 
+  // Where the robot actually is, at the scan's stamp, when the backend paired
+  // the scan with TF.  A latched /amcl_pose can be minutes old; the TF chain
+  // map<-odom<-base_footprint is refreshed at 10 Hz even while AMCL is silent.
+  function bodyPose() {
+    const geo = geometry();
+    if (!geo) return null;
+    const paired = geo.pairedBodyPose(state.visual.pairing);
+    if (paired) return paired;
+    return usablePose();
+  }
+
+  function followKey(pose) {
+    if (!pose) return null;
+    if (pose.seq !== undefined && pose.seq !== null) return `seq:${pose.seq}`;
+    if (pose.stamp !== undefined && pose.stamp !== null) {
+      return `stamp:${pose.stamp}`;
+    }
+    return null;
+  }
+
   function deg(radians) {
     return (radians * 180 / Math.PI).toFixed(1);
   }
@@ -1081,6 +1160,32 @@
     });
   }
 
+  // Why a scan could not be paired, in words the operator can act on.  These
+  // codes come from visual_tf.py / visual_feed.py and are part of the S1
+  // contract, so an unknown value is shown verbatim instead of being hidden.
+  const DROP_REASON_TEXT = {
+    scan_stale: "扫描已过期（雷达停了或时间戳冻结）",
+    tf_missing: "扫描时戳处没有 TF（有界等待后仍缺失）",
+    frame_unknown: "扫描帧未知，无法查 TF",
+    no_scan: "还没有扫描",
+    session_changed: "地图/定位会话已切换，等待重新配对",
+    pair_error: "配对计算出错",
+    waiting: "等待首次配对",
+    unknown: "未知原因",
+    outside_tolerance: "超出容差",
+  };
+
+  function dropReasonText(reason) {
+    if (!reason) return DROP_REASON_TEXT.unknown;
+    return DROP_REASON_TEXT[reason] || reason;
+  }
+
+  function poseAgeText() {
+    const pose = state.visual.pose;
+    if (!pose || !Number.isFinite(pose.age_s)) return "";
+    return pose.age_s.toFixed(1);
+  }
+
   function visualStatusText(now) {
     const visual = state.visual;
     if (!visual.enabled) return "";
@@ -1094,6 +1199,28 @@
     if (!visual.scan) return "等待雷达数据";
     const geo = geometry();
     if (!geo) return "坐标模块未加载";
+
+    const pairing = visual.pairing;
+    if (pairing) {
+      // Paired mode: the backend told us whether THIS scan has a transform.
+      // No fallback here on purpose — a cloud from "the newest TF" is the
+      // exact illusion S1 removes.
+      if (!pairing.available) {
+        if (pairing.drop_reason === "scan_stale") {
+          return "未配对：扫描已过期";
+        }
+        return `未配对：${dropReasonText(pairing.drop_reason)}`;
+      }
+      const age = poseAgeText();
+      if (visual.pose && visual.pose.stale) {
+        return `已按扫描时戳配对（/amcl_pose ${age} s 未更新，车体用 TF 位姿）`;
+      }
+      return "已按扫描时戳配对";
+    }
+
+    // Legacy backend without the pairing block: keep the old behaviour, but
+    // say that the cloud and the pose are not guaranteed to be from the same
+    // instant.
     const check = geo.frameCheck(visual.scan);
     if (!check.ok) return check.message;
     if (!usablePose()) {
@@ -1107,9 +1234,29 @@
       return "无位姿：用「设置初始位姿」拖出车的位置与朝向";
     }
     if (visual.pose && visual.pose.stale) {
-      return "位姿 30 s 未更新（静止时可能正常）";
+      return `位姿 ${poseAgeText()} s 未更新（静止时可能正常，且未做时戳配对）`;
     }
-    return "激光与位姿正常";
+    return "激光与位姿正常（未做时戳配对）";
+  }
+
+  // Ages side by side: this is the line that makes a frozen pose visible.
+  function pairInfoText() {
+    const visual = state.visual;
+    if (!visual.enabled) return "";
+    const pairing = visual.pairing;
+    if (!pairing) return "";
+    const parts = [];
+    const scanAge = pairing.scan && pairing.scan.age_s;
+    if (Number.isFinite(scanAge)) parts.push(`扫描 ${scanAge.toFixed(2)} s`);
+    const tf = pairing.transform;
+    if (tf && Number.isFinite(tf.age_s)) {
+      parts.push(`TF ${tf.age_s.toFixed(2)} s`);
+    }
+    const baseAge = pairing.base && pairing.base.age_s;
+    if (Number.isFinite(baseAge)) parts.push(`车位姿 ${baseAge.toFixed(2)} s`);
+    const age = poseAgeText();
+    if (age) parts.push(`/amcl_pose ${age} s`);
+    return parts.join(" · ");
   }
 
   function updateVisualStatus() {
@@ -1118,8 +1265,9 @@
     const status = el("wbCloudStatus");
     const text = visualStatusText(Date.now());
     if (status.textContent !== text) status.textContent = text;
-    status.dataset.state = text === "激光与位姿正常" ? "live"
-      : (/过期|未更新|拒绝|延迟|断开|AMCL 位姿|定位未启动|尚未就绪|无位姿/
+    const live = text.startsWith("已按扫描时戳配对");
+    status.dataset.state = live ? "live"
+      : (/过期|未配对|未更新|拒绝|延迟|断开|AMCL 位姿|定位未启动|尚未就绪|无位姿/
         .test(text) ? "warn" : "waiting");
     const lines = visual.scan ? visual.scan.ranges.length : 0;
     const countText =
@@ -1128,8 +1276,11 @@
     if (el("wbCloudCount").textContent !== countText) {
       el("wbCloudCount").textContent = countText;
     }
+    const pair = el("wbPairInfo");
+    const pairText = pairInfoText();
+    if (pair && pair.textContent !== pairText) pair.textContent = pairText;
     el("wbPoseMode").disabled = !state.active;
-    el("wbLocate").disabled = !visual.enabled || !usablePose();
+    el("wbLocate").disabled = !visual.enabled || !bodyPose();
   }
 
   // What blocks an initial pose right now, in words the operator can act on.
@@ -1203,6 +1354,7 @@
 
   function syncVisualSubscription() {
     const should = state.visual.enabled
+      && state.pageVisible
       && state.tab === "topology"
       && document.visibilityState === "visible";
     if (should && !state.visual.unsubscribe) {
@@ -1225,6 +1377,9 @@
     visual.frameAt = Date.now();
     visual.pose = frame.pose || null;
     visual.scan = frame.scan || null;
+    // Presence of `visual` (even an unavailable payload) means the backend
+    // pairs by scan stamp; absence means an older backend.
+    visual.pairing = frame.visual || null;
     maybeCompletePoseWait(frame);
     followRobot();
     updateVisualStatus();
@@ -1233,10 +1388,10 @@
 
   function followRobot() {
     const visual = state.visual;
-    const pose = usablePose();
-    if (!visual.follow || !pose || pose.stale) return;
-    if (visual.followSeq === pose.seq) return;
-    visual.followSeq = pose.seq;
+    const pose = bodyPose();
+    if (!visual.follow || !pose) return;
+    if (visual.followSeq === followKey(pose)) return;
+    visual.followSeq = followKey(pose);
     centerOnRobot(false);
   }
 
@@ -1245,7 +1400,7 @@
       if (announce) setMessage("先激活地图", true);
       return false;
     }
-    const pose = usablePose();
+    const pose = bodyPose();
     if (!pose) {
       if (announce) setMessage("还没有 AMCL 位姿", true);
       return false;
@@ -1298,32 +1453,48 @@
       return;
     }
     const geo = geometry();
-    const pose = usablePose();
-    if (geo && pose && visual.scan && geo.frameCheck(visual.scan).ok) {
-      const count = geo.scanPointsToMap(
-        visual.scan, pose, visual.points, {
-          step: visual.density === "half" ? 2 : 1,
-          rangeLimit: VISUAL_RANGE_LIMIT,
-        });
-      if (count > 0) {
-        const transform = mapTransform();
-        const resolution = state.active.resolution;
-        const originX = state.active.origin_x;
-        const originY = state.active.origin_y;
-        context.beginPath();
-        for (let index = 0; index < count; index += 1) {
-          const col = (visual.points[index * 2] - originX) / resolution;
-          const row = (visual.points[index * 2 + 1] - originY) / resolution;
-          const px = transform.offsetX + col * transform.scale;
-          const py = transform.offsetY
-            + (transform.height - row) * transform.scale;
-          context.rect(px - 1, py - 1, 2.2, 2.2);
+    const pairing = visual.pairing;
+    const options = {
+      step: visual.density === "half" ? 2 : 1,
+      rangeLimit: VISUAL_RANGE_LIMIT,
+    };
+    let count = 0;
+    if (geo && visual.scan) {
+      if (pairing) {
+        // Paired mode: draw only what TF actually reported for this stamp.
+        const transform = geo.pairedTransform(pairing);
+        if (transform) {
+          count = geo.scanPointsWithTransform(
+            visual.scan, transform, visual.points, options);
         }
-        context.fillStyle = "rgba(67, 213, 196, 0.92)";
-        context.fill();
+      } else {
+        // Legacy backend: the historical "newest scan + newest pose" path.
+        const pose = usablePose();
+        if (pose && geo.frameCheck(visual.scan).ok) {
+          count = geo.scanPointsToMap(
+            visual.scan, pose, visual.points, options);
+        }
       }
-      visual.pointCount = count;
     }
+    if (count > 0) {
+      const transform = mapTransform();
+      const resolution = state.active.resolution;
+      const originX = state.active.origin_x;
+      const originY = state.active.origin_y;
+      context.beginPath();
+      for (let index = 0; index < count; index += 1) {
+        const col = (visual.points[index * 2] - originX) / resolution;
+        const row = (visual.points[index * 2 + 1] - originY) / resolution;
+        const px = transform.offsetX + col * transform.scale;
+        const py = transform.offsetY
+          + (transform.height - row) * transform.scale;
+        context.rect(px - 1, py - 1, 2.2, 2.2);
+      }
+      context.fillStyle = "rgba(67, 213, 196, 0.92)";
+      context.fill();
+    }
+    visual.pointCount = count;
+    const pose = bodyPose();
     if (pose) drawRobotArrow(context, pose);
     drawPoseDraft(context);
     updateVisualStatus();
@@ -1655,6 +1826,7 @@
       exitPoseMode();
       state.visual.scan = null;
       state.visual.pose = null;
+      state.visual.pairing = null;
       state.visual.frameAt = 0;
       state.visual.pointCount = 0;
       state.visual.followSeq = null;
@@ -1669,6 +1841,7 @@
     const visual = state.visual;
     visual.scan = null;
     visual.pose = null;
+    visual.pairing = null;
     visual.frameAt = 0;
     visual.pointCount = 0;
     visual.followSeq = null;
@@ -1746,7 +1919,8 @@
       context.beginPath();
       context.arc(position.x, position.y, NODE_DRAW_RADIUS, 0, Math.PI * 2);
       context.fillStyle = node.enabled
-        ? (node.kind === "station" ? "#5fb38a" : "#8bb8d8")
+        ? (node.kind === "dock" ? "#e0a458"
+          : node.kind === "normal" ? "#5fb38a" : "#8bb8d8")
         : "#65736b";
       context.fill();
       if (state.selected?.type === "node" &&
@@ -1796,19 +1970,23 @@
   }
 
   function fillNodeSelects() {
+    // Both business types are valid endpoints; the dock only changes which
+    // mission kind is offered, never whether the node is routable.
     const stations = (state.graph?.nodes || [])
-      .filter((node) => node.kind === "station" && node.enabled);
+      .filter((node) => node.enabled);
     for (const id of ["wbStartNode", "wbGoalNode"]) {
       const select = el(id);
       select.replaceChildren();
       for (const node of stations) {
         const option = document.createElement("option");
         option.value = node.id;
-        option.textContent = `${node.label || node.id} (${node.id})`;
+        option.textContent = `${node.label || node.id} (${node.id})`
+          + (node.kind === "dock" ? " · 码头" : "");
         select.append(option);
       }
       if (stations.length > 1 && id === "wbGoalNode") select.selectedIndex = 1;
     }
+    updateMissionKindGate();
   }
 
   function nearestNode(px, py, radius = 14) {
@@ -2078,10 +2256,130 @@
   }
 
   function clearPlan(message) {
+    state.planRevision = (state.planRevision || 0) + 1;
     if (!state.plan) return;
     state.plan = null;
     el("wbPlan").textContent =
       message || "图已修改：请重新预览路线。";
+  }
+
+  // Plan 50: one versioned execution profile per mission.  The page never
+  // invents a policy combination: it sends the profile name and the server
+  // expands it, so a preview and the queued task cannot disagree.
+  const PROFILE_LABELS = {
+    nav_line_stop_v2: "路径引导与正向停车 V2",
+    legacy_v1: "旧模式：仅按原条件到达（未按本版验收）",
+    incoming_heading_v1: "旧版按驶入方向停车 V1（兼容，未按本版验收）",
+  };
+
+  function missionRequest() {
+    const kind = el("wbMissionKind")?.value || "NAV_ONLY";
+    return {
+      start_node: el("wbStartNode").value,
+      goal_node: el("wbGoalNode").value,
+      kind,
+      execution_profile: el("wbExecutionProfile")?.value || "legacy_v1",
+    };
+  }
+
+  function goalDockNode() {
+    const id = el("wbGoalNode")?.value;
+    return (state.graph?.nodes || []).find((node) => node.id === id) || null;
+  }
+
+  // Only a dock endpoint offers NAV_DOCK.  This is a UI gate on top of the
+  // server rule, never a replacement: the server still refuses a mismatched
+  // kind with a specific error code.
+  function updateMissionKindGate() {
+    const select = el("wbMissionKind");
+    if (!select) return;
+    const goal = goalDockNode();
+    const isDock = Boolean(goal && goal.kind === "dock");
+    const option = select.querySelector('option[value="NAV_DOCK"]');
+    if (option) option.disabled = !isDock;
+    if (!isDock && select.value === "NAV_DOCK") select.value = "NAV_ONLY";
+    const hint = el("wbDockMissionHint");
+    if (!hint) return;
+    if (!isDock) {
+      hint.hidden = true;
+      return;
+    }
+    const dock = goal.docking || null;
+    const missing = [];
+    if (!dock || !dock.profile_id) missing.push("未绑定精停配置");
+    if (!dock || dock.handover_yaw === null
+        || dock.handover_yaw === undefined) missing.push("未示教交接朝向");
+    hint.hidden = false;
+    hint.classList.toggle("error", missing.length > 0);
+    hint.textContent = missing.length
+      ? `码头 ${goal.id}：${missing.join("、")}；NAV_DOCK 预览会被拒绝`
+      : `码头 ${goal.id}：已绑定 ${dock.profile_id} rev${dock.profile_revision}，`
+        + "可预览并创建 NAV_DOCK";
+  }
+
+  function lineStopCapability() {
+    return state.readiness?.line_stop_v2
+      || state.status?.pilot?.line_stop_v2
+      || null;
+  }
+
+  function profileBlockers() {
+    const capability = lineStopCapability();
+    if (!capability) return ["尚未读取到新版能力信息"];
+    if (capability.ready) return [];
+    const list = (capability.blockers || []).map((item) =>
+      `${item.code}：${item.message}`);
+    if (!list.length) {
+      if (!capability.activated) {
+        list.push("新版处于 staged（未激活）：需要维护步骤显式激活");
+      } else if (!capability.site_ready) {
+        list.push("现场参数尚未实测录入：新版不可用");
+      }
+    }
+    return list;
+  }
+
+  // The gate only *reports* and disables; it never rewrites the operator's
+  // selection.  A readiness blip must invalidate the preview, not quietly
+  // switch the task to the old law (plan section 3.1).
+  function updateProfileGate() {
+    const select = el("wbExecutionProfile");
+    const hint = el("wbProfileHint");
+    if (!select || !hint) return;
+    const capability = lineStopCapability();
+    const ready = Boolean(capability?.ready);
+    const testOnly = Boolean(capability?.test_only_evidence);
+    const newOption = select.querySelector('option[value="nav_line_stop_v2"]');
+    if (newOption) {
+      newOption.disabled = !ready;
+      newOption.textContent = ready
+        ? PROFILE_LABELS.nav_line_stop_v2 + (testOnly ? "（测试配置）" : "")
+        : `${PROFILE_LABELS.nav_line_stop_v2}（未就绪）`;
+    }
+    if (!state.profileTouched) {
+      // Only the *initial* default follows readiness; afterwards the operator
+      // owns the choice.
+      select.value = (ready && capability?.activated)
+        ? "nav_line_stop_v2" : "legacy_v1";
+    }
+    const selectedV2 = select.value === "nav_line_stop_v2";
+    const site = capability?.site;
+    const why = selectedV2 && ready
+      ? `${testOnly ? "测试配置，尚未完成现场实测验收。" : ""}`
+        + `已绑定当前实现 ${capability.implementation_id}；地图 `
+        + `${site?.map_id} rev${site?.map_revision} / 图 rev${site?.graph_revision}。`
+      : (selectedV2 ? profileBlockers().join("；") : "传统模式：自动使用当前活动地图与拓扑。");
+    if (hint.textContent !== why) hint.textContent = why;
+    hint.hidden = !why;
+    const gate = el("wbMissionGate");
+    if (gate) {
+      const blocked = select.value === "nav_line_stop_v2" && !ready;
+      gate.hidden = !blocked;
+      if (blocked) {
+        gate.textContent = "新版未就绪，不能开始：请先完成现场实测与激活，"
+          + "或显式选择「旧模式」并按旧模式验收。";
+      }
+    }
   }
 
   function clearSelection() {
@@ -2408,13 +2706,14 @@
       }
       const node = {
         id: nextId("n"),
-        kind: "station",
+        kind: "normal",
         label: "",
         x: Number(world.x.toFixed(2)),
         y: Number(world.y.toFixed(2)),
         approach_yaw: null,
         dock_mode: null,
         dock_distance: null,
+        docking: null,
         enabled: true,
       };
       state.graph.nodes.push(node);
@@ -2469,6 +2768,146 @@
     }
   });
 
+  // Plan 72 P1: reference values only.  They make a freshly bound dock
+  // executable; the reverse run itself stays bounded by the P2 controller and
+  // the recorded inbound trajectory.
+  const DOCK_RETURN_DEFAULTS = {
+    mode: "reverse_only",
+    scene: "lab_clear_corridor",
+    rotation_policy: "lab_taught_clear_area",
+    speed_m_s: 0.03,
+    near_speed_m_s: 0.020,
+    max_angular_rad_s: 0.08,
+    max_distance_m: 2.0,
+    tolerance_m: 0.05,
+    timeout_s: 120,
+    max_lateral_error_m: 0.10,
+    visual_distance_tolerance_m: 0.03,
+    visual_lateral_tolerance_m: 0.03,
+    visual_yaw_tolerance_deg: 5.0,
+    turn_yaw: null,
+    turn_rate_rad_s: 0.10,
+    turn_timeout_s: 60,
+  };
+
+  function dockConfigOf(node) {
+    return node && node.docking && typeof node.docking === "object"
+      ? node.docking : null;
+  }
+
+  function syncDockFields(node) {
+    const dock = dockConfigOf(node);
+    const isDock = el("wbNodeKind").value === "dock";
+    el("wbDockFields").hidden = !isDock;
+    if (!isDock) return;
+    const binding = el("wbDockBinding");
+    if (dock && dock.profile_id) {
+      binding.textContent = `已绑定 ${dock.profile_id} rev${dock.profile_revision ?? "?"}`;
+      binding.classList.remove("error");
+    } else {
+      binding.textContent = "尚未绑定：绑定后才能预览 NAV_DOCK";
+      binding.classList.add("error");
+    }
+    const values = { ...DOCK_RETURN_DEFAULTS, ...(dock?.return || {}) };
+    // Plan 79: the return mode is an explicit operator choice, never inferred.
+    // ``reverse_only`` keeps the plan-70/72 rear-gated behaviour; the
+    // experiment drives the retreat from the front camera and does NOT claim
+    // rear observation.
+    const experimental = values.mode === "visual_reverse_experiment";
+    const trained = dock && dock.handover_yaw !== null
+      && dock.handover_yaw !== undefined;
+    const readiness = el("wbDockReadiness");
+    readiness.textContent =
+      `交接朝向：${trained
+        ? `已示教 ${Number(dock.handover_yaw).toFixed(3)} rad`
+        : "未示教（NAV_DOCK 预览会被拒绝）"}`
+      + ` · 返航：${experimental ? "视觉倒退实验" : "仅倒车（后方雷达）"}`
+      + `，${values.speed_m_s} m/s`
+      + `，上限 ${values.max_distance_m} m，容差 ${values.tolerance_m} m`
+      + `，超时 ${values.timeout_s} s`
+      + (experimental
+        ? ` · 视觉容差 ${values.visual_distance_tolerance_m} m / `
+          + `${values.visual_yaw_tolerance_deg}°`
+        : "")
+      + ` · 等标签 ${dock?.wait_timeout_s ?? 10} s`;
+    readiness.classList.toggle("error", !(dock && dock.profile_id) || !trained);
+    el("wbDockReturnMode").value = values.mode;
+    el("wbDockReturnModeHint").textContent = experimental
+      ? "视觉倒退实验：精停后按前方标签退回交接区，随后可在交接区原地转向；"
+        + "后方不探测，退出通道须由现场保证空闲。"
+      : "旧模式：沿记录的入港轨迹倒车，入港前要求后方雷达覆盖。";
+    el("wbDockReturnModeHint").classList.toggle("error", experimental);
+    el("wbDockHandover").value = trained ? Number(dock.handover_yaw).toFixed(3) : "";
+    el("wbDockWait").value = dock?.wait_timeout_s ?? 10;
+    el("wbDockReturnSpeed").value = values.speed_m_s;
+    el("wbDockReturnNearSpeed").value = values.near_speed_m_s;
+    el("wbDockReturnAngular").value = values.max_angular_rad_s;
+    el("wbDockReturnDistance").value = values.max_distance_m;
+    el("wbDockReturnTolerance").value = values.tolerance_m;
+    el("wbDockReturnTimeout").value = values.timeout_s;
+    el("wbDockReturnLateral").value = values.max_lateral_error_m;
+    el("wbDockReturnVisualDistance").value = values.visual_distance_tolerance_m;
+    el("wbDockReturnVisualLateral").value = values.visual_lateral_tolerance_m;
+    el("wbDockReturnVisualYaw").value = values.visual_yaw_tolerance_deg;
+    el("wbDockReturnTurnYaw").value = values.turn_yaw === null
+      || values.turn_yaw === undefined
+      ? "" : Number(values.turn_yaw).toFixed(3);
+    el("wbDockReturnTurnRate").value = values.turn_rate_rad_s;
+    el("wbDockReturnTurnTimeout").value = values.turn_timeout_s;
+  }
+
+  function readDockConfig(node) {
+    const existing = dockConfigOf(node) || {};
+    const numberOr = (id, fallback) => {
+      const raw = el(id).value;
+      return raw === "" ? fallback : Number(raw);
+    };
+    const mode = el("wbDockReturnMode").value === "visual_reverse_experiment"
+      ? "visual_reverse_experiment" : "reverse_only";
+    const turnRaw = el("wbDockReturnTurnYaw").value;
+    return {
+      profile_id: existing.profile_id || null,
+      profile_revision: existing.profile_revision || null,
+      handover_yaw: el("wbDockHandover").value === ""
+        ? null : Number(el("wbDockHandover").value),
+      wait_timeout_s: numberOr("wbDockWait", 10),
+      return: {
+        mode,
+        scene: "lab_clear_corridor",
+        rotation_policy: "lab_taught_clear_area",
+        speed_m_s: numberOr(
+          "wbDockReturnSpeed", DOCK_RETURN_DEFAULTS.speed_m_s),
+        near_speed_m_s: numberOr(
+          "wbDockReturnNearSpeed", DOCK_RETURN_DEFAULTS.near_speed_m_s),
+        max_angular_rad_s: numberOr(
+          "wbDockReturnAngular", DOCK_RETURN_DEFAULTS.max_angular_rad_s),
+        max_distance_m: numberOr(
+          "wbDockReturnDistance", DOCK_RETURN_DEFAULTS.max_distance_m),
+        tolerance_m: numberOr(
+          "wbDockReturnTolerance", DOCK_RETURN_DEFAULTS.tolerance_m),
+        timeout_s: numberOr(
+          "wbDockReturnTimeout", DOCK_RETURN_DEFAULTS.timeout_s),
+        max_lateral_error_m: numberOr(
+          "wbDockReturnLateral", DOCK_RETURN_DEFAULTS.max_lateral_error_m),
+        visual_distance_tolerance_m: numberOr(
+          "wbDockReturnVisualDistance",
+          DOCK_RETURN_DEFAULTS.visual_distance_tolerance_m),
+        visual_lateral_tolerance_m: numberOr(
+          "wbDockReturnVisualLateral",
+          DOCK_RETURN_DEFAULTS.visual_lateral_tolerance_m),
+        visual_yaw_tolerance_deg: numberOr(
+          "wbDockReturnVisualYaw",
+          DOCK_RETURN_DEFAULTS.visual_yaw_tolerance_deg),
+        turn_yaw: mode !== "visual_reverse_experiment" || turnRaw === ""
+          ? null : Number(turnRaw),
+        turn_rate_rad_s: numberOr(
+          "wbDockReturnTurnRate", DOCK_RETURN_DEFAULTS.turn_rate_rad_s),
+        turn_timeout_s: numberOr(
+          "wbDockReturnTurnTimeout", DOCK_RETURN_DEFAULTS.turn_timeout_s),
+      },
+    };
+  }
+
   function selectNode(node) {
     state.selected = { type: "node", node };
     el("wbInspectorTitle").textContent = "节点属性";
@@ -2477,16 +2916,13 @@
     el("wbNodeHint").textContent = `节点 ${node.id}`;
     el("wbNodeId").value = node.id;
     el("wbNodeLabel").value = node.label || "";
-    el("wbNodeKind").value = node.kind;
+    el("wbNodeKind").value = node.kind === "dock" ? "dock" : "normal";
     el("wbNodeX").value = node.x;
     el("wbNodeY").value = node.y;
     el("wbNodeYaw").value =
       node.approach_yaw === null || node.approach_yaw === undefined
         ? "" : node.approach_yaw;
-    el("wbNodeDock").value = node.dock_mode || "";
-    el("wbNodeDockDistance").value =
-      node.dock_distance === null || node.dock_distance === undefined
-        ? "" : node.dock_distance;
+    syncDockFields(node);
     el("wbNodeEnabled").checked = Boolean(node.enabled);
     const radius = clearanceRadius();
     const resolution = Number(state.active?.resolution || 0.05);
@@ -2518,20 +2954,91 @@
       if (state.connectFrom === previousId) state.connectFrom = nextId;
     }
     node.label = el("wbNodeLabel").value.trim();
-    node.kind = el("wbNodeKind").value;
+    node.kind = el("wbNodeKind").value === "dock" ? "dock" : "normal";
     node.x = Number(el("wbNodeX").value);
     node.y = Number(el("wbNodeY").value);
     const yaw = el("wbNodeYaw").value;
     node.approach_yaw = yaw === "" ? null : Number(yaw);
-    node.dock_mode = el("wbNodeDock").value || null;
-    const distance = el("wbNodeDockDistance").value;
-    node.dock_distance = distance === "" ? null : Number(distance);
+    // Legacy dock_mode/dock_distance are no longer edited or used by the new
+    // node UI; clear them on save so they cannot keep deciding a route.
+    node.dock_mode = null;
+    node.dock_distance = null;
+    node.docking = node.kind === "dock" ? readDockConfig(node) : null;
     node.enabled = el("wbNodeEnabled").checked;
     clearanceCache.clear();
     clearPlan();
     fillNodeSelects();
     selectNode(node);
     updateConnectHint();
+  });
+
+  el("wbNodeKind").addEventListener("change", () => {
+    if (state.selected?.type !== "node") return;
+    syncDockFields(state.selected.node);
+  });
+
+  el("wbDockReturnMode").addEventListener("change", () => {
+    const experimental =
+      el("wbDockReturnMode").value === "visual_reverse_experiment";
+    const hint = el("wbDockReturnModeHint");
+    hint.textContent = experimental
+      ? "视觉倒退实验：精停后按前方标签退回交接区，随后可在交接区原地转向；"
+        + "后方不探测，退出通道须由现场保证空闲。"
+      : "旧模式：沿记录的入港轨迹倒车，入港前要求后方雷达覆盖。";
+    hint.classList.toggle("error", experimental);
+  });
+
+  el("wbDockTeachYaw").addEventListener("click", () => {
+    const pose = bodyPose();
+    if (!pose) {
+      setMessage(
+        "没有可用的当前位姿：请先确认初始定位并等待激光/位姿新鲜", true);
+      return;
+    }
+    el("wbDockHandover").value = Number(pose.yaw).toFixed(3);
+    setMessage(
+      `已记录当前朝向 ${Number(pose.yaw).toFixed(3)} rad；应用并保存后生效`);
+  });
+
+  el("wbDockBind").addEventListener("click", async () => {
+    if (state.selected?.type !== "node") return;
+    const node = state.selected.node;
+    if (node.kind !== "dock") {
+      setMessage(
+        "请先把节点类型改为码头，点「应用」并保存图，再绑定精停配置", true);
+      return;
+    }
+    const button = el("wbDockBind");
+    button.disabled = true;
+    try {
+      // The browser only names the saved revision/hash it just read; the
+      // server binds that exact snapshot, never form values.
+      const dock = await api("/api/v1/docking");
+      const result = await api("/api/v1/dock-profiles/from-saved", {
+        method: "POST",
+        body: {
+          node_id: node.id,
+          expected_source_revision: dock.revision,
+          expected_source_hash: dock.config_hash,
+          base_graph_revision: state.graph.graph_revision,
+        },
+      });
+      state.graph = result.graph;
+      const saved = (state.graph.nodes || [])
+        .find((item) => item.id === node.id) || node;
+      setMessage(
+        `已绑定 ${result.profile.id} rev${result.profile.revision}`
+        + `（源 rev${result.profile.source_revision}）；图 revision `
+        + `${result.graph.graph_revision}`);
+      clearPlan("码头绑定已更新：请重新预览路线。");
+      fillNodeSelects();
+      selectNode(saved);
+      drawGraph();
+    } catch (error) {
+      setMessage(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
   });
 
   el("wbNodeDelete").addEventListener("click", () => {
@@ -2690,7 +3197,9 @@
     }
   }
 
-  const PROFILE_LABELS = {
+  // Runtime profile (mapping/localization/topology) labels.  Distinct name from
+  // the plan-50 execution-profile labels above; the two must never be confused.
+  const RUNTIME_PROFILE_LABELS = {
     mapping: "建图",
     localization: "定位",
     topology: "拓扑任务",
@@ -2716,7 +3225,7 @@
         const row = document.createElement("div");
         row.className = "profile-row";
         const name = document.createElement("strong");
-        name.textContent = PROFILE_LABELS[profile.name] || profile.name;
+        name.textContent = RUNTIME_PROFILE_LABELS[profile.name] || profile.name;
         name.title = profile.name;
         const status = document.createElement("span");
         status.textContent = profile.ready ? "ready"
@@ -2790,25 +3299,195 @@
     }
   });
 
+  const ARRIVAL_PHASE_TEXT = {
+    START_ANCHOR_CHECK: "起点核对",
+    ALIGN: "对准下一段",
+    DRIVE: "行驶中",
+    BRAKE_CONFIRM: "停车确认",
+    YAW_CORRECT: "摆正中",
+    VERIFY_STOP: "稳定复核",
+    HOLD: "已到站",
+    DONE: "已完成",
+    FAILED: "停车失败",
+  };
+
+  // Live node-stop state.  The stage names are the internal arrival phases the
+  // controller snapshot exposes; nothing here re-derives a heading.
+  function updateArrivalStatus() {
+    const node = el("wbArrivalState");
+    if (!node) return;
+    const pilot = state.status?.pilot || {};
+    const detail = pilot.detail || {};
+    if (!pilot.arrival_policy) {
+      node.hidden = true;
+      node.textContent = "";
+      return;
+    }
+    const phase = ARRIVAL_PHASE_TEXT[detail.arrival_phase]
+      || detail.arrival_phase || "-";
+    const degrees = (value) => (Number(value) * 180 / Math.PI).toFixed(2);
+    const profile = detail.execution_profile || pilot.requested_profile;
+    const parts = [
+      `${PROFILE_LABELS[profile] || profile || "普通节点停车"}`
+      + `：${detail.node_id || "-"} · ${phase}`,
+    ];
+    if (detail.guidance_policy) {
+      parts.push(`引导 ${detail.guidance_policy}`);
+    }
+    if (Number.isFinite(detail.target_yaw)) {
+      parts.push(`目标 ${degrees(detail.target_yaw)}°`);
+    }
+    if (Number.isFinite(detail.e_yaw)) {
+      parts.push(`当前角差 ${degrees(detail.e_yaw)}°`);
+    }
+    if (Number.isFinite(detail.e_cross)) {
+      parts.push(`横向 ${(detail.e_cross * 100).toFixed(1)} cm`);
+    }
+    if (detail.capture?.ok) {
+      parts.push(`已捕获（包络 ${(detail.capture.envelope_m * 100).toFixed(1)} cm）`);
+    }
+    if (detail.terminal_locked) {
+      parts.push("末段锁存轴向");
+    }
+    const last = detail.last_node_stop;
+    if (last) {
+      parts.push(last.confirmed
+        ? `最近确认 ${last.node_id}`
+        : `最近失败 ${last.node_id}（${last.reason_code || "未知原因"}）`);
+    }
+    if (detail.correction_entries) {
+      parts.push(`纠偏 ${detail.correction_entries} 次`);
+    }
+    const active = pilot.active_profile;
+    if (active && profile && active !== profile) {
+      parts.push(`实际执行 ${active}`);
+    }
+    node.textContent = parts.join(" · ");
+    node.hidden = false;
+  }
+
   el("wbPlanRoute").addEventListener("click", async () => {
+    const body = missionRequest();
+    clearPlan("正在按当前执行配置重新预览路线…");
+    const revision = state.planRevision || 0;
     try {
+      // Preview and creation share this constructor, so the previewed route
+      // and the queued mission cannot be built from different inputs.
       const result = await api("/api/v1/routes/plan", {
         method: "POST",
-        body: {
-          start_node: el("wbStartNode").value,
-          goal_node: el("wbGoalNode").value,
-        },
+        body,
       });
+      if (revision !== (state.planRevision || 0)
+          || JSON.stringify(body) !== JSON.stringify(missionRequest())) return;
       state.plan = result;
-      el("wbPlan").textContent = JSON.stringify({
-        safe: result.safe,
-        errors: result.errors,
-        total_length: result.route.total_length,
-        nodes: result.route.node_ids,
-      }, null, 2);
+      const lines = [
+        `safe: ${result.safe}`,
+        `errors: ${JSON.stringify(result.errors)}`,
+        `total_length: ${result.route.total_length}`,
+        `nodes: ${(result.route.node_ids || []).join(" -> ")}`,
+        `execution_profile: ${result.execution_profile || "(旧请求)"}`,
+        `标签: ${result.profile_label || "-"}`,
+      ];
+      lines.push(`地图: ${result.route.map_id} rev${result.route.map_revision}`
+        + ` / 图 rev${result.route.graph_revision}`);
+      if (result.route.arrival_config?.evidence?.test_only) {
+        lines.push("测试配置：尚未完成现场实测验收；身份已按本次路线绑定。");
+      }
+      if (result.execution_profile) {
+        lines.push(`pilot_version: ${result.pilot_version || "-"}`);
+        lines.push(`guidance_policy: ${result.guidance_policy || "-"}`);
+        lines.push(`arrival_policy: ${result.arrival_policy || "-"}`);
+        lines.push(`contract_version: ${result.contract_version || "-"}`);
+        lines.push(`config_hash: ${result.config_hash || "-"}`);
+        lines.push(`implementation_id: ${result.implementation_id || "-"}`);
+        if (result.legacy_compat) {
+          lines.push("注意：这是兼容模式，未按本版正向停车验收。");
+        }
+        if (Array.isArray(result.blockers) && result.blockers.length) {
+          lines.push("阻塞原因：");
+          for (const item of result.blockers) {
+            lines.push(`  ${item.code}: ${item.message}`);
+          }
+        }
+        lines.push("各点停车朝向（起点只作锚点）：");
+        for (const point of result.arrival_points || []) {
+          const heading = point.stop_role === "start_anchor"
+            ? "不验朝向"
+            : `${Number(point.yaw_deg).toFixed(1)}°（${point.yaw_source}）`;
+          lines.push(`  ${point.node_id}: ${heading}`
+            + `${point.spin_allowed ? " · 已许可原地转动" : " · 未许可原地转动"}`);
+        }
+        for (const segment of result.segment_capabilities || []) {
+          lines.push(`  段 ${segment.from_node}->${segment.to_node}: `
+            + `${segment.length_m} m · `
+            + (segment.ok ? (segment.direct_terminal
+              ? "直接进入末段" : "捕获+制动可行") : "过短，禁止"));
+        }
+        if (result.reference_point) {
+          const reference = result.reference_point;
+          lines.push(`参考点: ${reference.reference_point_id || "-"}`
+            + ` (半径 ${reference.robot_radius_m} m,`
+            + ` 余量 ${reference.clearance_margin_m} m)`);
+        }
+        // Plan 52 R1: show the braking numbers this preview and the controller
+        // actually use, and where they came from (measured vs candidate).
+        if (result.effective_control) {
+          const control = result.effective_control;
+          const source = control.source === "site_measurement"
+            ? "现场实测"
+            : (control.source === "conservative_override"
+              ? "人工保守覆盖" : "候选值（未实测，不可准入）");
+          lines.push(`有效制动参数: τ=${control.tau_bound_s} s,`
+            + ` a=${control.a_brake_min_m_s2} m/s² · ${source}`);
+        }
+      }
+      if (result.dock) {
+        const dock = result.dock;
+        lines.push(`码头 ${dock.node_id}: `
+          + (dock.ready ? "配置就绪" : "配置未就绪"));
+        if (dock.profile) {
+          lines.push(`  精停配置: ${dock.profile.id} rev${dock.profile.revision}`
+            + `（源 rev${dock.profile.source_revision}`
+            + ` / ${dock.profile.source_hash}）`);
+          lines.push(`  标签 ID/边长: ${dock.profile.marker_id}`
+            + ` / ${dock.profile.marker_size} m`
+            + ` · 目标 z=${dock.profile.target_z} m`);
+        }
+        if (dock.handover_yaw_deg !== null) {
+          lines.push(`  交接朝向: ${dock.handover_yaw_deg}°`);
+        }
+        if (dock.return) {
+          lines.push(`  返航: ${dock.return.mode} · ${dock.return.speed_m_s} m/s`
+            + ` · 上限 ${dock.return.max_distance_m} m`
+            + ` · 容差 ${dock.return.tolerance_m} m`
+            + ` · 横向 ${dock.return.max_lateral_error_m} m`);
+          if (dock.return.mode === "visual_reverse_experiment") {
+            lines.push(`  视觉退出: 距离容差 `
+              + `${dock.return.visual_distance_tolerance_m} m · 横向容差 `
+              + `${dock.return.visual_lateral_tolerance_m} m · 角度容差 `
+              + `${dock.return.visual_yaw_tolerance_deg}° · 最高角速度 `
+              + `${dock.return.max_angular_rad_s} rad/s`);
+            lines.push(`  场景: ${dock.return.scene}`
+              + ` · 后方观测: 不探测（${dock.rear_policy || "-"}）`
+              + ` · 转向前提: ${dock.return.rotation_policy}`);
+            if (dock.turn_yaw_deg !== null && dock.turn_yaw_deg !== undefined) {
+              lines.push(`  退出转向: ${dock.turn_yaw_deg}°`
+                + ` @ ${dock.return.turn_rate_rad_s} rad/s`
+                + ` · 超时 ${dock.return.turn_timeout_s} s`);
+            }
+          }
+        }
+        if (dock.mode_notice) lines.push(`  提示: ${dock.mode_notice}`);
+        for (const item of dock.blockers || []) {
+          lines.push(`  ${item.code}: ${item.message}`);
+        }
+      }
+      el("wbPlan").textContent = lines.join("\n");
       setTab("topology");
       drawGraph();
     } catch (error) {
+      if (revision !== (state.planRevision || 0)) return;
+      state.plan = null;
       el("wbPlan").textContent = error.message;
       setMessage(error.message, true);
     }
@@ -2865,23 +3544,79 @@
     }
   });
 
-  el("wbCreateMission").addEventListener("click", async () => {    try {
-      const kind = el("wbMissionKind")?.value || "NAV_ONLY";
-      const requestId = (globalThis.crypto?.randomUUID?.()
+  // Any input that changes what the preview describes must invalidate it: a
+  // stale preview hash would either be refused by the server or, worse, hide
+  // that the operator is queueing something else.  Changing the profile is
+  // the operator's decision, so it is remembered and never auto-corrected.
+  ["wbStartNode", "wbGoalNode", "wbMissionKind", "wbExecutionProfile"]
+    .forEach((id) => {
+      const node = el(id);
+      if (!node) return;
+      node.addEventListener("change", () => {
+        if (id === "wbExecutionProfile") state.profileTouched = true;
+        if (id === "wbGoalNode" || id === "wbMissionKind") {
+          updateMissionKindGate();
+        }
+        clearPlan("起终点/类型/执行配置已修改：请重新预览路线。");
+        updateProfileGate();
+        if (id === "wbExecutionProfile"
+            && el("wbStartNode").value && el("wbGoalNode").value) {
+          el("wbPlanRoute").click();
+        }
+      });
+    });
+
+  el("wbCreateMission").addEventListener("click", async () => {
+    try {
+      const body = missionRequest();
+      const kind = body.kind;
+      const profile = body.execution_profile;
+      // Plan 50: a V2 task is created only from a previewed route.  Without
+      // its hash the server refuses (PREVIEW_STALE), and the operator
+      // re-previews instead of queueing something unseen.
+      if (!state.plan?.preview_route_hash && profile === "nav_line_stop_v2") {
+        setMessage("请先预览路线：新版任务必须带预览 hash 才能创建", true);
+        return;
+      }
+      if (state.plan?.preview_route_hash) {
+        body.preview_route_hash = state.plan.preview_route_hash;
+      }
+      // Plan 72 P2: the dock half is frozen too; without its hash the server
+      // refuses NAV_DOCK, so the operator re-previews instead of queueing a
+      // dock record they never saw.
+      if (kind === "NAV_DOCK" && !state.plan?.preview_dock_hash) {
+        setMessage("请先预览路线：码头精停任务必须带预览 hash 才能创建", true);
+        return;
+      }
+      if (state.plan?.preview_dock_hash) {
+        body.preview_dock_hash = state.plan.preview_dock_hash;
+      }
+      body.request_id = (globalThis.crypto?.randomUUID?.()
         || `req-${Date.now()}-${Math.random().toString(16).slice(2)}`);
       const result = await api("/api/v1/missions", {
         method: "POST",
-        body: {
-          start_node: el("wbStartNode").value,
-          goal_node: el("wbGoalNode").value,
-          kind,
-          request_id: requestId,
-        },
+        body,
       });
-      setMessage(`任务已接受: ${result.mission.id}（${kind}）`);
+      const accepted = result.mission?.requested_profile
+        || result.mission?.route?.execution_profile || "(旧请求)";
+      const label = PROFILE_LABELS[accepted] || accepted;
+      setMessage(`任务已接受: ${result.mission.id}（${kind} · ${label}）`);
+      if (accepted !== profile) {
+        // The server answered with a *different* frozen profile (an idempotent
+        // retry of an older task).  Say so instead of pretending it is ours.
+        setMessage(`服务端返回的任务执行配置为 ${label}，与本次选择不同，`
+          + "请检查任务历史。", true);
+      }
       await refreshMissions();
       await refreshReadiness();
     } catch (error) {
+      if ((error.code || "") === "PREVIEW_STALE"
+          || (error.code || "") === "DOCK_PREVIEW_STALE") {
+        // The preview no longer describes the queueable route: drop it so the
+        // operator must look at the new one, and keep the chosen profile.
+        state.plan = null;
+        el("wbPlan").textContent = "预览已失效，请重新预览后再创建。";
+      }
       setMessage(error.message, true);
       await refreshReadiness();
     }
@@ -2928,6 +3663,85 @@
     }
   });
 
+  // Plan 72 §6.2 B: six segments for every reverse-only NAV_DOCK mission.  Plan
+  // 79 adds a separate eight-segment list for the visual experiment; the list is
+  // chosen from the frozen return mode, not from the phase name.
+  const DOCK_MISSION_STEPS = [
+    { label: "粗导航", phases: ["NAVIGATING", "COARSE"] },
+    { label: "等标签", phases: ["WAIT_MARKER", "DOCK_GATE_ALIGN"] },
+    { label: "精停", phases: ["DOCKING"] },
+    { label: "精停停车", phases: ["DOCK_STOP_CONFIRM"] },
+    { label: "倒车返航", phases: ["RETURN_REVERSE"] },
+    { label: "返航停车", phases: ["AT_DOCK", "RETURN_STOP_CONFIRM"] },
+  ];
+  const DOCK_VISUAL_MISSION_STEPS = [
+    { label: "粗导航", phases: ["NAVIGATING", "COARSE"] },
+    { label: "等标签", phases: ["WAIT_MARKER", "DOCK_GATE_ALIGN"] },
+    { label: "精停", phases: ["DOCKING"] },
+    { label: "精停停车", phases: ["DOCK_STOP_CONFIRM"] },
+    { label: "视觉倒退", phases: ["VISUAL_RETREAT"] },
+    { label: "倒退停车", phases: ["RETREAT_STOP_CONFIRM"] },
+    { label: "交接区转向", phases: ["RETURN_TURN"] },
+    { label: "完成", phases: ["AT_DOCK", "RETURN_STOP_CONFIRM"] },
+  ];
+
+  function missionStepList(mission) {
+    const mode = mission?.dock_snapshot?.return?.mode;
+    return mode === "visual_reverse_experiment"
+      ? DOCK_VISUAL_MISSION_STEPS : DOCK_MISSION_STEPS;
+  }
+
+  function dockStepIndex(phase, steps) {
+    const text = String(phase || "");
+    for (let index = 0; index < steps.length; index += 1) {
+      if (steps[index].phases.includes(text)) return index;
+    }
+    return -1;
+  }
+
+  function appendMissionProgress(row, mission) {
+    if (mission.kind !== "NAV_DOCK") return;
+    const steps = missionStepList(mission);
+    const lastIndex = steps.length - 1;
+    const state = String(mission.state || "");
+    const phase = String(mission.failure_phase || mission.phase || "");
+    const found = dockStepIndex(phase, steps);
+    const index = found < 0 ? 0 : found;
+    const complete = state === "SUCCEEDED"
+      && dockStepIndex(mission.phase, steps) === lastIndex;
+    const stopped = state === "FAILED" || state === "CANCELED";
+    const bar = document.createElement("div");
+    bar.className = "mission-progress";
+    steps.forEach((step, position) => {
+      const item = document.createElement("span");
+      item.className = "mission-step";
+      if (complete || position < index) item.classList.add("is-done");
+      if (!complete && position === index) item.classList.add("is-current");
+      if (stopped && position === index) item.classList.add("is-failed");
+      item.textContent = `${position + 1} ${step.label}`;
+      bar.append(item);
+    });
+    const note = document.createElement("span");
+    note.className = "mission-progress-note";
+    if (complete) {
+      note.textContent = steps === DOCK_VISUAL_MISSION_STEPS
+        ? "整项成功（已回到交接区并停稳）"
+        : "整项成功（已回到交接点并停稳）";
+    } else if (stopped) {
+      note.classList.add("is-error");
+      note.textContent = `已中止于${steps[index].label}`
+        + (mission.reason_code ? `（${mission.reason_code}）` : "");
+    } else if (index === 3) {
+      note.textContent = steps === DOCK_VISUAL_MISSION_STEPS
+        ? "精停已达标，仍待视觉倒退退回交接区；整项未完成"
+        : "精停已达标，仍待倒车返航；整项未完成";
+    } else if (state === "RUNNING") {
+      note.textContent = `当前：${steps[index].label}`;
+    }
+    if (note.textContent) bar.append(note);
+    row.append(bar);
+  }
+
   async function refreshMissions() {
     try {
       const payload = await api("/api/v1/missions?limit=20");
@@ -2939,14 +3753,57 @@
         const title = document.createElement("strong");
         title.textContent = `${mission.id} · ${mission.start_node} → ${mission.goal_node}`;
         const detail = document.createElement("span");
-        const stage = mission.phase ? ` · ${mission.phase}` : "";
-        detail.textContent = `${mission.state}${stage} · ${mission.kind || "历史记录"} · graph r${mission.graph_revision}`;
+        // A dock mission's progress bar replaces the raw internal phase name.
+        const stage = mission.phase && mission.kind !== "NAV_DOCK"
+          ? ` · ${mission.phase}` : "";
+        // Show the frozen controller/policy of the task itself: after it ends
+        // the live status falls back to legacy and cannot answer this.
+        const route = mission.route || {};
+        const profile = mission.requested_profile
+          || route.execution_profile
+          || (route.arrival_policy ? route.arrival_policy : null);
+        const profileLabel = profile
+          ? (PROFILE_LABELS[profile] || profile)
+          : "旧模式：未按本版验收";
+        const frozen = ` · ${profileLabel}`
+          + (route.guidance_policy ? ` · ${route.guidance_policy}` : "")
+          + (route.contract_version ? ` · 契约 ${route.contract_version}` : "");
+        const active = mission.active_profile || route.execution_profile;
+        detail.textContent = `${mission.state}${stage} · ${mission.kind
+          || "历史记录"} · graph r${mission.graph_revision}${frozen}`
+          + (active && active !== profile ? ` · 实际执行 ${active}` : "");
         row.append(title, detail);
+        appendMissionProgress(row, mission);
+        const attribution = [];
+        if (mission.failure_phase) {
+          attribution.push(`失败阶段 ${mission.failure_phase}`);
+        }
+        if (mission.trigger_code) {
+          attribution.push(`触发 ${mission.trigger_code}`);
+        }
+        if (mission.stop_confirmed === 1 || mission.stop_confirmed === true) {
+          attribution.push("已确认停稳");
+        } else if (mission.stop_confirmed === 0
+            || mission.stop_confirmed === false) {
+          attribution.push("停车未确认");
+        }
+        if (attribution.length) {
+          const line = document.createElement("span");
+          line.className = mission.state === "SUCCEEDED" ? "mission-info" : "mission-reason";
+          line.textContent = attribution.join(" · ");
+          row.append(line);
+        }
+        if (mission.state !== "FAILED" && mission.phase === "STOPPING") {
+          const legacy = document.createElement("span");
+          legacy.className = "mission-reason";
+          legacy.textContent = "终态阶段信息未完整保存（历史记录，未改写）";
+          row.append(legacy);
+        }
         if (mission.reason_code || mission.reason_message) {
           const reason = document.createElement("span");
-          reason.className = "mission-reason";
+          reason.className = mission.state === "SUCCEEDED" ? "mission-info" : "mission-reason";
           reason.textContent = mission.reason_message
-            ? `${mission.reason_code || "FAILED"}：${mission.reason_message}`
+            ? `${mission.reason_code || mission.state}：${mission.reason_message}`
             : mission.reason_code;
           row.append(reason);
         }
@@ -2966,6 +3823,41 @@
           }
         });
         row.append(cancel);
+        // Plan 50: per-mission evidence export from the original task page.
+        const exportButton = document.createElement("button");
+        exportButton.className = "compact-button";
+        exportButton.type = "button";
+        exportButton.textContent = "导出验收证据";
+        exportButton.addEventListener("click", async () => {
+          try {
+            const response = await fetch(
+              `/api/v1/missions/${encodeURIComponent(mission.id)}/evidence`,
+              { credentials: "same-origin" });
+            if (!response.ok) {
+              let detail = `${response.status}`;
+              try {
+                const payload = await response.json();
+                detail = payload.message || payload.code || detail;
+              } catch (error) {
+                // keep the status text
+              }
+              throw new Error(`导出失败: ${detail}`);
+            }
+            const blob = await response.blob();
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = `mission-${mission.id}.json`;
+            document.body.append(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(url);
+            setMessage(`已导出 ${mission.id} 的冻结路线、事件与到站摘要`);
+          } catch (error) {
+            setMessage(error.message, true);
+          }
+        });
+        row.append(exportButton);
         list.append(row);
       }
       updateMissionGate();
@@ -2991,6 +3883,15 @@
     const hours = Math.floor(seconds / 3600);
     const minutes = Math.floor((seconds % 3600) / 60);
     return `${hours} h ${minutes} min`;
+  }
+
+  function formatAge(value) {
+    if (value === null || value === undefined || Number.isNaN(Number(value))) {
+      return "--";
+    }
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "--";
+    return `${number.toFixed(3)}s`;
   }
 
   async function refreshDiagnostics() {
@@ -3025,6 +3926,11 @@
           ? (status.pose_confirmed ? "已确认" : "待初始定位")
           : "未要求"}`,
         `/cmd_vel    ${status.cmd_vel_publishers ?? "--"} 个 publisher`,
+        `定位 TF     ${status.tf_code ?? "未知"} · 年龄 ${formatAge(status.tf_age)}` +
+          ` · ${status.tf_fresh ? "新鲜" : "不新鲜"}` +
+          `${status.tf_detail ? ` · ${status.tf_detail}` : ""}`,
+        `雷达        ${status.scan_fresh ? "新鲜" : "过期"} · 回调年龄 ${formatAge(status.scan_age)}`,
+        `底盘 odom   ${status.base_fresh ? "新鲜" : "过期"} · 回调年龄 ${formatAge(status.base_age)}`,
       ];
       if (profiles.length) {
         lines.push("profile");
@@ -3084,6 +3990,15 @@
         ? `可以启动（${payload.motion_state || "IDLE"}）`
         : `暂不能启动：${payload.blockers.length} 项未满足`;
       list.replaceChildren();
+      if (payload.localization && payload.localization.code
+          && payload.localization.code !== "OK") {
+        const item = document.createElement("li");
+        item.className = "needs-operator";
+        const age = formatAge(payload.localization.age_s);
+        item.textContent = `定位 · ${payload.localization.code} · ${age}` +
+          ` · ${payload.localization.detail || ""}`;
+        list.append(item);
+      }
       for (const blocker of payload.blockers) {
         const item = document.createElement("li");
         item.textContent = `${blocker.code} · ${blocker.message}`;
@@ -3092,6 +4007,17 @@
         }
         list.append(item);
       }
+      // Plan 50: the capability block drives the profile selector.  A readiness
+      // change may only invalidate the preview/selection state, never rewrite
+      // the operator's chosen profile.
+      state.readiness = payload;
+      if (payload.line_stop_v2) {
+        state.status = state.status || {};
+        if (state.status.pilot) {
+          state.status.pilot.line_stop_v2 = payload.line_stop_v2;
+        }
+      }
+      updateProfileGate();
     } catch (error) {
       badge.dataset.ready = "unknown";
       badge.textContent = "准备状态未知";

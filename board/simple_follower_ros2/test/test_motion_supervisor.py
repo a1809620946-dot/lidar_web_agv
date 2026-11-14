@@ -16,9 +16,66 @@ from simple_follower_ros2.motion_supervisor import (
     SlotError,
     StopConfirmation,
     evaluate_readiness,
+    parked_learning_blockers,
+    parked_learning_ready,
     parse_ack,
     parse_policy,
 )
+
+
+class ParkedLearningRuleTest(unittest.TestCase):
+    """Plan 63 A: DOCKED learning is a rule, not a state name.
+
+    Every fact is a reason to refuse, so a controller that cannot prove one of
+    them keeps the old deny-by-default behaviour.
+    """
+
+    READY = dict(
+        state='DOCKED', stop_confirmed=True, stop_in_progress=False,
+        pending_start=False, mission_active=False, route_active=False,
+        goal_active=False, docking_active=False, teleop_claimed=False,
+        odom_fresh=True, odom_quiet=True)
+
+    def facts(self, **overrides):
+        values = dict(self.READY)
+        values.update(overrides)
+        return values
+
+    def test_finished_confirmed_quiet_park_is_ready(self):
+        self.assertTrue(parked_learning_ready(**self.READY))
+        self.assertEqual(parked_learning_blockers(**self.READY), ())
+
+    def test_every_missing_fact_is_a_blocker(self):
+        cases = {
+            'not_docked': dict(state='IDLE'),
+            'stop_not_confirmed': dict(stop_confirmed=False),
+            'stop_in_progress': dict(stop_in_progress=True),
+            'pending_start': dict(pending_start=True),
+            'mission_active': dict(mission_active=True),
+            'route_active': dict(route_active=True),
+            'goal_active': dict(goal_active=True),
+            'docking_active': dict(docking_active=True),
+            'teleop_claimed': dict(teleop_claimed=True),
+            'odom_stale': dict(odom_fresh=False),
+            'odom_moving': dict(odom_quiet=False),
+        }
+        for expected, overrides in cases.items():
+            with self.subTest(expected=expected):
+                blockers = parked_learning_blockers(**self.facts(**overrides))
+                self.assertIn(expected, blockers)
+                self.assertFalse(parked_learning_ready(**self.facts(**overrides)))
+
+    def test_a_stale_odom_is_not_reported_as_moving(self):
+        blockers = parked_learning_blockers(
+            **self.facts(odom_fresh=False, odom_quiet=False))
+        self.assertIn('odom_stale', blockers)
+        self.assertNotIn('odom_moving', blockers)
+
+    def test_docked_alone_never_allows_learning(self):
+        # The old bug: any DOCKED was treated as "no task" and denied; the new
+        # rule must not swing to "any DOCKED learns".
+        self.assertFalse(parked_learning_ready(
+            **self.facts(stop_confirmed=False)))
 
 
 class LeaseTest(unittest.TestCase):
@@ -96,6 +153,7 @@ class ReadinessTest(unittest.TestCase):
             'map_current': True,
             'scan_fresh': True,
             'base_fresh': True,
+            'status_fresh': True,
             'config_ok': True,
             'dock_exit_done': True,
             'dock_enabled': False,
@@ -106,6 +164,18 @@ class ReadinessTest(unittest.TestCase):
     def test_ready_snapshot_has_no_blockers(self):
         self.assertEqual(evaluate_readiness('NAV_ONLY', self._ready_snapshot()),
                          [])
+
+    def test_stale_status_snapshot_blocks_a_start(self):
+        snapshot = self._ready_snapshot()
+        snapshot['status_fresh'] = False
+        codes = [item.code for item in evaluate_readiness('NAV_ONLY', snapshot)]
+        self.assertIn('STATUS_STALE', codes)
+
+    def test_missing_status_freshness_fails_closed(self):
+        snapshot = self._ready_snapshot()
+        snapshot.pop('status_fresh')
+        codes = [item.code for item in evaluate_readiness('NAV_ONLY', snapshot)]
+        self.assertIn('STATUS_STALE', codes)
 
     def test_all_blockers_are_returned_not_just_the_first(self):
         snapshot = self._ready_snapshot()
@@ -349,6 +419,114 @@ class ImuPolicyBridgeTest(unittest.TestCase):
         self.assertEqual(self.bridge.mode, 'IDLE')
         self.assertFalse(self.bridge.next_policy('PREPARING', now=0.6)
                          .allow_residual)
+
+    # -- V3 S0: idle residual learning (2026-11-03) ---------------------
+    def test_idle_with_ready_ack_allows_residual_learning(self):
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        policy = self.bridge.next_policy('IDLE', now=0.1)
+        self.assertTrue(policy.allow_residual)
+        self.assertFalse(policy.allow_calibrate)
+        snapshot = self.bridge.snapshot(now=0.1)
+        self.assertTrue(snapshot['idle_residual_enabled'])
+        self.assertTrue(snapshot['idle_residual_active'])
+        self.assertTrue(snapshot['allow_residual'])
+
+    def test_task_states_never_allow_idle_residual(self):
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        for state in ('NAVIGATING', 'DOCKING', 'PREPARING',
+                      'STOPPING', 'ESTOP', 'FAULT', 'CALIBRATING'):
+            policy = self.bridge.next_policy(state, now=0.1)
+            self.assertFalse(policy.allow_residual, state)
+
+    # -- plan 63 A: parked DOCKED (2026-11-05) ---------------------------
+    def test_docked_without_the_parked_proof_never_learns(self):
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        # Same DOCKED state, but the controller has not proven the park: this
+        # is the "still owns a NAV_DOCK mission / teleop / stop in progress"
+        # case and must keep the historical deny.
+        for extra in ({}, {'parked': False}):
+            policy = self.bridge.next_policy('DOCKED', now=0.1, **extra)
+            self.assertFalse(policy.allow_residual)
+        self.assertFalse(
+            self.bridge.snapshot(now=0.1)['parked_residual_active'])
+
+    def test_parked_docked_with_a_fresh_ready_ack_learns(self):
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        policy = self.bridge.next_policy('DOCKED', now=0.1, parked=True)
+        self.assertTrue(policy.allow_residual)
+        self.assertFalse(policy.allow_calibrate)
+        snapshot = self.bridge.snapshot(now=0.1)
+        self.assertTrue(snapshot['parked_learning_requested'])
+        self.assertTrue(snapshot['parked_residual_active'])
+        # The idle label must not claim the parked permission as its own.
+        self.assertFalse(snapshot['idle_residual_active'])
+
+    def test_parked_docked_needs_a_fresh_ready_ack(self):
+        self.assertFalse(
+            self.bridge.next_policy('DOCKED', now=0.1, parked=True)
+            .allow_residual)
+        self.bridge.on_ack(
+            self._ack(epoch=1, seq=0, state='REJECTED'), now=0.2)
+        self.assertFalse(
+            self.bridge.next_policy('DOCKED', now=0.3, parked=True)
+            .allow_residual)
+        # An ack older than the policy TTL is not evidence any more.
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=1.0)
+        self.assertTrue(
+            self.bridge.next_policy('DOCKED', now=1.1, parked=True)
+            .allow_residual)
+        self.assertFalse(
+            self.bridge.next_policy('DOCKED', now=30.0, parked=True)
+            .allow_residual)
+
+    def test_parked_learning_respects_revoke_and_the_auto_switch(self):
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        self.bridge.revoke_residual()
+        self.assertFalse(
+            self.bridge.next_policy('DOCKED', now=0.1, parked=True)
+            .allow_residual)
+        from simple_follower_ros2.motion_supervisor import ImuPolicyBridge
+        bridge = ImuPolicyBridge(idle_residual=False)
+        bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        self.assertFalse(
+            bridge.next_policy('DOCKED', now=0.1, parked=True).allow_residual)
+
+    def test_starting_a_task_clears_the_parked_permission(self):
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        self.assertTrue(
+            self.bridge.next_policy('DOCKED', now=0.1, parked=True)
+            .allow_residual)
+        self.bridge.begin_freeze(now=0.2)
+        policy = self.bridge.next_policy('PREPARING', now=0.3, parked=True)
+        self.assertFalse(policy.allow_residual)
+        self.assertFalse(policy.allow_calibrate)
+
+    def test_idle_residual_requires_a_ready_ack(self):
+        self.assertFalse(self.bridge.next_policy('IDLE', now=0.1).allow_residual)
+        self.bridge.on_ack(
+            self._ack(epoch=1, seq=0, state='REJECTED'), now=0.2)
+        self.assertFalse(self.bridge.next_policy('IDLE', now=0.3).allow_residual)
+
+    def test_stale_ack_disables_idle_residual(self):
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        self.assertTrue(self.bridge.next_policy('IDLE', now=0.1).allow_residual)
+        self.assertFalse(self.bridge.next_policy('IDLE', now=30.0).allow_residual)
+
+    def test_explicit_revoke_suppresses_idle_learning(self):
+        self.bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        self.bridge.revoke_residual()
+        self.assertFalse(self.bridge.next_policy('IDLE', now=0.1).allow_residual)
+        self.assertTrue(self.bridge.snapshot(now=0.1)['idle_residual_suppressed'])
+        ok, _message = self.bridge.allow_residual(now=0.2)
+        self.assertTrue(ok)
+        self.assertTrue(self.bridge.next_policy('IDLE', now=0.3).allow_residual)
+
+    def test_idle_residual_switch_off_restores_deny_by_default(self):
+        from simple_follower_ros2.motion_supervisor import ImuPolicyBridge
+        bridge = ImuPolicyBridge(idle_residual=False)
+        bridge.on_ack(self._ack(epoch=1, seq=0), now=0.0)
+        self.assertFalse(bridge.next_policy('IDLE', now=0.1).allow_residual)
+        self.assertFalse(bridge.snapshot(now=0.1)['idle_residual_enabled'])
 
 
 class StopConfirmationTest(unittest.TestCase):

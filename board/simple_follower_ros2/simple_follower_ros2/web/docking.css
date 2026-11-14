@@ -1,28 +1,92 @@
+/* Plan 72 P3: the docking page is a normal main-entry page.  The old sticky
+   action bar is gone; it no longer covers the camera. */
+#dockingPage {
+  padding: 0; border: 0; background: transparent; box-shadow: none; animation: none;
+  /* The unified safety bar stays visible on top; leave room when the page is
+     scrolled into view so its own action row is never hidden behind it. */
+  scroll-margin-top: 96px;
+}
+
 .dock-intro, .dock-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .dock-intro h3 { margin: 6px 0; font-size: 23px; }
-.dock-badge { border-radius: 20px; padding: 8px 14px; background: #e1ebe6; color: #244a39; font-weight: 700; }
-.dock-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(330px, 1fr); gap: 16px; align-items: start; }
+
+/* Normal document flow: one status line, one reason, one result. */
+.dock-bar {
+  display: grid; gap: 8px;
+  margin: 0 0 14px; padding: 14px 16px;
+  background: #fbfdfb; border: 1px solid #cfdad2; border-radius: 14px;
+}
+.dock-bar-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dock-bar-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dock-bar .button-row { flex-wrap: wrap; }
+.dock-state { margin: 0; font-size: 14px; color: #2f4a3b; overflow-wrap: anywhere; }
+.dock-reason {
+  margin: 0; padding: 9px 12px; border-radius: 8px;
+  background: #e8f1ec; color: #244a39; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.dock-reason[hidden] { display: none; }
+.dock-reason[data-error="1"] { background: #fbe4e2; color: #7c2b25; }
+.dock-prep { margin: 0; padding: 9px 12px; border: 1px solid #d6e3da; border-radius: 9px; background: #f4f8f5; }
+.dock-prep summary { cursor: pointer; font-size: 13px; font-weight: 700; color: #2f4a3b; }
+.dock-prep[open] summary { margin-bottom: 8px; }
+.dock-prep .dock-notice { margin: 0 0 8px; background: #e8f1ec; }
+.dock-prep .dock-notice[data-blocked="1"] { background: #fdf3df; color: #7a4d0b; }
+.dock-prep .dock-confirm { margin-top: 8px; }
+.dock-optional { font-size: 11px; font-weight: 600; background: #e7efe9; color: #3c5a49; border-radius: 10px; padding: 2px 7px; margin-left: 4px; }
+.dock-result { margin: 0; padding: 10px 12px; border-radius: 9px; font-weight: 600; line-height: 1.5; background: #eef3ee; color: #244a39; overflow-wrap: anywhere; }
+.dock-result[data-outcome="docked"] { background: #dff3e6; color: #155c36; }
+.dock-result[data-outcome="stopped"], .dock-result[data-outcome="canceled"] { background: #f5f0df; color: #635224; }
+.dock-result[data-outcome="rejected"], .dock-result[data-outcome="fault"] { background: #fbe4e2; color: #7c2b25; }
+.dock-badge { border-radius: 20px; padding: 6px 12px; background: #e1ebe6; color: #244a39; font-weight: 700; }
+.dock-badge[data-phase="preparing"], .dock-badge[data-phase="waiting"], .dock-badge[data-phase="centering"], .dock-badge[data-phase="approaching"], .dock-badge[data-phase="settling"], .dock-badge[data-phase="stopping"] { background: #dceaf6; color: #1d4a6b; }
+.dock-badge[data-phase="docked"] { background: #d5f0de; color: #145c35; }
+.dock-badge[data-phase="rejected"], .dock-badge[data-phase="fault"] { background: #f8d9d5; color: #7c2b25; }
+.dock-blockers { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; font-size: 13px; line-height: 1.5; }
+.dock-blockers li { padding: 6px 9px; border-radius: 7px; overflow-wrap: anywhere; }
+.dock-blockers .is-block { background: #fbe9e7; color: #7c2b25; }
+.dock-blockers .is-warn { background: #f6f1de; color: #6a5520; }
+.dock-blockers .is-ok { background: #e4f3e9; color: #1c5a38; }
+
+.dock-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(330px, 1fr); gap: 16px; align-items: start; }
 .dock-observe { display: grid; gap: 16px; min-width: 0; }
 .dock-layout > *, .dock-observe > * { min-width: 0; }
 #dockSensorInfo { overflow-wrap: anywhere; }
 .dock-camera { position: relative; aspect-ratio: 4 / 3; max-height: 440px; display: grid; place-items: center; background: #14261e; color: #d6e1da; border-radius: 12px; overflow: hidden; margin: 10px 0; }
 .dock-camera img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
 .dock-camera p { padding: 24px; text-align: center; }
+.dock-camera canvas { position: absolute; inset: 0; margin: auto; pointer-events: none; }
+.dock-frozen { position: absolute; top: 8px; left: 8px; background: #f3c969; color: #3c2f08; font-size: 12px; font-weight: 700; padding: 4px 8px; border-radius: 6px; }
+.dock-freeze { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
 .dock-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .dock-metrics div { padding: 12px; background: #f0f4ef; border-radius: 10px; }
 .dock-metrics span { display: block; color: #637469; font-size: 12px; margin-bottom: 7px; }
-.dock-metrics strong { font-variant-numeric: tabular-nums; font-size: 17px; }
+.dock-metrics strong { font-variant-numeric: tabular-nums; font-size: 15px; overflow-wrap: anywhere; }
 .dock-notice { background: #f5f0df; color: #635224; border-radius: 9px; padding: 11px 13px; line-height: 1.5; overflow-wrap: anywhere; }
-.dock-confirm { display: flex; gap: 8px; align-items: flex-start; margin: 15px 0; line-height: 1.6; font-size: 14px; }
+.dock-confirm { display: flex; gap: 8px; align-items: flex-start; line-height: 1.6; font-size: 14px; }
 .dock-confirm input { margin-top: 5px; flex-shrink: 0; }
-#dockFields { border: 0; padding: 0; margin: 16px 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 0; }
-#dockFields label { display: grid; gap: 6px; font-size: 12px; color: #405a4a; min-width: 0; }
-#dockFields input { width: 100%; min-width: 0; box-sizing: border-box; padding: 9px; border: 1px solid #c9d3cb; border-radius: 8px; background: white; color: #24382b; }
+.dock-diagnostics { margin-top: 10px; font-size: 13px; line-height: 1.6; color: #526659; }
+.dock-diagnostics summary { cursor: pointer; font-weight: 600; color: #2f4a3b; }
+.dock-diagnostics .hint { margin: 6px 0 0; }
+#dockFields { border: 0; padding: 0; margin: 16px 0; display: grid; gap: 18px; min-width: 0; }
 #dockFields:disabled { opacity: .65; }
+.dock-group h4 { margin: 0 0 8px; font-size: 13px; color: #2f4a3b; letter-spacing: .04em; }
+.dock-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-width: 0; }
+.dock-grid label { display: grid; gap: 6px; font-size: 12px; color: #405a4a; min-width: 0; }
+.dock-grid input, .dock-gap-input input { width: 100%; min-width: 0; box-sizing: border-box; padding: 9px; border: 1px solid #c9d3cb; border-radius: 8px; background: white; color: #24382b; }
+.dock-presets { margin: 6px 0 12px; }
+.dock-guide { background: #f2f7f3; border: 1px solid #d6e3da; border-radius: 10px; padding: 11px 14px; margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: #2f4a3b; }
+.dock-guide ol { margin: 6px 0; padding-left: 20px; }
+.dock-guide li { margin-bottom: 4px; }
+.dock-guide p { margin: 4px 0 0; color: #526659; }
+.dock-calibration summary { cursor: pointer; font-weight: 600; }
+.dock-gap-input { display: grid; gap: 6px; font-size: 12px; color: #405a4a; max-width: 220px; margin: 10px 0; }
+.dock-points { margin: 10px 0 0; padding-left: 18px; font-size: 12px; color: #526659; }
+.dock-points .is-block { color: #7c2b25; font-weight: 600; }
 .dock-settings details { font-size: 13px; line-height: 1.65; color: #526659; }
 .dock-settings summary { cursor: pointer; font-weight: 600; }
 @media (max-width: 1050px) { .dock-layout { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 500px) {
-  #dockFields, .dock-metrics { grid-template-columns: minmax(0, 1fr); }
-  [data-wb-panel="docking"] { padding: 0; border: 0; box-shadow: none; background: transparent; }
+  .dock-grid, .dock-metrics { grid-template-columns: minmax(0, 1fr); }
+  .dock-bar { border-radius: 10px; padding: 12px; }
+  .dock-bar .button-row .compact-button { flex: 1 1 auto; }
 }

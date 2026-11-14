@@ -48,6 +48,8 @@ DEFAULT_STATUS = {
     'route_point_count': 0,
     'route_active': False,
     'route_blocked': False,
+    # S2: which route controller is active and what it last saw.
+    'pilot': None,
     'map_save_state': 'idle',
     'map_save_name': None,
     'map_save_message': '',

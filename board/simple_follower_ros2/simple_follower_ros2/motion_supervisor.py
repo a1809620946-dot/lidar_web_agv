@@ -511,6 +511,9 @@ READINESS_RULES = (
                   '请先设置当前实际初始位姿并等待定位会话有效',
                   'SET_INITIAL_POSE', False, key='pose_confirmed',
                   kinds=('NAV_ONLY', 'NAV_DOCK')),
+    ReadinessRule('STATUS_STALE', 'PRECHECK',
+                  '控制状态快照已过期，页面与接单结论不可信', 'WAIT_STATUS', True,
+                  key='status_fresh'),
     ReadinessRule('TF_STALE', 'LOCALIZATION', 'map→base 定位链不可用',
                   'CHECK_LOCALIZATION', True, key='tf_fresh',
                   kinds=('NAV_ONLY', 'NAV_DOCK')),
@@ -528,8 +531,8 @@ READINESS_RULES = (
                   'EXIT_DOCK', False, key='dock_exit_done',
                   kinds=('NAV_ONLY', 'NAV_DOCK')),
     ReadinessRule('DOCKING_NOT_AVAILABLE', 'DOCKING',
-                  '自动精停尚未开放：缺少实测捕获区/通道数据',
-                  'USE_DOCK_DEBUG', False, key='dock_enabled',
+                  '自动精停不可用：码头未完成配置绑定或参数复核',
+                  'FIX_DOCK_CONFIG', False, key='dock_enabled',
                   kinds=('NAV_DOCK',)),
     ReadinessRule('DOCK_TAG_LOST', 'DOCKING', '没有新鲜的目标标签观测',
                   'PLACE_TAG', True, key='dock_tag_fresh',
@@ -758,6 +761,62 @@ class StopConfirmation:
         self._status = 'IDLE'
 
 
+def parked_learning_blockers(
+        state, stop_confirmed, stop_in_progress=False, pending_start=False,
+        mission_active=False, route_active=False, goal_active=False,
+        docking_active=False, teleop_claimed=False, odom_fresh=False,
+        odom_quiet=False):
+    """Reasons why a ``DOCKED`` controller may *not* learn the gyro residual.
+
+    Plan 63 A (2026-11-05): after a mission ends the controller parks in
+    ``DOCKED``, but the automatic residual learning only accepted ``IDLE``.
+    The EKF therefore integrated the leftover gyro bias into a heading drift of
+    1.81 deg/min while the wheels were provably still (measured 2026-11-05).
+
+    Opening ``DOCKED`` must not turn "the state says DOCKED" into permission:
+    the state is also used for a vehicle that still owns a ``NAV_DOCK`` mission,
+    that is being driven from the Web, or that is in the middle of a stop.  Every
+    argument here is positive evidence, and a missing fact refuses learning
+    (fail closed).  Returns an empty tuple only for a finished, confirmed,
+    quiet park.
+
+    ``stop_confirmed`` is *this* controller's confirmation that the stop which
+    led to ``DOCKED`` really happened; ``odom_quiet`` means a fresh chassis
+    sample below the existing stop limits, not "the command was zero".
+    """
+
+    blockers = []
+    if str(state) != 'DOCKED':
+        blockers.append('not_docked')
+    if not stop_confirmed:
+        blockers.append('stop_not_confirmed')
+    if stop_in_progress:
+        blockers.append('stop_in_progress')
+    if pending_start:
+        blockers.append('pending_start')
+    if mission_active:
+        blockers.append('mission_active')
+    if route_active:
+        blockers.append('route_active')
+    if goal_active:
+        blockers.append('goal_active')
+    if docking_active:
+        blockers.append('docking_active')
+    if teleop_claimed:
+        blockers.append('teleop_claimed')
+    if not odom_fresh:
+        blockers.append('odom_stale')
+    elif not odom_quiet:
+        blockers.append('odom_moving')
+    return tuple(blockers)
+
+
+def parked_learning_ready(*args, **kwargs):
+    """True when :func:`parked_learning_blockers` has nothing to report."""
+
+    return not parked_learning_blockers(*args, **kwargs)
+
+
 def make_activity_id(prefix, ident):
     """Stable activity id used by the slot and by audit events."""
 
@@ -776,14 +835,26 @@ class ImuPolicyBridge:
 
     * default is deny (``allow_calibrate`` and ``allow_residual`` false);
     * calibration is one request at a time and only from ``IDLE``;
-    * residual learning is only allowed through an explicit, time-limited
-      operator confirmation, and is dropped the moment a task starts;
+    * residual learning is allowed while the controller is safely ``IDLE`` and
+      the IMU node has acknowledged a ready bias (``idle_residual``), because a
+      frozen bias leaves a residual of about 1e-4 rad/s that the EKF integrates
+      into 0.6 deg/min of heading drift (measured 2026-11-03: 6.06 deg/10 min);
+    * the same auto-learning is also allowed in a ``DOCKED`` state, but *only*
+      when the caller passes ``parked=True`` -- its own proof that the task is
+      over, the stop is confirmed and nothing else owns motion (plan 63 A);
+      ``parked`` defaults to false so a caller that cannot prove it keeps the
+      old deny;
+    * an explicit operator grant is still available and is time limited;
+    * an explicit operator revoke suppresses the idle auto-learning until the
+      next grant or task start, so the manual control keeps its meaning;
+    * learning is dropped the moment a task starts;
     * a mission may only move after the IMU node acknowledged a policy with
       learning disabled (``FreezeHandshake``).
     """
 
     def __init__(self, clock=None, ack_timeout=ACK_TIMEOUT_SECONDS,
-                 calibration_timeout=180.0, residual_seconds=900.0):
+                 calibration_timeout=180.0, residual_seconds=900.0,
+                 idle_residual=True):
         self._clock = clock or time.monotonic
         self.session = uuid.uuid4().hex[:16]
         self.seq = 0
@@ -792,6 +863,12 @@ class ImuPolicyBridge:
         self.residual_until = 0.0
         self.calibration_timeout = float(calibration_timeout)
         self.residual_seconds = float(residual_seconds)
+        self.idle_residual = bool(idle_residual)
+        self._idle_residual_suppressed = False
+        self._last_motion_state = 'IDLE'
+        # Plan 63 A: the controller's own "parked" verdict travels with the
+        # policy, so ``snapshot()`` can report the same decision it published.
+        self._last_parked = False
         self.freeze = FreezeHandshake(
             timeout=ack_timeout, clock=self._clock)
         self.watch = CalibrationWatch(timeout=calibration_timeout)
@@ -802,24 +879,54 @@ class ImuPolicyBridge:
         self._request_started = 0.0
 
     # -- publishing ----------------------------------------------------
-    def next_policy(self, motion_state, now=None):
-        """Build the next policy message and remember the seq that was sent."""
+    def next_policy(self, motion_state, now=None, parked=False):
+        """Build the next policy message and remember the seq that was sent.
+
+        ``parked`` is the controller's proof that a ``DOCKED`` vehicle is a
+        finished, confirmed, still park (see :func:`parked_learning_blockers`).
+        It defaults to false: a caller that has not proven it cannot open
+        learning by accident.
+        """
 
         now = self._clock() if now is None else float(now)
         self._expire(now)
+        self._last_motion_state = str(motion_state)
+        self._last_parked = bool(parked)
         policy = MotionPolicy(
             session=self.session,
             seq=self.seq,
             motion_state=str(motion_state),
             allow_calibrate=self.mode == 'CALIBRATING',
-            allow_residual=self._residual_allowed(now),
+            allow_residual=self._residual_allowed(now, motion_state),
             calibration_request_id=self.request_id,
             received_at=now)
         self.seq += 1
         return policy
 
-    def _residual_allowed(self, now):
-        return self.mode == 'RESIDUAL' and now < self.residual_until
+    def _residual_allowed(self, now, motion_state=None, parked=None):
+        if self.mode == 'RESIDUAL' and now < self.residual_until:
+            return True
+        state = self._last_motion_state if motion_state is None else str(motion_state)
+        if parked is None:
+            parked = self._last_parked
+        if not self.idle_residual or self._idle_residual_suppressed:
+            return False
+        if self.mode != 'IDLE':
+            return False
+        if state == 'DOCKED':
+            # Plan 63 A: a parked vehicle is the normal end of a mission, so
+            # the same verified learning is allowed there -- but only with the
+            # controller's explicit proof, never from the state alone.
+            if not bool(parked):
+                return False
+        elif state != 'IDLE':
+            return False
+        ack = self.last_ack
+        if ack is None or not bool(getattr(ack, 'ready', False)):
+            return False
+        if str(getattr(ack, 'state', '')) != 'READY':
+            return False
+        return self.ack_fresh(now)
 
     def _expire(self, now):
         if self.mode == 'RESIDUAL' and now >= self.residual_until:
@@ -906,6 +1013,7 @@ class ImuPolicyBridge:
         if ack is None or not ack.ready or not self.ack_fresh(now):
             return False, 'IMU 尚未完成有效校准，不能允许残差学习'
         self.mode = 'RESIDUAL'
+        self._idle_residual_suppressed = False
         self.residual_until = now + self.residual_seconds
         self.message = (
             f'已允许残差学习 {self.residual_seconds:.0f}s；'
@@ -914,10 +1022,24 @@ class ImuPolicyBridge:
 
     def revoke_residual(self):
         was = self.mode == 'RESIDUAL'
+        self._idle_residual_suppressed = True
         if was:
             self.mode = 'IDLE'
             self.message = '残差学习授权已撤销'
         return was
+
+    def idle_residual_active(self, now=None):
+        """True when the *IDLE* auto-learning (not the operator grant) is on.
+
+        A parked ``DOCKED`` vehicle is reported through
+        ``snapshot()['parked_residual_active']`` instead, so the two sources of
+        automatic learning stay distinguishable in the status page.
+        """
+
+        now = self._clock() if now is None else float(now)
+        return (self._last_motion_state == 'IDLE'
+                and self._residual_allowed(now)
+                and not (self.mode == 'RESIDUAL' and now < self.residual_until))
 
     # -- freeze handshake ----------------------------------------------
     def begin_freeze(self, now=None):
@@ -938,15 +1060,26 @@ class ImuPolicyBridge:
     def snapshot(self, now=None):
         now = self._clock() if now is None else float(now)
         ack = self.last_ack
+        allowed = self._residual_allowed(now)
+        manual_grant = (self.mode == 'RESIDUAL' and now < self.residual_until)
         return {
             'session': self.session,
             'seq': self.seq,
             'mode': self.mode,
             'request_id': self.request_id,
             'armed': self.armed,
-            'allow_residual': self._residual_allowed(now),
+            'allow_residual': allowed,
             'residual_remaining': (max(0.0, self.residual_until - now)
-                                   if self._residual_allowed(now) else 0.0),
+                                   if allowed else 0.0),
+            'idle_residual_enabled': bool(self.idle_residual),
+            'idle_residual_active': self.idle_residual_active(now),
+            'idle_residual_suppressed': bool(self._idle_residual_suppressed),
+            # Plan 63 A: what the controller claimed for the last policy and
+            # whether that claim (not a manual grant) is what enables learning.
+            'parked_learning_requested': bool(self._last_parked),
+            'parked_residual_active': bool(
+                self._last_parked and allowed and not manual_grant),
+            'residual_state': self._last_motion_state,
             'freeze': self.freeze_status(now),
             'calibration': self.calibration_status(now),
             'ack_fresh': self.ack_fresh(now),

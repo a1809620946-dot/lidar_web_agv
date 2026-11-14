@@ -12,6 +12,8 @@ from simple_follower_ros2.map_data import (
     read_pgm,
 )
 from simple_follower_ros2.topology import (
+    DockConfig,
+    DockReturn,
     Edge,
     GraphSnapshot,
     Node,
@@ -223,6 +225,20 @@ class TopologyTest(unittest.TestCase):
         self.assertEqual(
             hash_route_payload(first.to_payload()), first.route_hash)
 
+    def test_pilot_version_is_part_of_the_mission_snapshot_hash(self):
+        """S2: the controller choice is frozen with the mission, not at run time."""
+
+        plain = compile_route(make_graph(), 'a', 'd', 'warehouse', 3)
+        v3 = compile_route(make_graph(), 'a', 'd', 'warehouse', 3,
+                           pilot_version='navigation_v3')
+        self.assertNotEqual(v3.route_hash, plain.route_hash)
+        self.assertEqual(v3.to_payload()['pilot_version'], 'navigation_v3')
+        self.assertNotIn('pilot_version', plain.to_payload())
+        self.assertEqual(v3.to_route_data('x').pilot_version, 'navigation_v3')
+        self.assertIsNone(plain.to_route_data('x').pilot_version)
+        self.assertEqual(
+            hash_route_payload(v3.to_payload()), v3.route_hash)
+
     def test_route_geometry_blocks_wall_crossing(self):
         with tempfile.TemporaryDirectory() as directory:
             pixels = [254] * 100
@@ -251,6 +267,116 @@ class TopologyTest(unittest.TestCase):
             'legacy', 1)
         self.assertEqual(legacy.nodes[0].id, 'a')
         self.assertEqual(legacy.nodes[0].approach_yaw, 0.5)
+
+
+class DockNodeTest(unittest.TestCase):
+    """Plan 72 P1: two business node types and dock-specific data."""
+
+    @staticmethod
+    def dock_graph(docking=None):
+        return GraphSnapshot(
+            'm', 1, 1,
+            nodes=(
+                Node('n1', 'normal', 'N1', 0.0, 0.0),
+                Node('n2', 'dock', 'N2', 2.0, 0.0,
+                     docking=docking or DockConfig(
+                         profile_id='dock-n2', profile_revision=3,
+                         handover_yaw=0.5)),
+            ),
+            edges=(Edge('e12', 'n1', 'n2'), Edge('e21', 'n2', 'n1')),
+        )
+
+    def test_legacy_kinds_normalise_to_normal(self):
+        self.assertEqual(Node('a', 'station', 'A', 1.0, 1.0).kind, 'normal')
+        self.assertEqual(Node('b', 'junction', 'B', 2.0, 1.0).kind, 'normal')
+        legacy = legacy_graph_from_stations(
+            {'a': {'x': 1.0, 'y': 2.0, 'yaw': 0.5, 'enabled': True}},
+            {'dock_mode': 'aruco', 'dock_distance': 0.25}, 'legacy', 1)
+        self.assertEqual(legacy.nodes[0].kind, 'normal')
+
+    def test_legacy_dict_without_kind_still_becomes_normal(self):
+        graph = graph_from_dict({
+            'map_id': 'm', 'map_revision': 1, 'graph_revision': 1,
+            'nodes': [{'id': 'a', 'x': 0.0, 'y': 0.0}], 'edges': [],
+        })
+        self.assertEqual(graph.nodes[0].kind, 'normal')
+
+    def test_dock_round_trip_and_routing_both_directions(self):
+        graph = self.dock_graph()
+        again = graph_from_dict(graph_to_dict(graph))
+        self.assertEqual(again, graph)
+        self.assertEqual(
+            dijkstra(graph, 'n1', 'n2')[0], ('n1', 'n2'))
+        # A dock is a valid start as well: the return journey hands coarse
+        # navigation back at the same handover pose.
+        self.assertEqual(
+            dijkstra(graph, 'n2', 'n1')[0], ('n2', 'n1'))
+        compiled = compile_route(graph, 'n1', 'n2', 'm', 1)
+        self.assertEqual(compiled.dock, 'nav')
+        self.assertIsNone(compiled.dock_distance)
+
+    def test_normal_node_cannot_carry_dock_config(self):
+        with self.assertRaises(TopologyError):
+            validate_graph(GraphSnapshot('m', 1, 1, nodes=(
+                Node('n1', 'normal', 'N1', 0.0, 0.0,
+                     docking=DockConfig(
+                         profile_id='dock-n1', profile_revision=1)),
+            )))
+
+    def test_binding_requires_revision(self):
+        with self.assertRaises(TopologyError):
+            validate_graph(self.dock_graph(DockConfig(profile_id='dock-n2')))
+
+    def test_only_known_return_modes_are_accepted(self):
+        with self.assertRaises(TopologyError):
+            validate_graph(self.dock_graph(DockConfig(
+                profile_id='dock-n2', profile_revision=1,
+                return_policy=DockReturn(mode='forward'))))
+
+    def test_visual_experiment_mode_round_trips(self):
+        policy = DockReturn(
+            mode='visual_reverse_experiment', scene='lab_clear_corridor',
+            rotation_policy='lab_taught_clear_area', speed_m_s=0.01,
+            near_speed_m_s=0.005, max_angular_rad_s=0.08,
+            turn_yaw=1.5, turn_rate_rad_s=0.10, turn_timeout_s=90.0)
+        graph = self.dock_graph(DockConfig(
+            profile_id='dock-n2', profile_revision=1, return_policy=policy))
+        again = graph_from_dict(graph_to_dict(graph))
+        self.assertEqual(again, graph)
+        restored = again.nodes[-1].docking.return_policy
+        self.assertEqual(restored.mode, 'visual_reverse_experiment')
+        self.assertAlmostEqual(restored.turn_yaw, 1.5)
+        self.assertAlmostEqual(restored.near_speed_m_s, 0.005)
+
+    def test_visual_experiment_requires_its_scene_and_rotation_policy(self):
+        with self.assertRaises(TopologyError):
+            validate_graph(self.dock_graph(DockConfig(
+                profile_id='dock-n2', profile_revision=1,
+                return_policy=DockReturn(
+                    mode='visual_reverse_experiment', scene='unknown'))))
+        with self.assertRaises(TopologyError):
+            validate_graph(self.dock_graph(DockConfig(
+                profile_id='dock-n2', profile_revision=1,
+                return_policy=DockReturn(
+                    mode='visual_reverse_experiment',
+                    rotation_policy='unknown'))))
+
+    def test_turn_yaw_is_visual_only_and_bounded(self):
+        with self.assertRaises(TopologyError):
+            validate_graph(self.dock_graph(DockConfig(
+                profile_id='dock-n2', profile_revision=1,
+                return_policy=DockReturn(mode='reverse_only', turn_yaw=1.0))))
+        with self.assertRaises(TopologyError):
+            validate_graph(self.dock_graph(DockConfig(
+                profile_id='dock-n2', profile_revision=1,
+                return_policy=DockReturn(
+                    mode='visual_reverse_experiment', turn_yaw=4.0))))
+
+    def test_return_bounds_are_enforced(self):
+        with self.assertRaises(TopologyError):
+            validate_graph(self.dock_graph(DockConfig(
+                profile_id='dock-n2', profile_revision=1,
+                return_policy=DockReturn(speed_m_s=1.0))))
 
 
 if __name__ == '__main__':
