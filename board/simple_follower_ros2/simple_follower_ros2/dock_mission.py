@@ -614,12 +614,21 @@ class DockMission:
         self.entered_at = self.clock() if now is None else float(now)
         return phase
 
-    def fail(self, code, message=''):
+    def fail(self, code, message='', root_cause=None):
+        """Mark the mission failed, keeping the actionable nested cause.
+
+        Plan 112 S1: the outer code stays the task-level reason
+        (``RETREAT_REFERENCE_MISSING``), while ``root_cause`` records the
+        specific prerequisite that failed (``CAMERA_NOT_READY``,
+        ``SEARCH_BUDGET_EXHAUSTED``, ...) so the UI and task row do not bury it
+        inside a free-text message.
+        """
         code = str(code or 'DOCK_INTERNAL_ERROR')
         if code not in FAILURE_CODES:
             code = 'DOCK_INTERNAL_ERROR'
         self.failure = {'code': code, 'message': str(message or code),
-                        'phase': self.phase}
+                        'phase': self.phase,
+                        'root_cause': (str(root_cause) if root_cause else '')}
         self.phase = 'FAILED'
         self.message = str(message or code)
         return self.failure
@@ -1097,7 +1106,7 @@ class DockMission:
             return True, '', ''
         if self.failure is None:
             self.failure = {'code': code, 'message': message,
-                            'phase': self.phase}
+                            'phase': self.phase, 'root_cause': ''}
             self.message = message
         return False, code, message
 
@@ -1236,7 +1245,7 @@ class DockMission:
         if not ok:
             if self.failure is None:
                 self.failure = {'code': code, 'message': message,
-                                'phase': self.phase}
+                                'phase': self.phase, 'root_cause': ''}
                 self.message = message
             return False, code, message
         if self.turn_target is None:
@@ -1594,7 +1603,7 @@ class DockMission:
             return True, '', ''
         if self.failure is None:
             self.failure = {'code': code, 'message': message,
-                            'phase': self.phase}
+                            'phase': self.phase, 'root_cause': ''}
             self.message = message
         return False, code, message
 

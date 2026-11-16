@@ -113,6 +113,20 @@ def _build_stamp():
         return ''
 
 
+def _request_stop(stop_event, controller):
+    """Request a graceful stop without touching ROS from a signal handler.
+
+    Python invokes signal handlers on the thread that is currently inside
+    ``spin_once``.  Calling ``controller.shutdown`` there can re-enter the
+    executor and leave the process half-shut down.  The main loop observes
+    these flags after ``spin_some`` returns and performs the full cleanup in
+    its ``finally`` block.
+    """
+
+    stop_event.set()
+    controller.running = False
+
+
 def _autostart_robot_modules(gateway, shared_status, stop_event):
     """Start the chassis and lidar through the workbench gateway.
 
@@ -344,8 +358,7 @@ def main():
         ready_event.wait(timeout=8)
 
         def stop(_signal=None, _frame=None):
-            controller.shutdown(reason='signal')
-            stop_event.set()
+            _request_stop(stop_event, controller)
 
         signal.signal(signal.SIGINT, stop)
         signal.signal(signal.SIGTERM, stop)

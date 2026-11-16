@@ -167,6 +167,20 @@ def start(r, request_id='op-1', confirm=True):
         'confirm_motion': confirm, 'request_id': request_id}))
 
 
+def test_run_identity_is_the_restored_early_servo(runtime):
+    """Plan 2026-11-16: the identity is fixed at run creation and reported."""
+
+    r, _, _, _, _, clock, _, _ = runtime
+    r.child, r.child_config = NS(poll=lambda: None), dict(DEFAULTS)
+    prime(r, clock)
+    start(r)
+    assert r.run.strategy == 'legacy_lateral_servo_20261112'
+    r.tick()
+    assert r.snapshot()['run']['forward_strategy'] == \
+        'legacy_lateral_servo_20261112'
+    assert r._record['forward_strategy'] == 'legacy_lateral_servo_20261112'
+
+
 def test_idle_observation_projection_and_optical_normal_angle(runtime):
     r, n, _, velocities, _, clock, _, _ = runtime
     clock[0] = 100.

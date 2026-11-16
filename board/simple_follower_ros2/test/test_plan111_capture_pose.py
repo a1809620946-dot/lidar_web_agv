@@ -30,6 +30,16 @@ def dock_config():
             'entry_max_lateral': .15, 'entry_max_yaw_deg': 15., 'max_duration': 45.}
 
 
+#: Production now runs the restored early servo (plan 2026-11-16).  These
+#: closed-loop regressions are the cubic terminal-pose candidate, so they pin it
+#: explicitly and keep it covered as the source of the undo candidate.
+CUBIC_STRATEGY = 'terminal_pose_cubic_v1'
+
+
+def cubic_run(config, now, run_id=''):
+    return DockingRun(config, now, run_id=run_id, strategy=CUBIC_STRATEGY)
+
+
 K = {'fx': 600., 'fy': 600., 'cx': 320., 'cy': 240.}
 VIEW = {'intrinsics': K, 'width': 640, 'height': 480}
 
@@ -68,7 +78,7 @@ class MarkerWorld:
 
 def dock_loop(initial, *, config=None, tau_w=.18, delay=.08, noise=0., seed=9):
     c = config or dock_config()
-    run = DockingRun(c, 0.)
+    run = cubic_run(c, 0.)
     plant = DifferentialPlant(tau_w=tau_w, command_delay_s=delay, seed=seed)
     world = MarkerWorld(c, initial)
     commands = []
@@ -146,7 +156,7 @@ def test_yaw_only_error_changes_actual_command_with_correct_physical_sign(sign):
 
 
 def test_insufficient_space_rejects_before_target_without_forward_pulses():
-    run = DockingRun(dock_config(), 0.)
+    run = cubic_run(dock_config(), 0.)
     for i in range(70):
         phase, v, w = run.step(dict(stamp=i, age=0., distance=.42, lateral=.0036, yaw_deg=.5), i*.05)
         assert v == w == 0.
@@ -163,7 +173,7 @@ def test_future_path_visibility_can_reject_an_otherwise_feasible_pose():
 
 
 def test_orientation_jump_pauses_until_fresh_consistent_stationary_frames():
-    run = DockingRun(dock_config(), 0.)
+    run = cubic_run(dock_config(), 0.)
     sample = dict(stamp=1, age=0., distance=.85, lateral=0., yaw_deg=5.)
     assert run.step(sample, 0.)[0] == 'approaching'
     new = {**sample, 'stamp': 2, 'yaw_deg': 1.}
@@ -175,7 +185,7 @@ def test_orientation_jump_pauses_until_fresh_consistent_stationary_frames():
 
 
 def test_continuously_unstable_vision_has_a_nonrenewable_timeout():
-    run = DockingRun(dock_config(), 0.)
+    run = cubic_run(dock_config(), 0.)
     sample = dict(stamp=1, age=0., distance=.85, lateral=0., yaw_deg=5.)
     run.step(sample, 0.)
     for i in range(1, 120):

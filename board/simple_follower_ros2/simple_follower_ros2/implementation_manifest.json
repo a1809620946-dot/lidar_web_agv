@@ -1,8 +1,8 @@
 {
   "schema": "s100.implementation/1",
-  "built_at": "2026-11-13T13:40:32+08:00",
-  "implementation_id": "impl-de7aede7c671d1a3",
-  "source_digest": "de7aede7c671d1a379670e84749127ba3db86b5b3522bee8b8334fed425fb102",
+  "built_at": "2026-11-16T11:59:18+08:00",
+  "implementation_id": "impl-6a740c2443d00571",
+  "source_digest": "6a740c2443d00571e1f0f5ba37c11e0d772172a2d038f028fb761e798300ff5f",
   "files": [
     {
       "path": "__init__.py",
@@ -40,19 +40,24 @@
       "bytes": 4012
     },
     {
+      "path": "conveyor_control.py",
+      "sha256": "db74789356983d0bb24a38ecfd31e31994a1433b1d65dfbe5a4daa1278e0d23a",
+      "bytes": 11560
+    },
+    {
       "path": "cubic_capture.py",
-      "sha256": "b34c0b69da4410f6ef9384b81ef60d98c5bf49aadd5cdbe4abe9e9c623a2aae1",
-      "bytes": 2326
+      "sha256": "3ef14a2f19f252a171f377993a11057b32d68ce08a996fe244d9d3ea7fbf5e11",
+      "bytes": 3522
     },
     {
       "path": "data_store.py",
-      "sha256": "62f482fe4d0a234173b12f0513946326cbeb19112f16f68317f1a74e36a0d28d",
-      "bytes": 55021
+      "sha256": "1ca79110d242f3118237aaf34f42e7c718bf83ef38c9216b0b1d1fe12fd21c58",
+      "bytes": 56079
     },
     {
       "path": "dock_mission.py",
-      "sha256": "7fcec72d2c3d842da2e3822484a2a97a72933a4eae3d789ef40e6a61a9c64c18",
-      "bytes": 93816
+      "sha256": "55e8d7475353167b789b6fe710fe08ed984c3ad71a15016580f711545fd49547",
+      "bytes": 94380
     },
     {
       "path": "docking_controller.py",
@@ -61,8 +66,8 @@
     },
     {
       "path": "docking_debug.py",
-      "sha256": "024a1901fe7bf3424343e130508a10646ac75fdbdcbae06d9e5e7b67051a0587",
-      "bytes": 74988
+      "sha256": "8911f19055f0d12caa7dd139d56258209ab6140ef1749b682f6a4ddad16749d6",
+      "bytes": 89903
     },
     {
       "path": "docking_geometry.py",
@@ -70,14 +75,19 @@
       "bytes": 7949
     },
     {
+      "path": "docking_legacy_servo.py",
+      "sha256": "a01179735dbb1b17bfa1b2facaff7f7b3ce6eefb7a86f32c718d8f2200c70c54",
+      "bytes": 3618
+    },
+    {
       "path": "docking_pose_control.py",
-      "sha256": "2d9b2d12214dad8ca66616670834efcdded8a2c89c4f077edde112c536597953",
-      "bytes": 7600
+      "sha256": "b593d4979821169307804e874c7f9f5712ba364f4046c1a63acbcbd8af58beb2",
+      "bytes": 43854
     },
     {
       "path": "docking_runtime.py",
-      "sha256": "cbb84103053a141d3c3daa96f23937cde1b1022e693acd6de56beb372595ee22",
-      "bytes": 77986
+      "sha256": "ac77afc5cf530c03877c9304c67a9aceffbb2cffc79f3728082245a04d510248",
+      "bytes": 79143
     },
     {
       "path": "drift_probe.py",
@@ -86,8 +96,8 @@
     },
     {
       "path": "implementation_id.py",
-      "sha256": "ceb3e680d6a66b31a0f7b8c7122f1f0123ecb5f4a8858f97685b54257adb8ca1",
-      "bytes": 20058
+      "sha256": "0323c7e80d6bdb074e501e694eeecad0d1818b1ef13caf20a376881a590cff9b",
+      "bytes": 20441
     },
     {
       "path": "imu_bias.py",
@@ -103,6 +113,11 @@
       "path": "imu_ekf_config.py",
       "sha256": "3eb670e92a324bd06398d1679a0a02461273dc4b9ab87ea75207580b1f5308bc",
       "bytes": 20895
+    },
+    {
+      "path": "io_control_tui.py",
+      "sha256": "5ac599ca821c246c4296760dc423d78b8d2dc535c19d39126c2b0521458a0370",
+      "bytes": 11547
     },
     {
       "path": "laserTracker.py",
@@ -216,8 +231,8 @@
     },
     {
       "path": "station_demo.py",
-      "sha256": "f2f603002ea69a6b9283c5cd826932b02a08e781a18881befefc1f391ed0ab2d",
-      "bytes": 253693
+      "sha256": "d8f416e380c82936fd3d677f75bd8c72b6e6fcf3b306676feb78217f4071649b",
+      "bytes": 261945
     },
     {
       "path": "station_teach.py",
@@ -231,8 +246,8 @@
     },
     {
       "path": "station_web.py",
-      "sha256": "d1e8a22e8c5e6fc3e2c199298bbc13bf9c56bd5c0c9ed7beaa62c9052f899297",
-      "bytes": 14921
+      "sha256": "5778695c1b1e9f458dd4b039544f08239d5d1c23037fe2cd61cb1ab8930a21dd",
+      "bytes": 15403
     },
     {
       "path": "teleop.py",
@@ -486,8 +501,8 @@
     }
   ],
   "git": {
-    "head": "a9395aeb29e0dbd759505a9dc14f834ebd25bb05",
-    "branch": "main",
+    "head": "af2a041f69c05b3eef8af8d7f2b031911b402706",
+    "branch": "lidar_web",
     "available": true
   },
   "note": "generated from the runtime sources themselves; this manifest is excluded from its own digest"

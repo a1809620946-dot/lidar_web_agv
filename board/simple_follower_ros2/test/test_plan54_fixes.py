@@ -41,6 +41,7 @@ def _load(name):
 
 
 deployment_preflight = _load('deployment-preflight')
+g2_controlled_switch = _load('g2-controlled-switch')
 export_mission_evidence = _load('export-mission-evidence')
 
 ISOLATED_ENV = ('STATION_LINE_STOP_V2_ACTIVATE', 'STATION_PILOT_V3_ENABLE',
@@ -130,6 +131,53 @@ def test_g1_build_verifies_the_archive_that_would_be_uploaded(tmp_path):
     assert 'release_manifest.json' in names
     assert 'simple_follower_ros2/simple_follower_ros2/teleop.py' in names
     assert 'simple_follower_ros2/setup.py' in names
+
+
+def test_g1_release_inventory_excludes_pytest_temporary_artifacts(tmp_path):
+    root = tmp_path / 'release'
+    package = root / 'simple_follower_ros2'
+    package.mkdir(parents=True)
+    (package / 'keep.py').write_text('safe', encoding='utf-8')
+    for directory in ('.pytest-tmp-plan112', '.pytest-tmp-release',
+                      '.pytest_tmp-old'):
+        artifact = package / directory / 'nested'
+        artifact.mkdir(parents=True)
+        (artifact / 'state.db').write_text('temporary', encoding='utf-8')
+    work_artifact = package / 'work' / 'pytest-run' / 'nested'
+    work_artifact.mkdir(parents=True)
+    (work_artifact / 'state.db').write_text('temporary', encoding='utf-8')
+    entries = implementation_id.release_inventory(root)
+    names = {name for name, _path in entries}
+    assert 'simple_follower_ros2/keep.py' in names
+    assert not any('.pytest-tmp' in name or '.pytest_tmp' in name
+                   for name in names)
+    assert implementation_id.is_excluded(
+        'simple_follower_ros2/.pytest-tmp-plan112/state.db')
+    assert implementation_id.is_excluded(
+        'simple_follower_ros2/work/pytest-run/nested/state.db')
+
+
+def test_g2_remote_command_decodes_utf8_without_shell_rewrite(monkeypatch):
+    import base64
+    from types import SimpleNamespace
+
+    command = 'cd "/tmp/含引号" && find . -name "*.bak.*"'
+    encoded = base64.b64encode(command.encode('utf-8')).decode('ascii')
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen['argv'] = argv
+        seen['kwargs'] = kwargs
+        return SimpleNamespace(returncode=0, stdout='ok\n', stderr='')
+
+    monkeypatch.setattr(g2_controlled_switch.subprocess, 'run', fake_run)
+    args = SimpleNamespace(
+        encoded_command=encoded, host='board', user='wheeltec',
+        key='test-key', timeout=5)
+    assert g2_controlled_switch.run_encoded_remote_command(args) == 0
+    assert seen['argv'][-1] == command
+    assert seen['kwargs']['capture_output'] is True
+    assert seen['kwargs']['text'] is True
 
 
 # ----------------------------------------------------------------------

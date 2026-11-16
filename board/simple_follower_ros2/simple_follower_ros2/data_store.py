@@ -36,7 +36,7 @@ from simple_follower_ros2.topology import (
 
 
 MAP_ID_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MISSION_STATES = (
     'ACCEPTED', 'PREPARING', 'RUNNING', 'CANCELING', 'SUCCEEDED',
     'CANCELED', 'FAILED', 'BLOCKED',
@@ -242,6 +242,9 @@ class SiteStore:
         if version < 5:
             self._migrate_v5()
             version = 5
+        if version < 6:
+            self._migrate_v6()
+            version = 6
         self._db.execute(f'PRAGMA user_version = {int(version)}')
         self._db.commit()
         return version
@@ -372,6 +375,26 @@ class SiteStore:
             CREATE INDEX IF NOT EXISTS dock_profiles_node
                 ON dock_profiles(node_id, revision);
         ''')
+        self._db.commit()
+
+    def _migrate_v6(self):
+        """Plan 112 S1: keep the nested root cause next to the outer reason.
+
+        The plan-110 field tasks failed with the outer code
+        ``RETREAT_REFERENCE_MISSING`` while the actionable cause was
+        ``CAMERA_NOT_READY`` (already inside the human message).  Additive,
+        nullable-with-default column so an older reader ignores it and existing
+        rows keep an empty value.
+        """
+
+        columns = {
+            row['name']
+            for row in self._db.execute('PRAGMA table_info(missions)')
+        }
+        if 'root_cause' not in columns:
+            self._db.execute(
+                "ALTER TABLE missions ADD COLUMN root_cause "
+                "TEXT NOT NULL DEFAULT ''")
         self._db.commit()
 
     @contextmanager
@@ -958,6 +981,7 @@ class SiteStore:
                 'reason_code': mission.get('reason_code'),
                 'trigger_code': mission.get('trigger_code'),
                 'failure_phase': mission.get('failure_phase'),
+                'root_cause': mission.get('root_cause'),
                 'stop_confirmed': mission.get('stop_confirmed'),
                 'node_count': len(mission.get('node_ids') or []),
                 'nodes_confirmed': len(node_stops),
@@ -978,7 +1002,7 @@ class SiteStore:
                              message=None, phase=None, reason_code=None,
                              expected=None, operation_id=None,
                              failure_phase=None, trigger_code=None,
-                             stop_confirmed=None):
+                             stop_confirmed=None, root_cause=None):
         """Transition one mission with a guarded, transactional write.
 
         ``expected`` implements compare-and-set (a late callback cannot
@@ -1016,6 +1040,8 @@ class SiteStore:
                 fields['trigger_code'] = str(trigger_code)
             if stop_confirmed is not None:
                 fields['stop_confirmed'] = 1 if stop_confirmed else 0
+            if root_cause is not None:
+                fields['root_cause'] = str(root_cause)
             if state == 'RUNNING' and row['started_at'] is None:
                 fields['started_at'] = now
             if state in TERMINAL_STATES:
@@ -1034,6 +1060,7 @@ class SiteStore:
                     'reason_code': reason_code,
                     'failure_phase': failure_phase,
                     'trigger_code': trigger_code,
+                    'root_cause': root_cause,
                     'stop_confirmed': stop_confirmed,
                     'message': message,
                 })

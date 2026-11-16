@@ -3,6 +3,12 @@
 Coordinates are forward X, left Y, left-positive heading/curvature. These
 paths constrain both endpoint position and heading; no reverse or stationary
 rotation is used. Feasibility is checked over the whole path before motion.
+
+Plan 112 S2: the analytic bounds used by :meth:`CubicCapture.feasible` are
+exposed as small read-only helpers (``curvature_bound`` / ``heading_range`` /
+``lateral_bound``) so the docking candidate search can run the *same*
+conservative tests in a cheap first pass.  The bounds themselves are not
+relaxed: ``feasible`` keeps its original limits and semantics.
 """
 import math
 from dataclasses import dataclass
@@ -39,18 +45,40 @@ class CubicCapture:
         return [(self.length*i/(count-1), *self.at(self.length*i/(count-1)))
                 for i in range(count)]
 
-    def feasible(self, *, curvature, heading, lateral=float('inf')):
-        # Conservative analytic extrema bound the entire cubic, including
-        # between the sampled points used for visibility projection.
-        if max(abs(2*self.a), abs(2*self.a+6*self.b*self.length)) > curvature:
-            return False
+    def curvature_bound(self):
+        """Conservative upper bound of ``abs(curvature)`` over the whole path.
+
+        The signed numerator ``2a+6b x`` is linear in x, so its maximum
+        magnitude is at one of the endpoints; dividing by ``(1+slope^2)^1.5``
+        can only reduce it.
+        """
+        return max(abs(2*self.a), abs(2*self.a+6*self.b*self.length))
+
+    def heading_probes(self):
+        """x positions where the path heading can reach an extremum."""
         probes = [0., self.length]
         if self.b:
             probes.append(max(0., min(self.length, -self.a/(3*self.b))))
-        if max(abs(self.at(x)[1]) for x in probes) > heading:
-            return False
-        # The convex hull of the cubic Bezier control points contains Y(x).
+        return probes
+
+    def heading_range(self):
+        """Conservative min/max heading (radians) over the whole path."""
+        headings = [self.at(x)[1] for x in self.heading_probes()]
+        return min(headings), max(headings)
+
+    def lateral_bound(self):
+        """Convex-hull bound of ``abs(Y(x))`` from the cubic Bezier controls."""
         end_y, end_h, _ = self.at(self.length)
         controls = (self.y0, self.y0+self.slope*self.length/3,
                     end_y-math.tan(end_h)*self.length/3, end_y)
-        return max(abs(y) for y in controls) <= lateral
+        return max(abs(y) for y in controls)
+
+    def feasible(self, *, curvature, heading, lateral=float('inf')):
+        # Conservative analytic extrema bound the entire cubic, including
+        # between the sampled points used for visibility projection.
+        if self.curvature_bound() > curvature:
+            return False
+        if max(abs(value) for value in self.heading_range()) > heading:
+            return False
+        # The convex hull of the cubic Bezier control points contains Y(x).
+        return self.lateral_bound() <= lateral

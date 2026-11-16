@@ -1,0 +1,17 @@
+{
+  "board_implementation_id": "impl-6a740c2443d00571",
+  "pc_implementation_id": "impl-6a740c2443d00571",
+  "board_declared_id": "impl-6a740c2443d00571",
+  "pc_dirty_runtime_files": [],
+  "board_dirty_runtime_files": [],
+  "board_source_files": 182,
+  "pc_source_files": 182,
+  "identical_source_files": 182,
+  "changed": [],
+  "board_only": [],
+  "pc_only": [],
+  "archive_sha256": "2d8a385d4a8497c675019447d313d6d327294dc1ab7b8f604356089e66fd4eb7",
+  "archive_all_members_verified": true,
+  "git_staged_core_files_verified": 182,
+  "git_core_byte_mismatches": []
+}

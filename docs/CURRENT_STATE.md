@@ -1,6 +1,14 @@
 # Current State
 
-Updated: 2026-07-23
+Updated: 2026-11-16
+
+Current baseline: `impl-6a740c2443d00571`, forward policy `legacy_lateral_servo_20261112` with the current visual retreat implementation. The user accepted the physical docking and reverse return behavior. A reverse return may still end in `RETREAT_POSITION_MISMATCH` because of its independent yaw acceptance check; this is retained as a known issue.
+
+See [the current baseline report](2026-11-16/120_精停与视觉倒车实测基线总结_20261116.md) and [the frozen core archive](../baselines/2026-11-16/README.md). Core source files match the board 182/182. Forward docking uses 10-degree yaw tolerance, 0.5-second settling and a 120-second deadline, saved as config revision 21 and bound to dock-n2 revision 6. Future maintenance should preserve this behavior and use focused patches.
+
+## Historical State (2026-07-23)
+
+The sections below are retained as the July record and are superseded by the current report where they differ.
 
 ## Working
 

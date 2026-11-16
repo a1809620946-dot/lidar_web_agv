@@ -8,6 +8,7 @@ import unittest
 from simple_follower_ros2.data_store import (
     Conflict,
     MISSION_STATES,
+    SCHEMA_VERSION,
     SiteStore,
     ValidationError,
 )
@@ -104,7 +105,13 @@ class StoreV2Test(unittest.TestCase):
             self.saved, 'a', 'b', self.map_id, self.map_revision)
 
     def test_schema_version_and_columns(self):
-        self.assertEqual(self.store.schema_version, 5)
+        self.assertEqual(self.store.schema_version, SCHEMA_VERSION)
+        columns = {
+            row['name']
+            for row in self.store._db.execute('PRAGMA table_info(missions)')
+        }
+        # Plan 112 S1: the nested cause is a first-class mission column.
+        self.assertIn('root_cause', columns)
         columns = {
             row['name']
             for row in self.store._db.execute('PRAGMA table_info(missions)')
@@ -122,7 +129,8 @@ class StoreV2Test(unittest.TestCase):
         }
         self.assertIn('docking_json', node_columns)
         self.assertEqual(
-            self.store._db.execute('PRAGMA user_version').fetchone()[0], 5)
+            self.store._db.execute('PRAGMA user_version').fetchone()[0],
+            SCHEMA_VERSION)
 
     def test_migration_of_an_existing_v1_database(self):
         v1_dir = Path(tempfile.mkdtemp(dir=self.directory.name))
@@ -138,7 +146,7 @@ class StoreV2Test(unittest.TestCase):
 
         reopened = SiteStore(v1_dir, clock=lambda: 2000.0)
         self.addCleanup(reopened.close)
-        self.assertEqual(reopened.schema_version, 5)
+        self.assertEqual(reopened.schema_version, SCHEMA_VERSION)
         mission = reopened.get_mission('mission-old')
         self.assertEqual(mission['state'], 'ACCEPTED')
         self.assertEqual(mission['kind'], '')
@@ -152,7 +160,7 @@ class StoreV2Test(unittest.TestCase):
         # Running the migration again must not fail or duplicate anything.
         again = SiteStore(v1_dir, clock=lambda: 3000.0)
         self.addCleanup(again.close)
-        self.assertEqual(again.schema_version, 5)
+        self.assertEqual(again.schema_version, SCHEMA_VERSION)
         self.assertEqual(len(again.list_missions()), 1)
 
     def test_mission_kind_and_phase_are_stored(self):

@@ -15,8 +15,11 @@ Plan 33 (D1/D2/D3):
 * a run snapshots its configuration, keeps a bounded record and stops through
   ``StationController.begin_stop`` (one velocity exit, real stop
   confirmation);
-* terminal_pose_cubic_v1 controls the actual velocity; the old sampled shadow
-  planner is kept outside the live control loop.
+* the run's forward strategy is fixed at creation: the restored early
+  ``legacy_lateral_servo_20261112`` proportional servo drives the actual
+  velocity, the cubic terminal-pose controller stays in ``docking_debug``
+  unchanged as the undo candidate, and the old sampled shadow planner is kept
+  outside the live control loop.
 """
 
 import json
@@ -36,8 +39,8 @@ from sensor_msgs.msg import CameraInfo, CompressedImage
 from simple_follower_ros2 import docking_controller, docking_geometry
 from simple_follower_ros2.docking_debug import (
     DockingRun, EntryTracker, MIN_STABLE_FRAMES, SCHEMA_VERSION,
-    evaluate_docking_entry, migrate_config, retreat_config_from_policy,
-    validate_config)
+    camera_readiness, evaluate_docking_entry, migrate_config,
+    retreat_config_from_policy, validate_config)
 from simple_follower_ros2.waypoint_pilot import scan_has_obstacle
 
 
@@ -734,6 +737,7 @@ class DockingRuntime:
                 'run_id': run.run_id,
                 'elapsed': round(now - run.started, 2),
                 'phase': run.last.get('phase'),
+                'forward_strategy': getattr(run, 'strategy', ''),
                 'command': [round(command[0], 4), round(command[1], 4)],
                 'generation': self._run_generation,
                 'moved': run.moved,
@@ -996,6 +1000,17 @@ class DockingRuntime:
                             - float(config['marker_size'])) <= 1e-6)
         except (TypeError, ValueError):
             return False
+
+    def camera_readiness(self):
+        """Shared camera prerequisite verdict (plan 112 S4 / 111 section 4.1).
+
+        Uses this runtime's time source so offline harnesses (which patch it)
+        and the board agree; the caller only reports/blocks, it never starts
+        the camera automatically.
+        """
+
+        return camera_readiness(
+            self.camera, self.camera_time, time.monotonic())
 
     def prepare_for_navigation(self):
         """Keep coarse navigation free of marker detection work.
@@ -1386,6 +1401,12 @@ class DockingRuntime:
             'phase': phase,
             'code': code,
             'message': message,
+            # Plan 112 S1/S2: keep the terminal planner diagnosis (search
+            # status, candidate counts, rejection histogram, margins) with the
+            # run record instead of burying it in the free-text message.
+            'reason': (run.control or {}).get('reason'),
+            'root_cause': ((run.control or {}).get('reason') or code),
+            'control': dict(run.control),
             'started_at': _wall() - (time.monotonic() - run.started),
             'finished_at': _wall(),
             'duration': round(time.monotonic() - run.started, 2),
@@ -1485,6 +1506,7 @@ class DockingRuntime:
             'config': config,
             'config_revision': settings_snapshot['revision'],
             'config_hash': settings_snapshot['config_hash'],
+            'forward_strategy': getattr(self.run, 'strategy', ''),
             'effective_target_z': info.get('target_z'),
             'calibration_status': info.get('calibration_status'),
             'entry': {

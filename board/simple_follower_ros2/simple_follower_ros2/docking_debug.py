@@ -30,6 +30,7 @@ import time
 from typing import NamedTuple
 
 from simple_follower_ros2 import docking_geometry as geometry
+from simple_follower_ros2 import docking_legacy_servo
 from simple_follower_ros2 import docking_pose_control
 
 
@@ -38,6 +39,33 @@ MIN_STABLE_FRAMES = 5
 UNVALIDATED_MIN_Z = 0.15
 PROGRESS_WINDOW_SECONDS = 3.0
 DISTINCT_FRAMES_FOR_ARRIVAL = 3
+
+#: Plan 2026-11-16 limited rollback: the forward-approach strategy identity is
+#: fixed when the run is created and never switched while a run is active.
+#: Production uses the restored early proportional servo.  The cubic
+#: terminal-pose controller (``terminal_pose_cubic_v1``) stays in this module
+#: unchanged as the source of the undo candidate and is only reachable by an
+#: explicit construction argument, never by a saved setting, a task field or a
+#: running-run failover.
+FORWARD_STRATEGY = docking_legacy_servo.POLICY
+
+#: Plan 112 S2+S3 (plan 111 section 3.5 / H03): a planning failure before the
+#: target distance band first stops the chassis and re-evaluates while stopped
+#: instead of ending the run on one frame.  These are provisional experiment
+#: bounds, not field measurements: 2 windows, <= 2.0 s of cumulative
+#: re-evaluation, resumable expanded-search slices, and only with valid fresh
+#: stationary odometry (H04: missing motion feedback is never treated as
+#: "stopped").  Every window counts against the unchanged task
+#: ``max_duration`` / ``lost_timeout`` / ``abort_timeout``.
+REVALIDATE_BUDGET_SECONDS = 2.0
+REVALIDATE_MAX_WINDOWS = 2
+REVALIDATE_MOTION_MAX_AGE = 0.1
+REVALIDATE_LINEAR_LIMIT = 0.001
+REVALIDATE_ANGULAR_LIMIT = 0.003
+#: One control tick may spend at most this much on the resumable expanded
+#: search while stopped (plan 112 G2: a 231-candidate layer costs ~60 ms on the
+#: RDK X5, so the search is sliced instead of blocking the 50 ms tick).
+REVALIDATE_SEARCH_SLICE_SECONDS = 0.004
 
 GROUPS = (
     ('marker', '标签与标定'),
@@ -524,11 +552,38 @@ class EntryTracker:
         return now - recent[0]['mono'] >= config['entry_stable_seconds']
 
 
-def approach(config, distance, lateral, yaw, *, view=None, detail=None):
+def camera_readiness(camera, camera_time, now, *, max_age=2.0):
+    """Shared camera prerequisite check (plan 111 section 4.1 / plan 112 S4).
+
+    Returns ``(ok, code, detail)``.  The same rule is used before the handover
+    reference is frozen and before a NAV_DOCK mission departs, so a camera that
+    is not running or whose CameraInfo is stale is reported as
+    ``CAMERA_NOT_READY`` itself instead of surfacing later as a misleading
+    outer failure (the two field tasks in the plan-110 report).
+    """
+
+    if not camera or not camera.get('calibrated'):
+        return False, 'CAMERA_NOT_READY', '相机未启动或内参未标定'
+    if (not isinstance(camera_time, (int, float))
+            or not math.isfinite(camera_time)
+            or now-camera_time > max_age):
+        return (False, 'CAMERA_NOT_READY',
+                f'相机内参未就绪或已过期（超过 {max_age:.1f} s 未更新）')
+    return True, '', ''
+
+
+def approach(config, distance, lateral, yaw, *, view=None, detail=None,
+             previous=None, endpoint=None, search_budget=None):
     """Return (phase, forward m/s, turn rad/s); never rotate at standstill.
 
     The full optical terminal pose enters a bounded forward path. The saved
     target and all three acceptance gates retain their original meaning.
+    ``previous`` is the last accepted endpoint; the planner re-validates it on
+    the current observation before switching (endpoint hysteresis).
+    ``endpoint`` evaluates exactly one endpoint selected by the bounded
+    stop-and-revalidate search; ``search_budget`` can disable the synchronous
+    expansion in the live control loop (the resumable search does that work
+    while stopped instead).
     """
 
     if (not all(math.isfinite(v) for v in (distance, lateral, yaw))
@@ -550,7 +605,9 @@ def approach(config, distance, lateral, yaw, *, view=None, detail=None):
             or geometry.range_of(distance, lateral)
             > config['entry_max_range']):
         return 'outside_entry', 0., 0.
-    plan = docking_pose_control.plan(config, distance, lateral, yaw, view=view)
+    plan = docking_pose_control.plan(config, distance, lateral, yaw, view=view,
+                                     previous=previous, endpoint=endpoint,
+                                     budget=search_budget)
     if detail is not None:
         detail.update(plan)
     if not plan['solution']:
@@ -608,9 +665,10 @@ def teach_mechanical_target(record, *, mechanical_confirmed=False):
 class DockingRun:
     """One run; only distinct fresh camera timestamps count toward arrival."""
 
-    def __init__(self, config, now, run_id=''):
+    def __init__(self, config, now, run_id='', strategy=FORWARD_STRATEGY):
         self.run_id = run_id
         self.config = dict(config)
+        self.strategy = strategy
         self.started = now
         self.last_valid = now
         self.last_stamp = None
@@ -627,6 +685,14 @@ class DockingRun:
         self._quality_pending = None
         self._quality_count = 0
         self._command_at = None
+        #: Plan 112 S2/S3: last accepted endpoint (hysteresis input) and the
+        #: bounded stop-and-revalidate window after a planning failure.
+        self._planned_target = None
+        self._revalidate = None
+        self._expanded_search = None
+        self._endpoint_override = None
+        self.revalidations = 0
+        self.revalidate_seconds = 0.
         self.last = {'phase': 'waiting', 'blockers': [], 'warnings': [],
                      'command': (0., 0.), 'detail': ''}
 
@@ -692,6 +758,182 @@ class DockingRun:
             return True
         return False
 
+    @staticmethod
+    def _stationary_feedback(motion):
+        """``True`` stopped / ``False`` moving / ``None`` unusable feedback (H04).
+
+        ``None`` (no motion sample, stale or invalid odometry) is *not*
+        "stopped": production re-validation must not re-anchor or resume on
+        missing odometry.  The offline closed-loop tests that pass no motion
+        keep the pre-112 immediate-exit behaviour, while a still-moving chassis
+        is given the bounded window to actually stop.
+        """
+
+        if motion is None:
+            return None
+        try:
+            values = (motion.get('vx'), motion.get('wz'), motion.get('age'))
+        except AttributeError:
+            return None
+        if not all(isinstance(value, (int, float))
+                   and not isinstance(value, bool)
+                   and math.isfinite(value) for value in values):
+            return None
+        if not 0 <= values[2] <= REVALIDATE_MOTION_MAX_AGE:
+            return None
+        if (abs(values[0]) > REVALIDATE_LINEAR_LIMIT
+                or abs(values[1]) > REVALIDATE_ANGULAR_LIMIT):
+            return False
+        return True
+
+    def _plan_failure_step(self, sample, fresh_stamp, now, motion, view):
+        """Zero speed, then bounded stop-and-revalidate after a plan failure.
+
+        Plan 111 section 3.5 / plan 112 S2+S3: one planning failure is not proof
+        that no path exists.  The run stops immediately, waits for fresh
+        stationary odometry and distinct fresh observations, and while stopped
+        runs a resumable acceptance-box expansion in small per-tick slices
+        (plan 112 G2 showed the full layer does not fit one 50 ms tick).  A
+        candidate is only handed back as ``_endpoint_override`` and re-validated
+        by :func:`docking_pose_control.plan` on the *current* observation next
+        tick; it is never driven from a stale frame.  The window count and
+        cumulative paused time are bounded and never renewed by entering or
+        leaving the wait.
+        """
+
+        c = self.config
+        reason = self.control.get('reason') or docking_pose_control.REASON_SEARCH_NOT_FOUND
+        detail = self.control.get('detail') or docking_pose_control.REASON_MESSAGES.get(
+            reason, reason)
+        stopped = self._stationary_feedback(motion)
+        if stopped is None:
+            self._reset_stability()
+            self._set('alignment_required',
+                      '规划未找到可行路径，且没有可确认静止的新鲜里程计反馈，'
+                      f'不能做停稳复核：{detail}')
+            return 'alignment_required', 0., 0.
+        window = self._revalidate
+        if window is None:
+            if (self.revalidations >= REVALIDATE_MAX_WINDOWS
+                    or self.revalidate_seconds >= REVALIDATE_BUDGET_SECONDS):
+                self._reset_stability()
+                self._set('alignment_required',
+                          f'规划未找到可行路径，停稳复核预算已用完：{detail}')
+                return 'alignment_required', 0., 0.
+            self.revalidations += 1
+            # Start the bounded wall-clock window immediately, but do not
+            # freeze its planning observation while the chassis is moving or
+            # the marker timestamp is stale.  The search is anchored below
+            # on the first fresh sample with confirmed stationary odometry.
+            window = self._revalidate = {'start': now, 'frames': 0,
+                                         'stamp': self.last_stamp,
+                                         'search_anchor_stamp': None}
+            self._expanded_search = None
+            self._reset_stability()
+            if not stopped or not fresh_stamp:
+                self._set('waiting',
+                          f'规划未找到可行路径（{detail}）：先零速停稳，'
+                          f'在停稳状态下分片搜索（第 {self.revalidations}/'
+                          f'{REVALIDATE_MAX_WINDOWS} 次复核）')
+                return 'waiting', 0., 0.
+        elapsed = max(0., now-window['start'])
+        if self.revalidate_seconds+elapsed > REVALIDATE_BUDGET_SECONDS+1e-9:
+            self.revalidate_seconds += elapsed
+            self._revalidate = None
+            self._expanded_search = None
+            self._reset_stability()
+            self._set('alignment_required',
+                      f'停稳复核累计 {REVALIDATE_BUDGET_SECONDS:.1f} s 预算用完，'
+                      f'仍无可行路径：{detail}')
+            return 'alignment_required', 0., 0.
+        if not stopped:
+            # A chassis that is still moving is given the bounded window to
+            # stop; no extra wait is created outside the task's own deadline.
+            self._reset_stability()
+            self._set('waiting',
+                      f'规划未找到可行路径（{detail}）：零速等待底盘静止反馈')
+            return 'waiting', 0., 0.
+        if not fresh_stamp:
+            self._reset_stability()
+            self._set('waiting',
+                      f'规划未找到可行路径（{detail}）：等待新的标签时间戳后继续搜索')
+            return 'waiting', 0., 0.
+        # The stop-and-revalidate search must describe the pose at which the
+        # chassis is actually stopped.  A moving or stale frame may be used to
+        # keep the zero-speed window alive, but never to construct a search.
+        search = self._expanded_search
+        if search is None:
+            if not stopped or not fresh_stamp:
+                self._reset_stability()
+                reason = ('底盘尚未确认静止' if not stopped
+                          else '等待新的标签时间戳')
+                self._set('waiting',
+                          f'规划未找到可行路径（{detail}）：{reason}后建立停稳搜索')
+                return 'waiting', 0., 0.
+            search = self._expanded_search = docking_pose_control.ExpandedSearch(
+                c, {'distance': sample['distance'],
+                    'lateral': sample['lateral'],
+                    'yaw_deg': sample['yaw_deg']},
+                view=view, previous=self._planned_target)
+            window['search_anchor_stamp'] = sample['stamp']
+        window['frames'] += 1
+        if search is None:
+            self._reset_stability()
+            self._set('alignment_required', f'停稳复核搜索未建立：{detail}')
+            return 'alignment_required', 0., 0.
+        candidate = search.advance(REVALIDATE_SEARCH_SLICE_SECONDS)
+        stats = search.stats()
+        # Preserve the stop-and-revalidate diagnosis across the 20 Hz control
+        # ticks; the fast planner result alone cannot describe this search.
+        self.control['stopped_search'] = dict(
+            stats,
+            window=self.revalidations,
+            search_anchor_stamp=window.get('search_anchor_stamp'),
+            anchor_ready=window.get('search_anchor_stamp') is not None,
+            stationary_confirmed=(stopped is True),
+            fresh_frame=(fresh_stamp is True),
+            revalidation_wall_elapsed_s=round(max(0., elapsed), 4),
+            revalidation_wall_budget_s=REVALIDATE_BUDGET_SECONDS,
+            windows_limit=REVALIDATE_MAX_WINDOWS,
+        )
+        if search.done and candidate is not None:
+            # A slice may already have a confirmed hit while later candidates
+            # or refinement can improve its margin. Do not hand off the first
+            # edge hit: retain the search until its bounded selection is done.
+            self._endpoint_override = {
+                'target_yaw_deg': candidate['target_yaw_deg'],
+                'target_lateral': candidate['target_lateral']}
+            self.control['search_status'] = 'CANDIDATE_FOUND'
+            self.revalidate_seconds += elapsed
+            self._revalidate = None
+            self._expanded_search = None
+            self._reset_stability()
+            self._set('waiting',
+                      '停稳搜索找到候选终点，下一周期在当前观测上复核后恢复接近'
+                      f"（已检查 {stats['candidates_checked']} 个候选）")
+            return 'waiting', 0., 0.
+        if search.done:
+            self.revalidate_seconds += elapsed
+            self._revalidate = None
+            self._expanded_search = None
+            self._reset_stability()
+            status = stats['stop_reason'] or docking_pose_control.STATUS_SEARCH_NOT_FOUND
+            readable = docking_pose_control.REASON_MESSAGES.get(
+                status.upper(), status)
+            self.control.update(search_status=status.upper(), reason=status.upper())
+            self._set('alignment_required',
+                      f'停稳复核在 {stats["candidates_checked"]} 个候选、'
+                      f'{stats["elapsed_s"]:.2f} s 搜索内未找到可行路径'
+                      f'（{status}）：{readable}')
+            return 'alignment_required', 0., 0.
+        self._reset_stability()
+        self._set('waiting',
+                  f'规划未找到可行路径（{detail}）：零速停稳搜索中 '
+                  f"{stats['layer']} {stats['candidates_checked']}/"
+                  f"{stats['candidate_cap']} 候选，"
+                  f"{stats['elapsed_s']:.2f}/{stats['total_limit_s']:.2f} s")
+        return 'waiting', 0., 0.
+
     def arrival(self, sample, now):
         """Explain geometric acceptance separately from hold/stop completion."""
         c = self.config
@@ -748,9 +990,25 @@ class DockingRun:
                 return 'lost', 0., 0.
             self._set('waiting', '等待标签时间戳推进')
             return 'waiting', 0., 0.
-        self.control = {}
-        result, v, w = approach(c, sample['distance'], sample['lateral'],
-                                sample['yaw_deg'], view=view, detail=self.control)
+        self.control = {'strategy': self.strategy}
+        if self.strategy == FORWARD_STRATEGY:
+            # The restored early servo is a pure function of the three measured
+            # axes: no terminal-pose plan, no candidate search, no stop-and-
+            # revalidate window and no retry budget on this path.
+            result, v, w = docking_legacy_servo.approach(
+                c, sample['distance'], sample['lateral'], sample['yaw_deg'])
+            self.control['policy'] = self.strategy
+        else:
+            result, v, w = approach(c, sample['distance'], sample['lateral'],
+                                    sample['yaw_deg'], view=view,
+                                    detail=self.control,
+                                    previous=self._planned_target,
+                                    endpoint=self._endpoint_override,
+                                    search_budget={'enabled': False})
+            if self.control.get('solution') is True:
+                target = self.control.get('target')
+                if target:
+                    self._planned_target = target
         if result == 'invalid':
             self._reset_stability()
             if now - self.last_valid > c['abort_timeout']:
@@ -778,12 +1036,21 @@ class DockingRun:
                 self.best_error, self.best_at = None, None
             self.last_stamp = sample['stamp']
             self.last_valid = now
-        if (result == 'alignment_required' and self.control.get('solution') is False
-                and sample['distance']-c['target_distance'] > c['distance_tolerance']):
-            self._reset_stability()
-            self._set('alignment_required', '当前入口或剩余空间没有可达的终点姿态路径：'
-                      + self.control.get('reason', 'NO_REACHABLE_TERMINAL_POSE'))
-            return 'alignment_required', 0., 0.
+        plan_failed = (self.strategy != FORWARD_STRATEGY
+                       and result == 'alignment_required'
+                       and self.control.get('solution') is False
+                       and sample['distance']-c['target_distance']
+                       > c['distance_tolerance'])
+        if self._revalidate is not None and self.control.get('solution') is True:
+            # A bounded re-evaluation produced a usable path: this is the
+            # restoration that the window exists for.  It is counted so the
+            # per-task budget cannot be renewed by repeated pauses.
+            self.revalidate_seconds += max(0., now-self._revalidate['start'])
+            self._revalidate = None
+        if plan_failed:
+            self._endpoint_override = None
+            return self._plan_failure_step(sample, fresh_stamp, now, motion,
+                                           view)
         # Reaching the distance band is a stop, not a one-frame failure or
         # proof of completion. Latch zero speed while collecting fresh arrival
         # evidence; do not creep forward again when range jitters at contact.
@@ -837,13 +1104,22 @@ class DockingRun:
         self.moved = self.moved or v > 0
         previous_w = self.last.get('command', (0., 0.))[1]
         planned_w = w
-        w = max(previous_w-.30*command_dt, min(previous_w+.30*command_dt, w))
-        bound = min(c['max_angular'], v*docking_pose_control.MAX_CURVATURE)
-        w = max(-bound, min(bound, w))
-        # A pause/stop always publishes zero immediately. On recovery the
-        # preceding command is zero, so no old yaw rate can reappear.
-        self.control.update(planned_w=planned_w, output_w=w,
-                            angular_rate_limited=abs(w-planned_w) > 1e-9)
+        if self.strategy == FORWARD_STRATEGY:
+            # The servo already bounds both axes with the saved speed and yaw
+            # rate limits.  The cubic planner's per-tick yaw slew and curvature
+            # cap are planner-specific shaping: applying them here would turn
+            # the restored servo into a different controller.  The single
+            # chassis velocity exit (estop, finiteness) is unchanged.
+            self.control.update(planned_w=planned_w, output_w=w,
+                                angular_rate_limited=False)
+        else:
+            w = max(previous_w-.30*command_dt, min(previous_w+.30*command_dt, w))
+            bound = min(c['max_angular'], v*docking_pose_control.MAX_CURVATURE)
+            w = max(-bound, min(bound, w))
+            # A pause/stop always publishes zero immediately. On recovery the
+            # preceding command is zero, so no old yaw rate can reappear.
+            self.control.update(planned_w=planned_w, output_w=w,
+                                angular_rate_limited=abs(w-planned_w) > 1e-9)
         self._set('approaching', '')
         self.last['command'] = (v, w)
         return 'approaching', v, w

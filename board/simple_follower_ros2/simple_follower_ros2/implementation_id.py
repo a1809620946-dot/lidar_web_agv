@@ -47,8 +47,9 @@ ID_PREFIX = 'impl-'
 #: else is a release file by default -- an allow-list was exactly the plan-54
 #: defect (a new dependency silently fell outside the identity).
 EXCLUDED_DIRS = frozenset((
-    '__pycache__', '.pytest_cache', '.pytest_tmp', '.git', 'test',
+    '__pycache__', '.pytest_cache', '.pytest_tmp', '.git', 'test', 'work',
 ))
+EXCLUDED_DIR_PREFIXES = ('.pytest-tmp', '.pytest_tmp')
 EXCLUDED_SUFFIXES = ('.pyc', '.pyo')
 RELEASE_PACKAGES = ('simple_follower_ros2', 'wheeltec_robot_nav2')
 PACKAGE_RELATIVE = 'simple_follower_ros2/simple_follower_ros2'
@@ -144,6 +145,9 @@ def _is_excluded(relative):
     parts = Path(relative).parts
     if any(part in EXCLUDED_DIRS for part in parts):
         return True
+    if any(part.startswith(prefix)
+           for part in parts for prefix in EXCLUDED_DIR_PREFIXES):
+        return True
     name = parts[-1] if parts else ''
     if name.startswith('.'):
         return True
@@ -154,6 +158,12 @@ def _is_excluded(relative):
     if Path(name).suffix.lower() in ('.md',):
         return True
     return False
+
+
+def is_excluded(relative):
+    """Return whether a path is outside the deployable release inventory."""
+
+    return _is_excluded(relative)
 
 
 def _discover(base):
@@ -534,6 +544,7 @@ def release_manifest(root=None, implementation_id_value=None, built_at=None):
                                      if not item['present']],
         'excluded': {
             'dirs': sorted(EXCLUDED_DIRS),
+            'dir_prefixes': list(EXCLUDED_DIR_PREFIXES),
             'suffixes': list(EXCLUDED_SUFFIXES) + ['.md'],
             'names': ['*.bak.*', '.*', MANIFEST_NAME],
         },

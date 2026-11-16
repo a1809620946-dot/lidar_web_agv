@@ -1268,6 +1268,28 @@ class StationController(Node):
             self._drop_pending_start(
                 '精停运行时未装配，任务未启动', code='DOCK_CONFIG_INVALID')
             return
+        if pending.get('mission_kind') == 'NAV_DOCK':
+            # Plan 111 section 4.1 / plan 112 S4: a NAV_DOCK task must not start
+            # driving towards a dock when the camera or its intrinsics are not
+            # ready -- the plan-110 field tasks only discovered this after the
+            # whole coarse leg, then reported RETREAT_REFERENCE_MISSING.  A
+            # NAV_ONLY task deliberately does not require the camera.
+            camera_check = getattr(self.docking, 'camera_readiness', None)
+            if camera_check is not None:
+                camera_ok, camera_code, camera_detail = camera_check()
+                if not camera_ok:
+                    self._publish_zero()
+                    pending['healthy_since'] = None
+                    if pending.get('camera_wait_code') != camera_code:
+                        pending['camera_wait_code'] = camera_code
+                        self._warn(
+                            f'NAV_DOCK 出发前检查未通过：[{camera_code}] '
+                            f'{camera_detail}')
+                    if now_mono >= pending['deadline']:
+                        self._drop_pending_start(
+                            f'NAV_DOCK 出发前相机未就绪：{camera_detail}',
+                            code=camera_code)
+                    return
         if pending.get('mission_kind') in ('NAV_DOCK', 'NAV_ONLY') \
                 and getattr(self, 'docking', None) is not None:
             ready, detector_code, detector_reason = \
@@ -1877,7 +1899,7 @@ class StationController(Node):
     def begin_stop(self, kind, ident, final_state, message='',
                    reason_code='', phase='', callback=None,
                    failure_phase='', trigger_code='', keep_mission=False,
-                   verify=None):
+                   verify=None, root_cause=''):
         """Hold zero velocity until the robot is provably stopped.
 
         The terminal state is written only after this completes.  If the robot
@@ -1909,6 +1931,7 @@ class StationController(Node):
             'phase': phase,
             'failure_phase': failure_phase,
             'trigger_code': trigger_code,
+            'root_cause': str(root_cause or ''),
             'started': now,
             'zero_sent_at': now,
             'zero_sent_at_mono': now,
@@ -1932,7 +1955,7 @@ class StationController(Node):
             'stop_begin', activity_kind=kind, final_state=final_state,
             reason_code=reason_code, failure_phase=failure_phase,
             trigger_code=trigger_code, mission_id=ident,
-            phase=phase)
+            phase=phase, root_cause=str(root_cause or '') or None)
 
     def _tick_stop(self):
         stop = self._stop
@@ -2084,7 +2107,7 @@ class StationController(Node):
                 failure_phase=(stop.get('failure_phase')
                                if stop['final_state'] == 'FAILED' else ''),
                 trigger_code=stop.get('trigger_code'),
-                stop_confirmed=True)
+                stop_confirmed=True, root_cause=stop.get('root_cause'))
         if stop['final_state'] == 'FAILED':
             self._last_failure = {
                 'mission_id': stop.get('ident'),
@@ -2093,6 +2116,7 @@ class StationController(Node):
                                   or stop.get('phase')),
                 'trigger_code': (stop.get('trigger_code')
                                  or stop['reason_code']),
+                'root_cause': stop.get('root_cause') or '',
                 'stop_confirmed': True,
                 'at': time.time(),
             }
@@ -2130,7 +2154,8 @@ class StationController(Node):
 
     def _write_mission_state(self, mission_id, state, message='',
                              reason_code='', phase='', failure_phase='',
-                             trigger_code='', stop_confirmed=None):
+                             trigger_code='', stop_confirmed=None,
+                             root_cause=None):
         if self.site_store is None or not mission_id:
             return
         try:
@@ -2140,7 +2165,8 @@ class StationController(Node):
                 phase=phase or None,
                 failure_phase=failure_phase or None,
                 trigger_code=trigger_code or None,
-                stop_confirmed=stop_confirmed)
+                stop_confirmed=stop_confirmed,
+                root_cause=root_cause or None)
         except TypeError as error:
             # An older store in the same process (tests, rollback image) does
             # not accept the attribution columns; keep the state write alive
@@ -3571,7 +3597,7 @@ class StationController(Node):
                     'RETREAT_REFERENCE_MISSING',
                     f'在 {mission.context.wait_timeout_s:.1f} s 内未能冻结'
                     f'交接视觉参考：[{cause}] {detail}',
-                    phase='WAIT_MARKER')
+                    phase='WAIT_MARKER', root_cause=cause)
             return
         if evaluation.get('can_start'):
             context = self._dock_runtime_context(mission)
@@ -3621,8 +3647,16 @@ class StationController(Node):
             return 'RETREAT_POSE_INVALID', '交接定位或精停运行时未就绪'
         # Missing camera data prevents detector launch. Report that primary
         # prerequisite instead of burying it under a missing retreat reference.
+        # Plan 112 S4: the rule lives in one helper shared with the mission
+        # departure check, so the two gates cannot drift apart.
         now = time.monotonic()
-        if (now - self.docking.camera_time > 2.
+        camera_check = getattr(self.docking, 'camera_readiness', None)
+        if camera_check is not None:
+            camera_ok, camera_code, camera_detail = camera_check()
+            if not camera_ok:
+                return (camera_code,
+                        f'{camera_detail}；请启动相机并等待内参更新')
+        elif (now - self.docking.camera_time > 2.
                 or not self.docking.camera.get('calibrated')):
             return ('CAMERA_NOT_READY',
                     '相机未启动、内参未就绪或已过期；请启动相机并等待内参更新')
@@ -3720,7 +3754,8 @@ class StationController(Node):
             self._fail_dock_mission(
                 self._dock_failure_code(result.get('code')),
                 result.get('message') or '精停运行已结束但未完成',
-                phase='DOCKING')
+                phase='DOCKING',
+                root_cause=result.get('reason') or result.get('code') or '')
 
     def _on_dock_run_success(self, result):
         """Called after the touchdown stop is confirmed (runtime callback)."""
@@ -3781,7 +3816,8 @@ class StationController(Node):
         self._fail_dock_mission(
             self._dock_failure_code(result.get('code')),
             result.get('message') or '精停未完成',
-            phase=mission.phase)
+            phase=mission.phase,
+            root_cause=result.get('reason') or result.get('code') or '')
 
     # -- plan 79: visual reverse experiment ----------------------------
     def _start_visual_retreat(self, mission, pose, odom):
@@ -4456,18 +4492,24 @@ class StationController(Node):
                            if mission.return_mode == 'visual_reverse' else None),
             phase='AT_DOCK')
 
-    def _fail_dock_mission(self, code, message, phase=''):
-        """Stop and write FAILED for the running dock mission (single path)."""
+    def _fail_dock_mission(self, code, message, phase='', root_cause=''):
+        """Stop and write FAILED for the running dock mission (single path).
+
+        ``root_cause`` keeps the actionable nested reason (plan 112 S1) next to
+        the outer task-level code; it is written to the mission row, the trace
+        event and the run record instead of living only inside the message text.
+        """
 
         code = self._dock_failure_code(code, 'DOCK_INTERNAL_ERROR')
+        root_cause = str(root_cause or '')
         mission = self.dock_mission
         if mission is not None and mission.failure is None:
-            mission.fail(code, message)
+            mission.fail(code, message, root_cause=root_cause or None)
         self._trace_event(
             'dock_mission_failed', mission_id=self.mission_id,
             node_id=(None if mission is None else mission.context.node_id),
             phase=phase or (None if mission is None else mission.phase),
-            code=code, message=message,
+            code=code, message=message, root_cause=root_cause or None,
             return_distance_m=(None if mission is None
                                else round(mission.retreat_distance
                                           if mission.return_mode == 'visual_reverse'
@@ -4486,7 +4528,8 @@ class StationController(Node):
         self.begin_stop(
             'mission', self.mission_id, 'FAILED', message,
             reason_code=code, phase=phase or 'DOCK_FAILED',
-            failure_phase=phase or 'DOCK_MISSION', trigger_code=code)
+            failure_phase=phase or 'DOCK_MISSION', trigger_code=code,
+            root_cause=root_cause)
 
 
     def _cancel_departure_update(self):

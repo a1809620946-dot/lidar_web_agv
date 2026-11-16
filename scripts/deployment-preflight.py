@@ -384,10 +384,7 @@ def build(archive, packages=None):
 
 
 def _archive_filter(info):
-    parts = PurePosixPath(info.name).parts
-    if any(part in implementation_id.EXCLUDED_DIRS for part in parts):
-        return None
-    if info.name.endswith(('.pyc', '.pyo')):
+    if implementation_id.is_excluded(info.name):
         return None
     return info
 
