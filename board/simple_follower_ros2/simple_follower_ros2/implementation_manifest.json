@@ -1,8 +1,8 @@
 {
   "schema": "s100.implementation/1",
-  "built_at": "2026-11-16T11:59:18+08:00",
-  "implementation_id": "impl-6a740c2443d00571",
-  "source_digest": "6a740c2443d00571e1f0f5ba37c11e0d772172a2d038f028fb761e798300ff5f",
+  "built_at": "2026-11-26T15:51:10+08:00",
+  "implementation_id": "impl-0b086b7ef1834514",
+  "source_digest": "0b086b7ef1834514f66a6e217375e1286780d2861bd24c9c36d6076eeb829043",
   "files": [
     {
       "path": "__init__.py",
@@ -41,8 +41,23 @@
     },
     {
       "path": "conveyor_control.py",
-      "sha256": "db74789356983d0bb24a38ecfd31e31994a1433b1d65dfbe5a4daa1278e0d23a",
-      "bytes": 11560
+      "sha256": "8e52d2439cd2554cc38577647ba50d2347067642be1318f534699352bef29d39",
+      "bytes": 17744
+    },
+    {
+      "path": "conveyor_hardware.py",
+      "sha256": "f396d75f24e046b633cf9b66597ac948a4e2430e82f37b01868c9cd0f65d18f5",
+      "bytes": 3513
+    },
+    {
+      "path": "conveyor_manual.py",
+      "sha256": "93ade773b3978f51426694f20d6ced2487f5d3f1d028d32ebc8feec94cead57c",
+      "bytes": 2801
+    },
+    {
+      "path": "conveyor_tasks.py",
+      "sha256": "ebd67a6abcd4f27247f70e280bca5b06a6e8c0d085a58696ed21053c3ac90b33",
+      "bytes": 6006
     },
     {
       "path": "cubic_capture.py",
@@ -56,8 +71,8 @@
     },
     {
       "path": "dock_mission.py",
-      "sha256": "55e8d7475353167b789b6fe710fe08ed984c3ad71a15016580f711545fd49547",
-      "bytes": 94380
+      "sha256": "20f1267dc4e47a4ca074304d41e214ff5a49c579db7293b0b5d6093cae65d908",
+      "bytes": 98504
     },
     {
       "path": "docking_controller.py",
@@ -66,8 +81,8 @@
     },
     {
       "path": "docking_debug.py",
-      "sha256": "8911f19055f0d12caa7dd139d56258209ab6140ef1749b682f6a4ddad16749d6",
-      "bytes": 89903
+      "sha256": "b13fd82805141386c7a4d2a300115336d18a08d10117183bb35bbab14c941aeb",
+      "bytes": 103029
     },
     {
       "path": "docking_geometry.py",
@@ -76,8 +91,8 @@
     },
     {
       "path": "docking_legacy_servo.py",
-      "sha256": "a01179735dbb1b17bfa1b2facaff7f7b3ce6eefb7a86f32c718d8f2200c70c54",
-      "bytes": 3618
+      "sha256": "c399858b5eaff5168bf9357d628b169f0ca5caf951d322baf370b054dd875ada",
+      "bytes": 3669
     },
     {
       "path": "docking_pose_control.py",
@@ -86,8 +101,8 @@
     },
     {
       "path": "docking_runtime.py",
-      "sha256": "ac77afc5cf530c03877c9304c67a9aceffbb2cffc79f3728082245a04d510248",
-      "bytes": 79143
+      "sha256": "1932045f5894da41c07e1a5c090dd5a852c92e32a2cb4a5bc658774af4e7e07f",
+      "bytes": 86140
     },
     {
       "path": "drift_probe.py",
@@ -116,8 +131,8 @@
     },
     {
       "path": "io_control_tui.py",
-      "sha256": "5ac599ca821c246c4296760dc423d78b8d2dc535c19d39126c2b0521458a0370",
-      "bytes": 11547
+      "sha256": "8f5006011ea995037871b0bf19a7283c8de3c28e12d31961d90f6921e9bc9b7f",
+      "bytes": 13637
     },
     {
       "path": "laserTracker.py",
@@ -181,8 +196,8 @@
     },
     {
       "path": "ordinary_arrival.py",
-      "sha256": "5a9f6fdc5ac3fd79480d3eee864877baf5916bed0a642d361cc5bd04498aa642",
-      "bytes": 83623
+      "sha256": "58dfec03981f025790294f2ed6ede7362693e22972e7e7efcd9a2caf8e87c82d",
+      "bytes": 84367
     },
     {
       "path": "path_guidance.py",
@@ -231,8 +246,8 @@
     },
     {
       "path": "station_demo.py",
-      "sha256": "d8f416e380c82936fd3d677f75bd8c72b6e6fcf3b306676feb78217f4071649b",
-      "bytes": 261945
+      "sha256": "0c23f0bcc0930dd8cf064d1b4c1f339f31bcd8a56302369faa317ef9ece3683c",
+      "bytes": 281034
     },
     {
       "path": "station_teach.py",
@@ -246,8 +261,8 @@
     },
     {
       "path": "station_web.py",
-      "sha256": "5778695c1b1e9f458dd4b039544f08239d5d1c23037fe2cd61cb1ab8930a21dd",
-      "bytes": 15403
+      "sha256": "3bd698eb54826dee8db43b958ebc1a335a6b5353e8c5ff546d69253e59114fed",
+      "bytes": 18405
     },
     {
       "path": "teleop.py",
@@ -261,8 +276,8 @@
     },
     {
       "path": "topology.py",
-      "sha256": "79de5af96f092c7806f474dd8603b56dd1172fab57b9ddebd8b51703776a8470",
-      "bytes": 39084
+      "sha256": "6df2cdb4ded637423d3de121f95e824e6c3df4ce95e900f8a57ed5f390e65534",
+      "bytes": 41103
     },
     {
       "path": "visualFollower.py",
@@ -301,8 +316,8 @@
     },
     {
       "path": "web/app.js",
-      "sha256": "bd808bae40567c83c2de585fc7e8ba9b19014f7216d49771ba0f31f15d41a64f",
-      "bytes": 19504
+      "sha256": "61c147d73d7b40d77d0e84ed660fc22200e3cfed3982dc77547b99657858ce13",
+      "bytes": 20679
     },
     {
       "path": "web/assets/WHEELTEC.pgm",
@@ -351,18 +366,18 @@
     },
     {
       "path": "web/auth.js",
-      "sha256": "ae3f51f20e8572df055365b46874abcaa339eb9dc09481afa11e75824214a889",
-      "bytes": 3825
+      "sha256": "f8b685ab804a74cab2e395a91379f375e3f76baff2b1c353d88a291bd899c07d",
+      "bytes": 4033
     },
     {
       "path": "web/docking.css",
-      "sha256": "0038c177a490f8c742bb54b78ec46d2e3cb3f52ea509d4c561cd7f1d0d8c2ebc",
-      "bytes": 7001
+      "sha256": "4652a26c93ca0c83a1d3525826c43efa63d28cb75135336128d240dd5c0a69c8",
+      "bytes": 12558
     },
     {
       "path": "web/docking.js",
-      "sha256": "20ab1ae5ce6db95717de062a7dbc104229a4b5ff9b0aa3ff14bc2420fa4df15b",
-      "bytes": 39015
+      "sha256": "f678b1a77815ce1c81e0b2e0eb015baeb0bd85be8df02cfb486017f9b18831ce",
+      "bytes": 67679
     },
     {
       "path": "web/geometry.js",
@@ -371,8 +386,8 @@
     },
     {
       "path": "web/index.html",
-      "sha256": "a1fcb0a9bac4c389218ccca67293f71c2ac20eba183cb325efe5b36e3131145d",
-      "bytes": 12946
+      "sha256": "a7701fee9a61f8604dc16b7561ee152378bb8fdeec8419c78d3a666071b5c31d",
+      "bytes": 12984
     },
     {
       "path": "web/live.js",
@@ -411,13 +426,13 @@
     },
     {
       "path": "web/workbench.css",
-      "sha256": "bd43a916356e6d2c38083a24011e22ec5fde3fc2c57f9fb543d98a09f745dfc6",
-      "bytes": 12761
+      "sha256": "d02652020ac68a6a38e161e6a8e23c89d79ebe0380ef07f2174fd81798676e1c",
+      "bytes": 13337
     },
     {
       "path": "web/workbench.js",
-      "sha256": "220bd08e5eff2d652b6e92a524eb473467bd78a1fffcd3bde1ef85b67e2d6966",
-      "bytes": 157308
+      "sha256": "aaa873a96f3071a292ca717a18f9f25e26ac6a79253b990dd1e5b7ba99485247",
+      "bytes": 175510
     },
     {
       "path": "web_backend/__init__.py",
@@ -426,8 +441,8 @@
     },
     {
       "path": "web_backend/app.py",
-      "sha256": "8dac126b08a5026299051d447e457f7e7cb4c4e8829ddd60820cffb7c40a8861",
-      "bytes": 61462
+      "sha256": "5ba5f35cdf435390962c3e2491b5eaebf61010367e6b1446c5db09987330a2ce",
+      "bytes": 66691
     },
     {
       "path": "web_backend/camera.py",
@@ -436,13 +451,18 @@
     },
     {
       "path": "web_backend/commands.py",
-      "sha256": "db4264b65d3cabe7472af2448b25db33d61432092d9aa9e79189d55abe296e5c",
-      "bytes": 7648
+      "sha256": "2a06a4f1d8dc455a53091ecfedd676f7610a86cfd20ae05233799e28e1d071a6",
+      "bytes": 10325
     },
     {
       "path": "web_backend/control.py",
       "sha256": "1efcae77823770c29f79fb8aea9973c8fa578aaf8e9689ea5c4751b9a7287ad6",
       "bytes": 9578
+    },
+    {
+      "path": "web_backend/conveyor_api.py",
+      "sha256": "d36100e79533839adf3b44aeb58f26310e41f3983c74ff951e41b4c5571254c4",
+      "bytes": 6025
     },
     {
       "path": "web_backend/diagnostics.py",
@@ -451,8 +471,8 @@
     },
     {
       "path": "web_backend/docking_api.py",
-      "sha256": "ed9d3b204fe67e3f2e16f72ceadf4183a7f30a51ad8c223e55c95c2ea31c31e1",
-      "bytes": 9688
+      "sha256": "a832901a7b8bfe9b49c0fa96dcce0d64b038d7f1dbe33fc295f1e5b73734175a",
+      "bytes": 11366
     },
     {
       "path": "web_backend/lifecycle.py",
@@ -476,13 +496,13 @@
     },
     {
       "path": "web_backend/security.py",
-      "sha256": "432d71ce45378bccfe6309940a4970093725b2364a81b3026c3383d3a1a0be86",
-      "bytes": 9674
+      "sha256": "4da013920dd1e1e9c191a373c18c10b6a97889b3335090dab9ef4bd5b46478db",
+      "bytes": 10016
     },
     {
       "path": "web_backend/site_service.py",
-      "sha256": "b7e57cdfcb244d7a69a648e327eb14362ae3a82896888ba324eb368edf56d3be",
-      "bytes": 81668
+      "sha256": "f4d3fce98b930d80eb269e40b670fdf310a99c87e2b6a9493f35ed5bbb50dee7",
+      "bytes": 83731
     },
     {
       "path": "web_backend/state.py",
@@ -501,9 +521,7 @@
     }
   ],
   "git": {
-    "head": "af2a041f69c05b3eef8af8d7f2b031911b402706",
-    "branch": "lidar_web",
-    "available": true
+    "available": false
   },
   "note": "generated from the runtime sources themselves; this manifest is excluded from its own digest"
 }

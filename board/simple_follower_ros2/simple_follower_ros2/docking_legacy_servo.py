@@ -43,7 +43,7 @@ def _wrap_deg(value):
     return (value + 180.) % 360. - 180.
 
 
-def approach(config, distance, lateral, yaw):
+def approach(config, distance, lateral, yaw, *, require_entry_yaw=True):
     """Return (phase, forward m/s, turn rad/s); never rotate at standstill.
 
     This is the schema-1 lateral servo with configurable admission, a near-end
@@ -68,7 +68,7 @@ def approach(config, distance, lateral, yaw):
     if dz <= config['distance_tolerance']:
         return 'alignment_required', 0., 0.
     if (abs(dx) > config['entry_max_lateral']
-            or abs(dyaw) > config['entry_max_yaw_deg']
+            or (require_entry_yaw and abs(dyaw) > config['entry_max_yaw_deg'])
             or geometry.range_of(distance, lateral)
             > config['entry_max_range']):
         return 'outside_entry', 0., 0.

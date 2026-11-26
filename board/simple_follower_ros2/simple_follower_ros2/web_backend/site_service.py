@@ -18,7 +18,10 @@ import yaml
 
 from simple_follower_ros2 import implementation_id as runtime_identity
 from simple_follower_ros2.data_store import Conflict, NotFound
-from simple_follower_ros2.docking_debug import FIELDS as DOCKING_FIELDS
+from simple_follower_ros2.docking_debug import (
+    DEFAULTS as DOCKING_DEFAULTS, FIELDS as DOCKING_FIELDS, FORWARD_STRATEGY,
+    LINE_FIELDS, LINE_STRATEGY,
+)
 from simple_follower_ros2.docking_geometry import target_from_gap
 from simple_follower_ros2.map_data import MAP_ID_PATTERN, read_pgm
 from simple_follower_ros2.motion_supervisor import (
@@ -489,6 +492,7 @@ class SiteService:
                 handover_yaw=node.docking.handover_yaw,
                 wait_timeout_s=node.docking.wait_timeout_s,
                 return_policy=node.docking.return_policy.to_dict(),
+                forward_strategy=node.docking.forward_strategy,
                 implementation_id=runtime_identity.implementation_id(),
                 now=time.time())
         except DockMissionError as error:
@@ -515,7 +519,7 @@ class SiteService:
             blockers.append({
                 'code': 'DOCK_RETURN_MODE_INVALID',
                 'message': '返航方式只能是 ' + ' 或 '.join(DOCK_RETURN_MODES)})
-        if (dock is not None
+        if (dock is not None and dock.forward_strategy != LINE_STRATEGY
                 and dock.return_policy.mode == 'visual_reverse_experiment'):
             if dock.return_policy.scene != 'lab_clear_corridor':
                 blockers.append({
@@ -549,9 +553,9 @@ class SiteService:
                         'code': 'DOCK_PROFILE_NODE_MISMATCH',
                         'message': '绑定的精停配置属于其它码头'})
                 if (int(profile.get('source_revision') or 0)
-                        != int(snapshot.get('revision') or 0)
+                        != int(snapshot.get('profile_revision', snapshot.get('revision')) or 0)
                         or str(profile.get('source_hash') or '')
-                        != str(snapshot.get('config_hash') or '')):
+                        != str(snapshot.get('profile_hash', snapshot.get('config_hash')) or '')):
                     blockers.append({
                         'code': 'DOCK_PROFILE_STALE',
                         'message': '精停参数在绑定后已修改：请重新绑定当前已保存配置'})
@@ -567,7 +571,7 @@ class SiteService:
                     blockers.append({
                         'code': 'DOCK_CONFIG_INVALID',
                         'message': '绑定的精停配置缺少标签 ID／边长，请重新绑定'})
-                missing = sorted(set(DOCKING_FIELDS) - set(params))
+                missing = sorted(set(DOCKING_FIELDS) - set(params) - {'v2_return_speed'})
                 if missing:
                     blockers.append({
                         'code': 'DOCK_CONFIG_INVALID',
@@ -595,6 +599,15 @@ class SiteService:
                 blockers = blockers + [{
                     'code': error.code,
                     'message': str(error)}]
+        line_return = dock is not None and dock.forward_strategy == LINE_STRATEGY
+        return_policy = None if dock is None else dock.return_policy.to_dict()
+        if line_return:
+            return_policy.update(
+                mode=LINE_STRATEGY, scene=None, rotation_policy=None,
+                turn_yaw=None, speed_m_s=(profile or {}).get('params', {}).get(
+                    'v2_return_speed', DOCKING_DEFAULTS['v2_return_speed']))
+        experimental_return = bool(
+            return_policy and return_policy['mode'] == 'visual_reverse_experiment')
         return {
             'node_id': node.id,
             'kind': node.kind,
@@ -608,35 +621,27 @@ class SiteService:
                 'marker_size': (profile.get('params') or {}).get('marker_size'),
             }),
             'handover_yaw': None if dock is None else dock.handover_yaw,
+            'forward_strategy': FORWARD_STRATEGY if dock is None else dock.forward_strategy,
             'handover_yaw_deg': (None if dock is None
                                  or dock.handover_yaw is None
                                  else round(math.degrees(dock.handover_yaw), 3)),
             'wait_timeout_s': None if dock is None else dock.wait_timeout_s,
-            'return': None if dock is None else dock.return_policy.to_dict(),
-            'return_mode': None if dock is None else dock.return_policy.mode,
-            'experimental_return': bool(
-                dock is not None
-                and dock.return_policy.mode == 'visual_reverse_experiment'),
-            # Plan 79 §7.1: the experiment must never read as "rear clear".
-            'rear_observation_available': (
-                False if dock is not None
-                and dock.return_policy.mode == 'visual_reverse_experiment'
-                else None),
-            'rear_policy': (
-                'lab_clear_corridor' if dock is not None
-                and dock.return_policy.mode == 'visual_reverse_experiment'
-                else None),
-            'rotation_policy': (None if dock is None
-                                else dock.return_policy.rotation_policy),
-            'turn_yaw': None if dock is None else dock.return_policy.turn_yaw,
+            'return': return_policy,
+            'return_mode': return_policy and return_policy['mode'],
+            'experimental_return': experimental_return,
+            'rear_observation_available': False if experimental_return else None,
+            'rear_policy': ('lidar' if line_return else
+                            'lab_clear_corridor' if experimental_return else None),
+            'rotation_policy': return_policy and return_policy['rotation_policy'],
+            'turn_yaw': return_policy and return_policy['turn_yaw'],
             'turn_yaw_deg': (
-                None if dock is None or dock.return_policy.turn_yaw is None
-                else round(math.degrees(dock.return_policy.turn_yaw), 3)),
+                None if return_policy is None or return_policy['turn_yaw'] is None
+                else round(math.degrees(return_policy['turn_yaw']), 3)),
             'mode_notice': (
+                'V2 沿交接轴线倒车，使用后方雷达保护'
+                if line_return else
                 '视觉倒退实验模式，后方不探测；退出通道须由现场保持空闲'
-                if dock is not None
-                and dock.return_policy.mode == 'visual_reverse_experiment'
-                else None),
+                if experimental_return else None),
             'snapshot_hash': snapshot_hash,
             'snapshot_ready': dock_snapshot_value is not None,
             'current_settings': {
@@ -685,6 +690,11 @@ class SiteService:
                     f'码头 {node.id} 的 NAV_DOCK 任务正在执行或等待启动，'
                     '拒绝修改绑定', 409, 'DOCK_MISSION_ACTIVE')
         snapshot = self.docking_settings.snapshot()
+        previous = node.docking
+        strategy = payload.get(
+            'forward_strategy', previous.forward_strategy if previous else FORWARD_STRATEGY)
+        if strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
+            raise ApiError('未知精停策略', 422, 'DOCK_CONFIG_INVALID')
         if snapshot.get('error') or snapshot.get('review'):
             raise ApiError(
                 '已保存的精停参数需要人工复核后重新保存，不能绑定', 409,
@@ -720,12 +730,14 @@ class SiteService:
         if isinstance(base, bool) or not isinstance(base, int):
             raise ApiError('base_graph_revision 必须是整数', 422,
                            'invalid_base_revision')
+        params = dict(snapshot.get('config') or {})
+        if strategy == LINE_STRATEGY and not LINE_FIELDS.issubset(params):
+            raise ApiError('当前精停配置缺少 V2 动力参数', 422, 'DOCK_CONFIG_INVALID')
         profile = self.store.save_dock_profile(
-            node.id, snapshot.get('config') or {}, calibration,
-            int(snapshot.get('revision') or 0),
-            str(snapshot.get('config_hash') or ''),
+            node.id, params, calibration,
+            int(snapshot.get('profile_revision', snapshot.get('revision')) or 0),
+            str(snapshot.get('profile_hash', snapshot.get('config_hash')) or ''),
             target_z=target_z, actor=actor)
-        previous = node.docking
         updated = replace(node, docking=DockConfig(
             profile_id=profile['id'],
             profile_revision=profile['revision'],
@@ -734,7 +746,8 @@ class SiteService:
             wait_timeout_s=(10.0 if previous is None
                             else previous.wait_timeout_s),
             return_policy=(DockReturn() if previous is None
-                           else previous.return_policy)))
+                           else previous.return_policy),
+            forward_strategy=strategy))
         new_graph = replace(
             graph,
             nodes=tuple(updated if item.id == node.id else item
@@ -1137,6 +1150,8 @@ class SiteService:
             'preview_route_hash': preview_hash,
             'preview_dock_hash': dock_hash,
         }
+        if payload.get('ordered_node_ids') is not None:
+            payload_id['ordered_node_ids'] = payload['ordered_node_ids']
         encoded = json.dumps(payload_id, sort_keys=True,
                              separators=(',', ':')).encode('utf-8')
         return hashlib.sha256(encoded).hexdigest()
@@ -1234,7 +1249,8 @@ class SiteService:
                     execution_profile=policies['execution_profile'],
                     implementation_id=(runtime_identity.implementation_id()
                                        if is_v2 else None),
-                    allow_test_evidence=self.allow_test_evidence)
+                    allow_test_evidence=self.allow_test_evidence,
+                    ordered_node_ids=payload.get('ordered_node_ids'))
             except OrdinaryStopError as error:
                 raise ApiError(error.message, 409, error.code) from error
             except TopologyError as error:
@@ -1248,11 +1264,13 @@ class SiteService:
                 compiled = compile_route(
                     graph, start, goal, active['id'], active['revision'],
                     pilot_version=pilot_version,
-                    execution_profile=policies['execution_profile'])
+                    execution_profile=policies['execution_profile'],
+                    ordered_node_ids=payload.get('ordered_node_ids'))
             except TopologyError as error:
                 raise ApiError(str(error), 409, 'route_unreachable') from error
 
         grid = self.store.read_grid(active['id'], active['revision'])
+        spin_radius = None
         if config is not None and policy:
             measurements = getattr(config, 'measurements', None)
             if measurements:
@@ -1261,6 +1279,8 @@ class SiteService:
                 # radius than the site recorded.
                 robot_radius = float(measurements.get('robot_radius_m'))
                 margin = float(measurements.get('clearance_margin_m'))
+                if config.allow_graph_stops:
+                    spin_radius = float(measurements['spin_envelope_radius_m'])
             else:
                 robot_radius = config.robot_radius_m
                 margin = config.clearance_margin_m
@@ -1278,7 +1298,7 @@ class SiteService:
         try:
             validate_route_geometry(
                 grid, compiled, robot_radius=robot_radius,
-                clearance_margin=margin)
+                clearance_margin=margin, spin_radius=spin_radius)
             safe = True
             errors = []
         except (TopologyError, ValueError) as error:
@@ -1355,6 +1375,7 @@ class SiteService:
             'effective_control': dict(getattr(config, 'effective', {}) or {}),
             'control_binding': dict(getattr(config, 'control_binding', {}) or {}),
             'permissions': {
+                'allow_graph_stops': bool(getattr(config, 'allow_graph_stops', False)),
                 'ordinary_node_ids': list(getattr(
                     config, 'ordinary_node_ids', ()) or ()),
                 'spin_node_ids': list(getattr(
@@ -1388,6 +1409,7 @@ class SiteService:
                                   else profile['execution_profile']),
             'preview_route_hash': preview_hash,
             'preview_dock_hash': dock_hash,
+            'ordered_node_ids': payload.get('ordered_node_ids'),
         }
 
     def _mission_matches_request(self, mission, identity):
@@ -1400,6 +1422,8 @@ class SiteService:
                 and mission.get('kind') == identity['kind']
                 and route.get('execution_profile')
                 == identity['execution_profile']
+                and (identity['ordered_node_ids'] is None
+                     or route.get('node_ids') == identity['ordered_node_ids'])
                 and (not identity['preview_route_hash']
                      or mission.get('route_hash')
                      == identity['preview_route_hash'])
@@ -1436,6 +1460,8 @@ class SiteService:
         preview_hash = payload.get('preview_route_hash')
         preview_hash = (str(preview_hash)
                         if preview_hash not in (None, '') else None)
+        if payload.get('ordered_node_ids') is not None and not preview_hash:
+            raise ApiError('自定义路线请先预览', 409, FAIL_PREVIEW_STALE)
         dock_preview_hash = payload.get('preview_dock_hash')
         dock_preview_hash = (str(dock_preview_hash)
                              if dock_preview_hash not in (None, '')
@@ -1468,13 +1494,13 @@ class SiteService:
                 + '; '.join(plan['errors']), 409, 'route_unsafe')
         compiled = prepared['compiled']
         is_v2 = compiled.arrival_policy == POLICY_INCOMING_HEADING_V2
-        if is_v2:
+        if is_v2 or payload.get('ordered_node_ids') is not None:
             # Plan section 3.2: a new-profile mission must be created from a
             # preview the operator actually saw.  "Compile again and hope" is
             # exactly how the old page kept executing V2 while claiming V2-stop.
             if not preview_hash:
                 raise ApiError(
-                    '新建 V2 任务必须携带 preview_route_hash（请先预览路线）',
+                    '新建 V2 或自定义路线任务必须携带 preview_route_hash（请先预览路线）',
                     409, FAIL_PREVIEW_STALE)
             if preview_hash != compiled.route_hash:
                 raise ApiError(

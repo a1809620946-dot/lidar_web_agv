@@ -106,6 +106,13 @@ from simple_follower_ros2.ordinary_arrival import (
     validate_snapshot,
 )
 from simple_follower_ros2.line_capture_pilot import LineCapturePilot
+from simple_follower_ros2.conveyor_control import (
+    ChassisMotionGuard, ConveyorOperationLog, InterlockedOutputs, WorkPermit,
+)
+from simple_follower_ros2.conveyor_manual import parse_manual_payload
+from simple_follower_ros2.conveyor_tasks import (
+    ConveyorTaskRunner, ConveyorTaskStore,
+)
 from simple_follower_ros2.waypoint_pilot import (
     ROUTE_NAME_PATTERN,
     PilotState,
@@ -117,6 +124,7 @@ from simple_follower_ros2.waypoint_pilot import (
     route_data_from_payload,
     scan_has_obstacle,
 )
+from simple_follower_ros2.web_backend.commands import Command
 from simple_follower_ros2.web_backend.lifecycle import GenerationCounter
 
 
@@ -255,6 +263,7 @@ ACTIVE_MOTION_STATES = ('PREPARING', 'COARSE', 'FINE', 'CANCELING',
                         # no second task can start and the idle health probe
                         # does not run twice per tick.
                         'DOCK_ALIGN', 'DOCK_WAIT', 'DOCKING', 'RETURN',
+                        'CONVEYOR_TASK',
                         # Plan 79: the visual experiment return and its optional
                         # handover-area turn are part of the same active slot.
                         'RETREAT_VISUAL', 'RETURN_TURN')
@@ -467,6 +476,25 @@ class StationController(Node):
         self.last_message = '控制器就绪'
         self.web_teleop_manager = None
         self.web_teleop_output = None
+        self.conveyor_guard = ChassisMotionGuard(
+            clock=lambda: time.monotonic())
+        self.conveyor_outputs = None
+        self._task_failed = False
+        self.conveyor_unavailable_reason = ''
+        self.conveyor_work_permit = WorkPermit(ttl_s=610.0)
+        self.conveyor_runner = None
+        self.conveyor_store = ConveyorTaskStore()
+        #: Manual pulses are answered with a ``202`` when queued, so the real
+        #: verdict has to be lookup-able by operation id for the page.
+        self.conveyor_operations = ConveyorOperationLog(
+            clock=lambda: time.monotonic())
+        self._conveyor_manual_operation = None
+        self._conveyor_manual_seq = 0
+        self._dock_conveyor_task = {'schema': 's100.conveyor-task/1', 'steps': []}
+        self._conveyor_manual_deadline = None
+        self._lamp_test = None
+        self._conveyor_guard_wait_until = None
+        self._conveyor_return_context = None
         self.route = None
         self.pilot = None
         self.route_name = None
@@ -661,6 +689,28 @@ class StationController(Node):
 
         self.command_bus = command_bus
 
+    def configure_conveyor(self, write_output=None, store=None,
+                           unavailable_reason=''):
+        """Attach the GPIO owner; unavailable hardware leaves web control read-only.
+
+        ``unavailable_reason`` lets the composition root explain *why* the belt
+        is unbound (e.g. a static deployment deliberately disabled GPIO) without
+        the controller having to guess, and without binding any pin.
+        """
+
+        if store is not None:
+            self.conveyor_store = store
+        self.conveyor_unavailable_reason = str(unavailable_reason or '')
+        if write_output is None:
+            return False
+        self.conveyor_outputs = InterlockedOutputs(
+            write_output, outputs_permitted=self.conveyor_guard.permitted,
+            work_permit=self.conveyor_work_permit)
+        self.conveyor_runner = ConveyorTaskRunner(
+            self.conveyor_outputs, self.conveyor_work_permit,
+            clock=lambda: time.monotonic())
+        return True
+
     def configure_site_store(self, site_store):
         """Attach the read-only/write-through mission data store."""
 
@@ -740,11 +790,16 @@ class StationController(Node):
                 self._info(f'状态: {self.state}')
 
     def _next_command_batch(self, normal_limit=None):
+        """Return this tick's commands, preserving the bus operation ids.
+
+        The HTTP layer answers ``202`` with an ``operation_id``; the conveyor
+        verdict must be filed under that same id, so the batch is handed over as
+        ``Command`` records instead of bare ``(action, value)`` tuples.  The
+        legacy keyboard queue has no id and gets an empty one.
+        """
+
         if self.command_bus is not None:
-            return [
-                (item.action, item.value)
-                for item in self.command_bus.drain(normal_limit)
-            ]
+            return list(self.command_bus.drain(normal_limit))
         if normal_limit == 0:
             return []
         limit = (LEGACY_COMMAND_TICK_LIMIT if normal_limit is None
@@ -752,13 +807,17 @@ class StationController(Node):
         batch = []
         for _index in range(limit):
             try:
-                batch.append(self.command_queue.get_nowait())
+                action, value = self.command_queue.get_nowait()
             except queue.Empty:
                 break
+            batch.append(Command(action=str(action), value=value,
+                                 operation_id='', high_priority=False,
+                                 accepted_at=0.0))
         return batch
 
     def _process_commands(self, normal_limit=None):
-        for action, value in self._next_command_batch(normal_limit):
+        for command in self._next_command_batch(normal_limit):
+            action, value = command.action, command.value
             if action.startswith('docking_') and getattr(self, 'docking', None):
                 try:
                     self.docking.command(action, value)
@@ -772,6 +831,15 @@ class StationController(Node):
                 self.start_nav(value)
             elif action == 'route':
                 self.start_route(value)
+            elif action == 'mission':
+                self.start_mission(value)
+            elif action == 'conveyor_manual':
+                self._manual_conveyor(value, command.operation_id)
+            elif action == 'conveyor_lamp_test':
+                if self.lamp_test_available():
+                    self._lamp_test = (value, time.monotonic() + 2.0)
+            elif action == 'conveyor_stop':
+                self._stop_conveyor_command(command.operation_id)
             elif action == 'fine':
                 # P3: the legacy top-bar entry is retired.  The docking debug
                 # page and NAV_DOCK drive the same runtime with their own
@@ -801,8 +869,6 @@ class StationController(Node):
                 self.emergency_stop()
             elif action == 'reset_estop':
                 self.reset_emergency_stop()
-            elif action == 'mission':
-                self.start_mission(value)
             elif action == 'initial_pose':
                 self.set_initial_pose(value)
             elif action == 'save_map':
@@ -868,9 +934,9 @@ class StationController(Node):
             lambda future, token=generation: self._goal_cb(future, token))
         return True
 
-    def _lookup_pose(self, timeout=0.0):
+    def _lookup_pose(self, timeout=0.0, *, frame='map'):
         transform = self.tf_buffer.lookup_transform(
-            'map', 'base_footprint', Time(),
+            frame, 'base_footprint', Time(),
             timeout=Duration(seconds=timeout))
         translation = transform.transform.translation
         rotation = transform.transform.rotation
@@ -1241,6 +1307,8 @@ class StationController(Node):
         }
         self.state = 'PREPARING'
         self.imu_bridge.begin_freeze()
+        if mission_id:
+            self._task_failed = False
         if mission_id and self.site_store is not None:
             try:
                 self.site_store.update_mission_state(
@@ -1450,6 +1518,8 @@ class StationController(Node):
     def _set_pending_mission_state(self, pending, state, message,
                                    reason_code='', phase=''):
         mission_id = pending.get('mission_id')
+        if mission_id:
+            self._task_failed = state == 'FAILED'
         if not mission_id or self.site_store is None:
             return
         try:
@@ -1508,6 +1578,9 @@ class StationController(Node):
         self._odom_vy = float(twist.linear.y)
         self._odom_wz = float(twist.angular.z)
         now_mono = time.monotonic()
+        if self.conveyor_outputs is not None:
+            self.conveyor_guard.observe_odometry(
+                self._odom_vx, self._odom_vy, self._odom_wz, now_mono)
         self._odom_mono = now_mono
         stamp = (float(message.header.stamp.sec)
                  + float(message.header.stamp.nanosec) / 1e9)
@@ -1683,6 +1756,10 @@ class StationController(Node):
             self._warn('拒绝非有限速度指令')
             self._publish_zero()
             return False
+        if self.conveyor_outputs is not None:
+            self.conveyor_guard.observe_command(
+                float(twist.linear.x), float(twist.linear.y),
+                float(twist.angular.z))
         self.cmd_pub.publish(twist)
         return True
 
@@ -1731,8 +1808,13 @@ class StationController(Node):
             elif self._policy_conflict_reported:
                 self._policy_conflict_reported = False
                 self._info('策略发布者冲突已解除')
+        request_id = (self.imu_bridge.request_id
+                      if self.imu_bridge.mode == 'CALIBRATING' else '')
         policy = self.imu_bridge.next_policy(
             self._motion_state_name(), parked=self._park_learning_ready())
+        if request_id and not policy.allow_calibrate:
+            self._release_calibration_activity(request_id)
+            self._warn(self.imu_bridge.message)
         message = String()
         message.data = policy.to_json()
         self.policy_pub.publish(message)
@@ -1822,13 +1904,17 @@ class StationController(Node):
             self._warn(message)
         self._release_calibration_activity()
 
-    def _release_calibration_activity(self):
+    def _release_calibration_activity(self, request_id=None):
         if self.site_store is None:
             return
         try:
-            self.site_store.release_activity(reason='calibration_finished')
-        except Exception:
-            pass
+            activity = self.site_store.active_activity()
+            if activity and activity['kind'] == 'calibration':
+                if request_id is None or activity['ident'] == request_id:
+                    self.site_store.release_activity(
+                        activity['ident'], reason='calibration_finished')
+        except Exception as error:
+            self._warn(f'释放校准占用失败: {error}')
 
     def policy_ack_cb(self, message):
         try:
@@ -1843,6 +1929,9 @@ class StationController(Node):
             return False, '急停锁定中，不能校准'
         if self.state not in ('IDLE', 'DOCKED'):
             return False, f'当前状态为 {self.state}，不能校准'
+        if (not self.imu_calibrate_client.service_is_ready()
+                or not self.imu_bridge.ack_fresh()):
+            return False, 'IMU 去偏节点未就绪，无法校准'
         ok, message, request_id = self.imu_bridge.request_calibration()
         if not ok:
             return False, message
@@ -1921,6 +2010,10 @@ class StationController(Node):
         row schema must not contain a second ``kind``.
         """
 
+        if self.conveyor_runner is not None and self.conveyor_runner.active:
+            self.conveyor_runner.cancel('底盘任务进入停车流程')
+            self._conveyor_return_context = None
+        self._stop_manual_conveyor('底盘任务进入停车流程')
         now = time.monotonic()
         self._stop = {
             'kind': kind,
@@ -2156,6 +2249,8 @@ class StationController(Node):
                              reason_code='', phase='', failure_phase='',
                              trigger_code='', stop_confirmed=None,
                              root_cause=None):
+        if mission_id:
+            self._task_failed = state == 'FAILED'
         if self.site_store is None or not mission_id:
             return
         try:
@@ -2365,6 +2460,7 @@ class StationController(Node):
         return False
 
     def start_mission(self, mission_id):
+        self._dock_conveyor_task = {'schema': 's100.conveyor-task/1', 'steps': []}
         if self.estop_active:
             return self._reject_mission(
                 mission_id, '急停锁定中，任务未启动', 'ESTOP')
@@ -2485,6 +2581,17 @@ class StationController(Node):
                     mission_id, f'码头任务快照无效: {error}',
                     'DOCK_SNAPSHOT_INVALID')
 
+        try:
+            conveyor_snapshot = (self.conveyor_store.load()
+                                 if mission.get('kind') == 'NAV_DOCK'
+                                 else {'schema': 's100.conveyor-task/1',
+                                       'steps': []})
+        except (OSError, ValueError, TypeError) as error:
+            return self._reject_mission(
+                mission_id, f'传送带任务配置无效: {error}',
+                'DOCK_SNAPSHOT_INVALID')
+        self._dock_conveyor_task = conveyor_snapshot
+
         self._queue_start(
             'mission', route, mission_id=str(mission_id),
             mission_kind=mission.get('kind'),
@@ -2591,12 +2698,12 @@ class StationController(Node):
         # operator which node lost its clearance.
         if node_id is not None:
             if phase in ('DEPARTURE_ALIGN', 'YAW_CORRECT'):
-                if node_id not in config.spin_node_ids:
+                if not config.allows_spin_node(node_id):
                     return (f'节点 {node_id} 的原地转动许可已被撤销，'
                             '立即停止旋转', FAIL_TURN_NOT_ALLOWED)
             elif phase in ('VERIFY_STOP', 'NODE_HOLD'):
-                if (node_id not in config.ordinary_node_ids
-                        or node_id not in config.spin_node_ids):
+                if (not config.allows_ordinary_node(node_id)
+                        or not config.allows_spin_node(node_id)):
                     return (f'节点 {node_id} 的停车许可已被撤销，'
                             '撤销本轮到站资格', FAIL_TURN_NOT_ALLOWED)
         frozen = (getattr(self, 'arrival_config', None) or {}).get('config_hash')
@@ -3300,14 +3407,22 @@ class StationController(Node):
                 f'{HANDOVER_TOLERANCE_M:.2f} m），未进入精停',
                 phase='DOCK_GATE_ALIGN')
             return
+        try:
+            mission = DockMission(snapshot, mission_id=self.mission_id)
+            mission.begin_align(
+                (pose.x, pose.y, pose.yaw),
+                (odom['x'], odom['y'], odom['yaw']), time.monotonic())
+        except (DockMissionError, TypeError, ValueError) as error:
+            self._fail_dock_mission(
+                'DOCK_CONFIG_INVALID', f'码头快照无法执行: {error}',
+                phase='DOCK_GATE_ALIGN')
+            return
         # Plan 70 §7.4 / plan 72 F2: the return must be provably executable
         # *before* the vehicle drives into the workbench.  Plan 79 changes the
         # admission for the experiment mode only: the corridor is cleared by the
         # field procedure, so a rear sweep is not a precondition -- but the
         # absence of rear observation is recorded as a fact, never as "clear".
-        snapshot_mode = str(
-            (snapshot.get('return') or {}).get('mode') or '')
-        if snapshot_mode == 'visual_reverse_experiment':
+        if mission.context.experimental_return:
             self._trace_event(
                 'dock_visual_precheck', mission_id=self.mission_id,
                 node_id=snapshot.get('node_id'),
@@ -3340,7 +3455,7 @@ class StationController(Node):
                 note='记录事实，不作为本模式阻断条件')
         else:
             rear_ok, rear_code, rear_message, rear_evidence = \
-                self._dock_return_precheck()
+                self._dock_return_precheck(mission.context)
             self._trace_event(
                 'dock_return_precheck', mission_id=self.mission_id,
                 node_id=snapshot.get('node_id'), ok=bool(rear_ok),
@@ -3351,16 +3466,6 @@ class StationController(Node):
                     rear_code or 'RETURN_OBSERVATION_INVALID', rear_message,
                     phase='DOCK_GATE_ALIGN')
                 return
-        try:
-            mission = DockMission(snapshot, mission_id=self.mission_id)
-            mission.begin_align(
-                (pose.x, pose.y, pose.yaw),
-                (odom['x'], odom['y'], odom['yaw']), time.monotonic())
-        except (DockMissionError, TypeError, ValueError) as error:
-            self._fail_dock_mission(
-                'DOCK_CONFIG_INVALID', f'码头快照无法执行: {error}',
-                phase='DOCK_GATE_ALIGN')
-            return
         self.dock_mission = mission
         try:
             # The marker wait already evaluates with the frozen task params and
@@ -3727,6 +3832,7 @@ class StationController(Node):
                            .get('calibration') or {})
         return {
             'config': profile.profile_params,
+            'forward_strategy': profile.forward_strategy,
             'revision': profile.profile_source_revision,
             'config_hash': profile.profile_source_hash,
             'target_z': profile.target_z,
@@ -3757,6 +3863,212 @@ class StationController(Node):
                 phase='DOCKING',
                 root_cause=result.get('reason') or result.get('code') or '')
 
+    def _manual_conveyor(self, payload, operation_id=''):
+        """Run one bounded manual pulse, or file the refusal by operation id.
+
+        The bus value is already validated, but the control thread re-validates
+        because it is the last place that can still refuse: a malformed value
+        must produce a recorded rejection, never a raw output write.  The HTTP
+        layer only learned that the command was *queued*; every real verdict
+        goes into ``conveyor_operations`` under the same operation id.
+        """
+
+        action = 'manual'
+        try:
+            action, seconds = parse_manual_payload(payload)
+        except ValueError as error:
+            self.conveyor_operations.note(
+                operation_id, action, 'rejected', str(error))
+            self._warn(f'传送带手动命令被拒绝：{error}')
+            return False
+        if self.conveyor_outputs is None:
+            message = (self.conveyor_unavailable_reason
+                       or '传送带 GPIO 不可用或正被另一个 IO 控制器占用')
+            self.conveyor_operations.note(
+                operation_id, action, 'rejected', message)
+            self._warn(message)
+            return False
+        if (self.estop_active or self.state not in ('IDLE', 'DOCKED')
+                or (self.conveyor_runner and self.conveyor_runner.active)):
+            message = '车辆忙碌或急停锁定，拒绝手动传送带动作'
+            self.conveyor_operations.note(
+                operation_id, action, 'rejected', message)
+            self._warn(message)
+            return False
+        blocked = self.conveyor_guard.blocked_reason()
+        if blocked:
+            message = f'传送带互锁未通过：{blocked}'
+            self.conveyor_operations.note(
+                operation_id, action, 'rejected', message)
+            self._warn(message)
+            return False
+        if not self._stop_manual_conveyor('切换方向'):
+            message = '传送带旧输出关闭失败，拒绝启动'
+            self.conveyor_operations.note(operation_id, action, 'failed', message)
+            self._warn(message)
+            return False
+        # A monotonic sequence, not ``monotonic_ns``: the simulated clock used
+        # by the offline harness only implements the documented time surface.
+        self._conveyor_manual_seq += 1
+        permit_id = f'manual-{self._conveyor_manual_seq}'
+        if not self.conveyor_work_permit.grant_manual(permit_id, seconds):
+            message = '无法获得短时手动传送带许可'
+            self.conveyor_operations.note(
+                operation_id, action, 'rejected', message)
+            self._warn(message)
+            return False
+        try:
+            if action == 'forward':
+                self.conveyor_outputs.conveyor_forward()
+            else:
+                self.conveyor_outputs.conveyor_backward()
+        except Exception as error:
+            self._stop_manual_conveyor('启动失败', failed=True)
+            message = f'传送带手动动作失败：{error}'
+            self.conveyor_operations.note(
+                operation_id, action, 'failed', message)
+            self._warn(message)
+            return False
+        self._conveyor_manual_deadline = time.monotonic() + seconds
+        self._conveyor_manual_operation = operation_id or None
+        direction = '正转' if action == 'forward' else '反转'
+        self.conveyor_operations.note(
+            operation_id, action, 'running',
+            f'{direction}运行中，最多 {seconds:g} 秒', seconds=seconds)
+        self._info(f'传送带手动动作已启动（{direction} {seconds:g} 秒）')
+        return True
+
+    def _stop_manual_conveyor(self, reason='', failed=False):
+        """Stop the manual pulse and file its outcome under the operation id."""
+
+        operation_id = self._conveyor_manual_operation
+        self._conveyor_manual_operation = None
+        self._conveyor_manual_deadline = None
+        error = None
+        try:
+            if self.conveyor_outputs is not None:
+                self.conveyor_outputs.conveyor_stop()
+        except Exception as exc:
+            error = exc
+            self._error(f'传送带停止输出失败：{error}')
+        finally:
+            self.conveyor_work_permit.revoke(reason or '手动动作结束')
+        if operation_id:
+            if failed or error is not None:
+                message = (f'停止输出失败：{error}' if error is not None
+                           else (reason or '手动动作失败'))
+                self.conveyor_operations.note(
+                    operation_id, 'manual', 'failed', message)
+            else:
+                self.conveyor_operations.note(
+                    operation_id, 'manual', 'done', reason or '手动动作结束')
+        return error is None
+
+    def _stop_conveyor_command(self, operation_id='',
+                               reason='操作员停止传送带'):
+        """High-priority stop: preempt the belt and forbid the automatic return.
+
+        A stop pressed while the automatic conveyor flow owns the mission must
+        abort that flow *and* the mission: merely dropping the outputs would let
+        the next tick resume the step list, and finishing the steps would start
+        the reverse return the operator just interrupted.
+        """
+
+        runner = self.conveyor_runner
+        mission = self.dock_mission
+        flow_active = bool(runner is not None and runner.active)
+        flow_pending = bool(
+            mission is not None
+            and mission.phase in ('DOCK_STOP_CONFIRM', 'CONVEYOR_TASK'))
+        if flow_active or flow_pending:
+            self._conveyor_return_context = None
+            self._conveyor_guard_wait_until = None
+            if flow_active:
+                runner.cancel(reason)
+            self._fail_dock_mission(
+                'CONVEYOR_TASK_FAILED',
+                f'{reason}，已终止传送带流程并禁止自动倒车',
+                phase='CONVEYOR_TASK', root_cause='OPERATOR_STOP')
+            self.conveyor_operations.note(
+                operation_id, 'stop', 'done',
+                '已终止传送带流程并禁止自动倒车')
+            return
+        was_running = self._conveyor_manual_deadline is not None
+        self._stop_manual_conveyor(reason)
+        message = ('已停止手动动作' if was_running
+                   else '当前没有运行中的传送带动作，输出保持关闭')
+        self.conveyor_operations.note(operation_id, 'stop', 'done', message)
+        self._info(message)
+
+    def _tick_conveyor(self):
+        if self._conveyor_manual_deadline is not None:
+            blocked = self.conveyor_guard.blocked_reason()
+            if blocked:
+                self._stop_manual_conveyor(
+                    f'安全互锁失效：{blocked}', failed=True)
+                self._warn(f'传送带手动动作已因互锁停止：{blocked}')
+            elif time.monotonic() >= self._conveyor_manual_deadline:
+                self._stop_manual_conveyor('手动动作到时')
+        runner = self.conveyor_runner
+        if runner is None or not runner.active:
+            return
+        blocked = self.conveyor_guard.blocked_reason()
+        if blocked:
+            if (self._conveyor_guard_wait_until is not None
+                    and time.monotonic() < self._conveyor_guard_wait_until):
+                return
+            context = self._conveyor_return_context
+            self._conveyor_guard_wait_until = None
+            runner.cancel(f'传送带安全互锁未就绪：{blocked}')
+            if context:
+                self._conveyor_return_context = None
+                self._fail_dock_mission(
+                    'CONVEYOR_TASK_FAILED',
+                    f'传送带安全互锁未就绪，已停止且禁止倒车：{blocked}',
+                    phase='CONVEYOR_TASK', root_cause=blocked)
+            return
+        self._conveyor_guard_wait_until = None
+        result = runner.tick()
+        if result == 'failed':
+            context = self._conveyor_return_context
+            self._conveyor_return_context = None
+            if context:
+                self._fail_dock_mission(
+                    'CONVEYOR_TASK_FAILED',
+                    f'传送带任务失败，已停止且禁止倒车：{runner.error}',
+                    phase='CONVEYOR_TASK', root_cause=runner.error)
+            return
+        if result == 'done':
+            context = self._conveyor_return_context
+            self._conveyor_return_context = None
+            if context:
+                self._resume_dock_after_conveyor(*context)
+
+    def _resume_dock_after_conveyor(self, mission, pose, odom):
+        if mission.context.experimental_return:
+            self._start_visual_retreat(mission, pose, odom)
+            return
+        ok, code, message = mission.begin_return(
+            time.monotonic(), (pose.x, pose.y, pose.yaw),
+            (odom['x'], odom['y'], odom['yaw']))
+        if not ok:
+            self._fail_dock_mission(code, message, phase='CONVEYOR_TASK')
+            return
+        self.state = 'RETURN'
+        self._write_mission_phase('RETURN_REVERSE', '传送带任务完成，开始仅倒车返航')
+        self._dock_trace_at = 0.0
+        length = mission.return_path.length if mission.return_path else 0.0
+        self._trace_event(
+            'dock_return_begin', mission_id=self.mission_id,
+            docking_run_id=mission.docking_run_id,
+            return_run_id=mission.return_run_id,
+            path_length_m=round(length, 4), mode=mission.return_mode,
+            final_map=[round(pose.x, 4), round(pose.y, 4),
+                       round(pose.yaw, 4)],
+            final_odom=[round(odom['x'], 4), round(odom['y'], 4),
+                        round(odom['yaw'], 4)])
+        self._info('传送带任务完成，开始仅倒车返航')
+
     def _on_dock_run_success(self, result):
         """Called after the touchdown stop is confirmed (runtime callback)."""
 
@@ -3779,35 +4091,28 @@ class StationController(Node):
             return
         mission.dock_stop_confirming()
         self._write_mission_phase('DOCK_STOP_CONFIRM', '精停达标，停车确认完成')
-        if mission.context.experimental_return:
-            self._start_visual_retreat(mission, pose, odom)
+        task = self._dock_conveyor_task
+        if task['steps']:
+            if self.conveyor_runner is None:
+                self._fail_dock_mission(
+                    'CONVEYOR_TASK_FAILED', '传送带 GPIO 不可用，禁止继续倒车',
+                    phase='DOCK_STOP_CONFIRM', root_cause='GPIO_UNAVAILABLE')
+                return
+            try:
+                mission._set_phase('CONVEYOR_TASK', time.monotonic())
+                self.conveyor_runner.start(task, self.mission_id or '')
+            except Exception as error:
+                self._fail_dock_mission(
+                    'CONVEYOR_TASK_FAILED', f'传送带任务未能启动：{error}',
+                    phase='CONVEYOR_TASK', root_cause=str(error))
+                return
+            self._conveyor_return_context = (mission, pose, odom)
+            self._conveyor_guard_wait_until = time.monotonic() + 2.0
+            self.state = 'CONVEYOR_TASK'
+            self._write_mission_phase('CONVEYOR_TASK', '精停完成，执行已应用传送带任务')
+            self._info('精停完成，传送带任务运行中；任务完成后才会倒车')
             return
-        ok, code, message = mission.begin_return(
-            time.monotonic(), (pose.x, pose.y, pose.yaw),
-            (odom['x'], odom['y'], odom['yaw']))
-        if not ok:
-            self._fail_dock_mission(code, message, phase='DOCK_STOP_CONFIRM')
-            return
-        self.state = 'RETURN'
-        self._write_mission_phase('RETURN_REVERSE', '精停完成，开始仅倒车返航')
-        self._dock_trace_at = 0.0
-        length = mission.return_path.length if mission.return_path else 0.0
-        self._trace_event(
-            'dock_return_begin', mission_id=self.mission_id,
-            docking_run_id=mission.docking_run_id,
-            return_run_id=mission.return_run_id,
-            path_length_m=round(length, 4),
-            mode=mission.return_mode,
-            straight_deviation_m=(
-                None if mission.return_path is None else round(
-                    mission.return_path.straight_deviation_m, 4)),
-            final_map=[round(pose.x, 4), round(pose.y, 4),
-                       round(pose.yaw, 4)],
-            final_odom=[round(odom['x'], 4), round(odom['y'], 4),
-                        round(odom['yaw'], 4)])
-        self._info(
-            f'精停达标并停稳（dock run {mission.docking_run_id}）：'
-            f'仅倒车返航 {length:.3f} m（{mission.return_mode}）')
+        self._resume_dock_after_conveyor(mission, pose, odom)
 
     def _on_dock_run_failure(self, result):
         mission = self.dock_mission
@@ -4225,7 +4530,7 @@ class StationController(Node):
         status.update(extra)
         return status
 
-    def _rear_status(self):
+    def _rear_status(self, distance=REAR_STOP_DISTANCE_M):
         """Rear-sweep verdict for the reverse return (plan 72 F2, plan-76 R1/R2).
 
         Plan-76 recheck R2: a fresh *receive* time is not a fresh *scan*.  This
@@ -4268,7 +4573,7 @@ class StationController(Node):
             status = rear_scan_status(
                 scan.ranges, scan.angle_min, scan.angle_increment,
                 scan.range_min, scan.range_max,
-                distance=REAR_STOP_DISTANCE_M,
+                distance=distance,
                 half_angle=REAR_HALF_ANGLE_RAD)
         except (AttributeError, TypeError, ValueError) as error:
             return self._rear_invalid_status(
@@ -4276,10 +4581,10 @@ class StationController(Node):
         status.update(ages)
         return status
 
-    def _rear_clear(self):
+    def _rear_clear(self, distance=REAR_STOP_DISTANCE_M):
         """``(ok, code, reason)`` for the reverse sweep, with the cause kept."""
 
-        status = self._rear_status()
+        status = self._rear_status(distance)
         if not status['ok']:
             return (False, status['code'] or 'RETURN_OBSERVATION_INVALID',
                     status['reason'] or '后方观测无效，倒车已停止')
@@ -4288,7 +4593,13 @@ class StationController(Node):
                     status['reason'] or '后方有障碍物，倒车已停止')
         return True, '', ''
 
-    def _dock_return_precheck(self):
+    @staticmethod
+    def _rear_return_distance(context):
+        if context and context.forward_strategy == 'line_v2':
+            return REAR_STOP_DISTANCE_M + context.line_return_braking_distance
+        return REAR_STOP_DISTANCE_M
+
+    def _dock_return_precheck(self, context=None):
         """Plan 70 §7.4: prove the return before driving into the workbench.
 
         The rear sweep is what makes a reverse legal, so its coverage and
@@ -4303,7 +4614,7 @@ class StationController(Node):
         if not self._odom_fresh(now):
             return (False, 'RETURN_POSE_INVALID',
                     '里程计数据过期，返航不可执行', evidence)
-        status = self._rear_status()
+        status = self._rear_status(self._rear_return_distance(context))
         evidence.update({
             'rear_ok': bool(status['ok']),
             'rear_blocked': bool(status['blocked']),
@@ -4356,7 +4667,8 @@ class StationController(Node):
                 phase='RETURN_REVERSE')
             return
         odom = self._paired_odom_pose(self._pose_stamp)
-        rear_clear, rear_code, rear_reason = self._rear_clear()
+        rear_clear, rear_code, rear_reason = self._rear_clear(
+            self._rear_return_distance(mission.context))
         result = mission.return_step(
             now, (pose.x, pose.y, pose.yaw),
             ((odom['x'], odom['y'], odom['yaw'])
@@ -4457,6 +4769,7 @@ class StationController(Node):
         """AT_DOCK reached and the final stop is confirmed."""
 
         self.dock_mission = None
+        self._dock_conveyor_task = {'schema': 's100.conveyor-task/1', 'steps': []}
         if getattr(self, 'docking', None) is not None:
             self.docking.clear_mission_context()
             self.docking.clear_retreat()
@@ -4501,6 +4814,12 @@ class StationController(Node):
         """
 
         code = self._dock_failure_code(code, 'DOCK_INTERNAL_ERROR')
+        self._dock_conveyor_task = {'schema': 's100.conveyor-task/1', 'steps': []}
+        if self.conveyor_runner is not None:
+            self.conveyor_runner.cancel('精停任务失败')
+        self._conveyor_return_context = None
+        self._stop_manual_conveyor('精停任务失败')
+        self._all_conveyor_off()
         root_cause = str(root_cause or '')
         mission = self.dock_mission
         if mission is not None and mission.failure is None:
@@ -4530,6 +4849,13 @@ class StationController(Node):
             reason_code=code, phase=phase or 'DOCK_FAILED',
             failure_phase=phase or 'DOCK_MISSION', trigger_code=code,
             root_cause=root_cause)
+
+    def _all_conveyor_off(self):
+        try:
+            if self.conveyor_outputs is not None:
+                self.conveyor_outputs.conveyor_stop()
+        except Exception as error:
+            self._error(f'传送带输出未能全部关闭：{error}')
 
 
     def _cancel_departure_update(self):
@@ -5003,6 +5329,11 @@ class StationController(Node):
         return True
 
     def emergency_stop(self):
+        if self.conveyor_runner is not None:
+            self.conveyor_runner.cancel('急停触发')
+        self._conveyor_return_context = None
+        self._stop_manual_conveyor('急停触发')
+        self._all_conveyor_off()
         self.goal_generations.invalidate()
         if self.web_teleop_manager is not None:
             self.web_teleop_manager.revoke('estop_active')
@@ -5194,6 +5525,32 @@ class StationController(Node):
                 'contract_version'),
         }
 
+    def lamp_test_available(self):
+        return (self.conveyor_outputs is not None
+                and self.state in ('IDLE', 'DOCKED')
+                and self.task_indicator() == 'off')
+
+    def output_indicator(self):
+        test = self._lamp_test
+        if test is not None:
+            color, deadline = test
+            if self.lamp_test_available() and time.monotonic() < deadline:
+                return color
+            self._lamp_test = None
+        return self.task_indicator()
+
+    def task_indicator(self):
+        """Green during a topology task, red on fault or after task failure."""
+        stop = self._stop or {}
+        stopping_mission = stop.get('kind') == 'mission' and stop.get('ident')
+        if (self.estop_active or self.state == 'FAULT'
+                or (stopping_mission and stop.get('final_state') == 'FAILED')):
+            return 'red'
+        if (self.mission_id or stopping_mission
+                or (self.pending_start or {}).get('mission_id')):
+            return 'green'
+        return 'red' if self._task_failed else 'off'
+
     def status_snapshot(self):
         marker_age = (self.get_clock().now() - self.last_marker_time).nanoseconds / 1e9
         camera_available, aruco_available = self._vision_readiness()
@@ -5216,6 +5573,23 @@ class StationController(Node):
 
         snapshot = {
             'state': self.state,
+            'conveyor': {
+                'available': self.conveyor_outputs is not None,
+                'reason': ('' if self.conveyor_outputs is not None else
+                           (self.conveyor_unavailable_reason
+                            or 'GPIO 未初始化或被其他 IO 控制器占用')),
+                'outputs': (None if self.conveyor_outputs is None else
+                            dict(self.conveyor_outputs.states)),
+                'interlock': self.conveyor_guard.blocked_reason(now_mono),
+                'lamp_test_available': self.lamp_test_available(),
+                'task': (None if self.conveyor_runner is None else
+                         self.conveyor_runner.snapshot()),
+                'manual_active': self._conveyor_manual_deadline is not None,
+                # Plan 123 C07: the 202 only means "queued".  These are the
+                # control thread's actual verdicts, keyed by operation id.
+                'operation': self.conveyor_operations.latest(),
+                'operations': self.conveyor_operations.snapshot(),
+            },
             'docking': self.docking.snapshot() if getattr(self, 'docking', None) else None,
             'dock_mission': (None if self.dock_mission is None
                              else self.dock_mission.snapshot()),
@@ -5382,6 +5756,10 @@ class StationController(Node):
 
         if self.state == 'STOPPING':
             self._tick_stop()
+            return
+
+        self._tick_conveyor()
+        if self.state == 'CONVEYOR_TASK':
             return
 
         self._poll_pending_start()

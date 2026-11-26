@@ -3,15 +3,29 @@
 from __future__ import annotations
 
 import time
+from collections import deque
 from collections.abc import Callable
 from math import hypot, isfinite
 from threading import RLock
 
+from simple_follower_ros2.conveyor_manual import (
+    MANUAL_DEFAULT_SECONDS, MANUAL_MAX_SECONDS, MANUAL_MIN_SECONDS,
+)
+
 
 OUTPUT_COUNT = 8
-DO_BACKWARD = 4
-DO_FORWARD = 5
+DO_TASK_GREEN = 4
+DO_TASK_RED = 5
+DO_BACKWARD = 6
+DO_FORWARD = 7
 MAX_ACTIVE_OUTPUTS = OUTPUT_COUNT - 1
+
+#: Manual conveyor operation states.  ``received`` is what the API returned a
+#: 202 for; ``rejected``/``failed`` are verdicts only the control thread can
+#: know, so the page must never treat the enqueue itself as success.
+OPERATION_STATES = ('received', 'running', 'done', 'rejected', 'failed')
+OPERATION_TERMINAL_STATES = frozenset(('done', 'rejected', 'failed'))
+OPERATION_HISTORY = 12
 
 
 class InterlockedOutputs:
@@ -34,6 +48,7 @@ class InterlockedOutputs:
         self._work_permit = work_permit
         self._lock = RLock()
         self.states = {channel: False for channel in range(OUTPUT_COUNT)}
+        self._direction_off_at = {}
 
     def set_output(self, channel: int, enabled: bool) -> None:
         self._validate_channel(channel)
@@ -86,6 +101,11 @@ class InterlockedOutputs:
         if self.states[opposite]:
             self._write(opposite, False)
             self._sleep(self._switch_dead_time_s)
+        elif opposite in self._direction_off_at:
+            remaining = self._switch_dead_time_s - (
+                time.monotonic() - self._direction_off_at[opposite])
+            if remaining > 0:
+                self._sleep(remaining)
 
         if sum(self.states.values()) >= MAX_ACTIVE_OUTPUTS:
             raise RuntimeError("refusing to enable all 8 outputs at once")
@@ -108,6 +128,8 @@ class InterlockedOutputs:
         if enabled and channel in (DO_BACKWARD, DO_FORWARD):
             self._require_work_permit()
         self._write_output(channel, enabled)
+        if not enabled and self.states[channel] and channel in (DO_BACKWARD, DO_FORWARD):
+            self._direction_off_at[channel] = time.monotonic()
         self.states[channel] = enabled
 
     def _require_work_permit(self) -> None:
@@ -135,6 +157,7 @@ class ChassisMotionGuard:
         linear_threshold_mps: float = 0.01,
         angular_threshold_rps: float = 0.02,
         command_threshold: float = 0.001,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.odom_timeout_s = odom_timeout_s
         self.stationary_dwell_s = stationary_dwell_s
@@ -142,6 +165,7 @@ class ChassisMotionGuard:
         self.linear_threshold_mps = linear_threshold_mps
         self.angular_threshold_rps = angular_threshold_rps
         self.command_threshold = command_threshold
+        self._clock = clock
         self._lock = RLock()
         self._last_odom_at = None
         self._stationary_since = None
@@ -153,7 +177,7 @@ class ChassisMotionGuard:
         self, linear_x: float, linear_y: float, angular_z: float,
         now: float | None = None,
     ) -> None:
-        now = time.monotonic() if now is None else now
+        now = self._clock() if now is None else now
         values = (linear_x, linear_y, angular_z)
         with self._lock:
             if (self._last_odom_at is not None
@@ -175,7 +199,7 @@ class ChassisMotionGuard:
         self, linear_x: float, linear_y: float, angular_z: float,
         now: float | None = None,
     ) -> None:
-        now = time.monotonic() if now is None else now
+        now = self._clock() if now is None else now
         values = (linear_x, linear_y, angular_z)
         with self._lock:
             if (not all(isfinite(value) for value in values)
@@ -185,7 +209,7 @@ class ChassisMotionGuard:
                 self._stationary_since = None
 
     def blocked_reason(self, now: float | None = None) -> str | None:
-        now = time.monotonic() if now is None else now
+        now = self._clock() if now is None else now
         with self._lock:
             if self._last_odom_at is None:
                 return "waiting for /odom"
@@ -240,6 +264,7 @@ class WorkPermit:
         self._stage: str | None = None
         self._granted_at: float | None = None
         self._revoke_reason = ""
+        self._active_ttl_s = self._ttl_s
 
     def grant(self, task_id: str, stage: str) -> bool:
         """Grant a permit only for a completed docking task."""
@@ -252,7 +277,24 @@ class WorkPermit:
             self._task_id = task_id
             self._stage = stage
             self._granted_at = self._clock()
+            self._active_ttl_s = self._ttl_s
             self._revoke_reason = ""
+            return True
+
+    def grant_manual(self, task_id: str, ttl_s: float = MANUAL_DEFAULT_SECONDS) -> bool:
+        """Grant a timed operator run after the caller's safety checks."""
+        if (isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float))
+                or not MANUAL_MIN_SECONDS <= ttl_s <= MANUAL_MAX_SECONDS):
+            return False
+        if not isinstance(task_id, str) or not task_id.strip():
+            return False
+        with self._lock:
+            self._granted = True
+            self._task_id = task_id
+            self._stage = 'manual_conveyor'
+            self._granted_at = self._clock()
+            self._active_ttl_s = float(ttl_s)
+            self._revoke_reason = ''
             return True
 
     def revoke(self, reason: str = "") -> None:
@@ -278,7 +320,7 @@ class WorkPermit:
             self._expire_if_needed(now)
             expires_in_s = 0.0
             if self._granted and self._granted_at is not None:
-                expires_in_s = max(0.0, self._ttl_s - (now - self._granted_at))
+                expires_in_s = max(0.0, self._active_ttl_s - (now - self._granted_at))
             return {
                 "granted": self._granted,
                 "task_id": self._task_id,
@@ -290,7 +332,7 @@ class WorkPermit:
     def _expire_if_needed(self, now: float) -> None:
         if not self._granted or self._granted_at is None:
             return
-        if now - self._granted_at >= self._ttl_s:
+        if now - self._granted_at >= self._active_ttl_s:
             self._clear()
             self._revoke_reason = EXPIRED_PERMIT_REASON
 
@@ -299,6 +341,7 @@ class WorkPermit:
         self._task_id = None
         self._stage = None
         self._granted_at = None
+        self._active_ttl_s = self._ttl_s
 
     def _denied_reason(self) -> str:
         if self._revoke_reason == EXPIRED_PERMIT_REASON:
@@ -306,3 +349,108 @@ class WorkPermit:
         if self._revoke_reason:
             return f"作业许可已撤销：{self._revoke_reason}"
         return "尚未获得整车作业许可"
+
+
+class ConveyorOperationLog:
+    """Bounded, thread-safe verdicts for recent manual conveyor requests.
+
+    Enqueuing a manual pulse is not the same as running it: the control thread
+    may still refuse it (busy vehicle, failed interlock, GPIO fault) one tick
+    later.  Those verdicts are recorded against the ``operation_id`` the HTTP
+    layer already returned, so the page can report "rejected because ..."
+    instead of showing the 202 as if the belt had moved.
+
+    The log is written by the control thread and read by the HTTP/status path,
+    so every access takes the same lock.  Ages are computed on the injected
+    clock at snapshot time; records never carry a wall-clock timestamp that
+    could disagree with the page's clock.
+    """
+
+    def __init__(self, limit: int = OPERATION_HISTORY,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("operation log limit must be a positive integer")
+        self._limit = limit
+        self._clock = clock
+        self._lock = RLock()
+        self._records = deque()
+        self._by_id = {}
+        self._seq = 0
+
+    def note(self, operation_id, action, state, message="", seconds=None):
+        """Record/advance one operation; later updates never reopen a verdict."""
+
+        if state not in OPERATION_STATES:
+            raise ValueError(f'unknown conveyor operation state: {state}')
+        if not isinstance(operation_id, str) or not operation_id:
+            return None
+        with self._lock:
+            now = self._clock()
+            record = self._by_id.get(operation_id)
+            if record is None:
+                if action not in ('forward', 'backward', 'stop'):
+                    action = str(action)
+                self._seq += 1
+                record = {
+                    'operation_id': operation_id,
+                    'action': action,
+                    'seconds': (None if seconds is None
+                                else round(float(seconds), 3)),
+                    'state': 'received',
+                    'message': '',
+                    'seq': self._seq,
+                    'created_at': now,
+                    'updated_at': now,
+                }
+                self._records.append(record)
+                self._by_id[operation_id] = record
+                self._prune()
+            if record['state'] not in OPERATION_TERMINAL_STATES:
+                record['state'] = state
+                record['message'] = str(message or '')
+                if seconds is not None:
+                    record['seconds'] = round(float(seconds), 3)
+                record['updated_at'] = now
+            return self._copy(record, now)
+
+    def get(self, operation_id):
+        with self._lock:
+            record = self._by_id.get(operation_id)
+            return None if record is None else self._copy(record, self._clock())
+
+    def latest(self):
+        with self._lock:
+            if not self._records:
+                return None
+            return self._copy(self._records[-1], self._clock())
+
+    def snapshot(self, limit=None):
+        """Newest-first records for the status snapshot."""
+
+        with self._lock:
+            now = self._clock()
+            count = self._limit if limit is None else max(0, int(limit))
+            records = list(self._records)[-count:] if count else []
+            return [self._copy(record, now) for record in reversed(records)]
+
+    def clear(self):
+        with self._lock:
+            self._records.clear()
+            self._by_id.clear()
+
+    def _prune(self):
+        while len(self._records) > self._limit:
+            evicted = self._records.popleft()
+            if self._by_id.get(evicted['operation_id']) is evicted:
+                self._by_id.pop(evicted['operation_id'], None)
+
+    def _copy(self, record, now):
+        return {
+            'operation_id': record['operation_id'],
+            'action': record['action'],
+            'seconds': record['seconds'],
+            'state': record['state'],
+            'message': record['message'],
+            'seq': record['seq'],
+            'age_s': round(max(0.0, now - record['updated_at']), 3),
+        }

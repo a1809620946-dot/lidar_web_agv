@@ -14,8 +14,16 @@ import threading
 import time
 import uuid
 
+from simple_follower_ros2.conveyor_manual import parse_manual_payload
 
-HIGH_PRIORITY_ACTIONS = frozenset(('cancel', 'estop', 'reset_estop'))
+
+#: ``conveyor_stop`` is a safety action: it must overtake any queued manual
+#: pulse and must never wait behind a navigation/route command.  Only the stop
+#: is promoted; a start keeps ordinary priority on purpose, because promoting
+#: every conveyor command would let a start jump ahead of its own stop.
+HIGH_PRIORITY_ACTIONS = frozenset((
+    'cancel', 'estop', 'reset_estop', 'conveyor_stop',
+))
 COMMAND_ACTIONS = frozenset((
     'navigate',
     'route',
@@ -23,8 +31,12 @@ COMMAND_ACTIONS = frozenset((
     'fine',
     'docking_config',
     'docking_start',
+    'docking_select',
     'docking_detector',
     'docking_calibration',
+    'conveyor_manual',
+    'conveyor_lamp_test',
+    'conveyor_stop',
     'cancel',
     'estop',
     'reset_estop',
@@ -104,6 +116,18 @@ def _validate_value(value):
     raise InvalidCommand('控制参数类型不受支持')
 
 
+def _canonical_manual(value):
+    """Re-serialize one manual pulse into its single canonical bus string.
+
+    Accepting ``"forward"`` and ``"forward:3"`` as the same request immediately
+    makes the value the control thread sees predictable, so a rejected/queued
+    start can be compared with the stop that cancelled it.
+    """
+
+    action, seconds = parse_manual_payload(value)
+    return f'{action}:{round(float(seconds), 3):g}'
+
+
 class CommandBus:
     """Thread-safe bounded queue with a dedicated safety channel."""
 
@@ -142,13 +166,31 @@ class CommandBus:
         ESTOP and cancel also discard queued ordinary work.  Otherwise a
         navigation command submitted just before the stop could still start
         after the stop was handled, because the safety channel is drained
-        first.
+        first.  ``conveyor_stop`` only discards queued *conveyor starts*: an
+        operator stopping the belt must not silently cancel a navigation task,
+        but a start that was still queued when the stop arrived must never
+        revive the direction after it was handled.
         """
 
         action = _validate_action(action)
-        if action in ('docking_config', 'docking_calibration'):
+        if action in ('docking_config', 'docking_calibration', 'docking_start'):
             if not isinstance(value, str) or len(value) > 4096:
                 raise InvalidCommand('精停参数必须为不超过 4096 字符的 JSON')
+        elif action == 'conveyor_manual':
+            # One bounded, immutable string instead of a dictionary: the
+            # controller already accepts a string action, and the bus never
+            # relaxes its parameter rules for other commands.
+            try:
+                value = _canonical_manual(value)
+            except ValueError as error:
+                raise InvalidCommand(str(error)) from None
+        elif action == 'conveyor_lamp_test':
+            if value not in ('green', 'red'):
+                raise InvalidCommand('请选择红灯或绿灯')
+        elif action == 'conveyor_stop':
+            if value not in (None, ''):
+                raise InvalidCommand('传送带停止命令不接受参数')
+            value = None
         else:
             value = _validate_value(value)
         high_priority = action in HIGH_PRIORITY_ACTIONS
@@ -164,6 +206,8 @@ class CommandBus:
                 if action in ('cancel', 'estop') and self._normal:
                     self._dropped += len(self._normal)
                     self._normal.clear()
+                if action == 'conveyor_stop' and self._normal:
+                    self._discard_queued_conveyor_starts()
                 if len(self._high) >= self._high_capacity:
                     self._high.popleft()
                     self._dropped += 1
@@ -175,6 +219,21 @@ class CommandBus:
                 self._normal.append(command)
             self._accepted += 1
             return command
+
+    def _discard_queued_conveyor_starts(self):
+        """Drop queued manual starts so a stop cannot be undone by the queue.
+
+        Must run while ``self._lock`` is held.  Unrelated ordinary commands are
+        kept, and the dropped count is reported through ``stats`` so an operator
+        can see that a start never ran.
+        """
+
+        kept = deque(item for item in self._normal
+                     if item.action != 'conveyor_manual')
+        dropped = len(self._normal) - len(kept)
+        if dropped:
+            self._normal = kept
+            self._dropped += dropped
 
     def drain(self, normal_limit=None):
         """Return one tick's batch: all safety commands, then normal ones."""

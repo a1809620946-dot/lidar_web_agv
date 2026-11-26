@@ -8,6 +8,7 @@ const stateLabels = {
   DOCK_WAIT: "等待标签",
   DOCKING: "视觉精停",
   STOPPING: "停车确认",
+  CONVEYOR_TASK: "传送带执行",
   RETURN: "倒车返航",
   RETREAT_VISUAL: "视觉倒退退出",
   RETURN_TURN: "交接区转向",
@@ -27,13 +28,17 @@ const moduleStateLabels = {
   failed: "异常",
 };
 
-// Plan 72 §6.2 B: one NAV_DOCK task always reports these six segments.  A
+// Plan 72 §6.2 B: one NAV_DOCK task always reports these seven segments.  A
 // docking success is an intermediate result, never the end of the task.
+// Plan 123 C06: the conveyor step sits between the docking stop and the return,
+// so a mission that ran a belt task can never look like it went straight from
+// "精停停车" to "倒车返航".
 const DOCK_STEPS = [
   { phase: "NAVIGATING", label: "粗导航" },
   { phase: "WAIT_MARKER", label: "等标签" },
   { phase: "DOCKING", label: "精停" },
   { phase: "DOCK_STOP_CONFIRM", label: "精停停车" },
+  { phase: "CONVEYOR_TASK", label: "传送带执行" },
   { phase: "RETURN_REVERSE", label: "倒车返航" },
   { phase: "AT_DOCK", label: "返航停车" },
 ];
@@ -46,6 +51,7 @@ const DOCK_VISUAL_STEPS = [
   { phase: "WAIT_MARKER", label: "等标签" },
   { phase: "DOCKING", label: "精停" },
   { phase: "DOCK_STOP_CONFIRM", label: "精停停车" },
+  { phase: "CONVEYOR_TASK", label: "传送带执行" },
   { phase: "VISUAL_RETREAT", label: "视觉倒退" },
   { phase: "RETREAT_STOP_CONFIRM", label: "倒退停车" },
   { phase: "RETURN_TURN", label: "交接区转向" },
@@ -59,9 +65,10 @@ const DOCK_PHASE_INDEX = {
   WAIT_MARKER: 1,
   DOCKING: 2,
   DOCK_STOP_CONFIRM: 3,
-  RETURN_REVERSE: 4,
-  RETURN_STOP_CONFIRM: 5,
-  AT_DOCK: 5,
+  CONVEYOR_TASK: 4,
+  RETURN_REVERSE: 5,
+  RETURN_STOP_CONFIRM: 6,
+  AT_DOCK: 6,
 };
 
 const DOCK_VISUAL_PHASE_INDEX = {
@@ -71,18 +78,19 @@ const DOCK_VISUAL_PHASE_INDEX = {
   WAIT_MARKER: 1,
   DOCKING: 2,
   DOCK_STOP_CONFIRM: 3,
-  VISUAL_RETREAT: 4,
-  RETREAT_STOP_CONFIRM: 5,
-  RETURN_TURN: 6,
-  RETURN_STOP_CONFIRM: 7,
-  AT_DOCK: 7,
+  CONVEYOR_TASK: 4,
+  VISUAL_RETREAT: 5,
+  RETREAT_STOP_CONFIRM: 6,
+  RETURN_TURN: 7,
+  RETURN_STOP_CONFIRM: 8,
+  AT_DOCK: 8,
 };
 
 // Controller states that own a mission or a motion slot; only these may offer
 // "cancel".  MAPPING is deliberately absent: it is not a navigation task.
 const ACTIVE_MOTION_STATES = new Set([
   "PREPARING", "COARSE", "FINE", "CANCELING", "STOPPING",
-  "DOCK_ALIGN", "DOCK_WAIT", "DOCKING", "RETURN",
+  "DOCK_ALIGN", "DOCK_WAIT", "DOCKING", "CONVEYOR_TASK", "RETURN",
   "RETREAT_VISUAL", "RETURN_TURN",
 ]);
 
@@ -346,15 +354,20 @@ function renderDockProgress(status) {
     || (status?.mission_id ? "NAVIGATING" : (state === "SUCCEEDED" ? "AT_DOCK" : "NAVIGATING"));
   const failed = raw === "FAILED" || state === "FAILED";
   const failurePhase = dock?.failure?.phase;
-  let index = failed && failurePhase && indexMap[failurePhase] !== undefined
-    ? indexMap[failurePhase]
-    : (indexMap[raw] ?? 0);
+  // Plan 123 C06: a phase this build does not know must not silently claim the
+  // task is still in "粗导航".  -1 means "recognised nothing", which renders no
+  // current step and an explicit note instead of a wrong one.
+  const failureKnown = failed && failurePhase
+    && indexMap[failurePhase] !== undefined;
+  const rawKnown = indexMap[raw] !== undefined;
+  const index = failureKnown ? indexMap[failurePhase]
+    : (rawKnown ? indexMap[raw] : -1);
   const complete = raw === "AT_DOCK" && state === "SUCCEEDED";
 
   steps.forEach((step, position) => {
     const item = document.createElement("span");
     item.className = "dock-step";
-    if (complete || position < index) item.classList.add("is-done");
+    if (complete || (index >= 0 && position < index)) item.classList.add("is-done");
     if (!complete && position === index) item.classList.add("is-current");
     if (failed && position === index) item.classList.add("is-failed");
     item.dataset.step = step.phase;
@@ -366,7 +379,7 @@ function renderDockProgress(status) {
   note.className = "dock-progress-note";
   if (failed) {
     note.classList.add("is-error");
-    note.textContent = `已中止于${steps[index]?.label || "本阶段"}`
+    note.textContent = `已中止于${steps[index]?.label || "未知阶段"}`
       + (dock?.failure?.code ? `（${dock.failure.code}）` : "");
   } else if (complete) {
     note.textContent = visual
@@ -374,12 +387,19 @@ function renderDockProgress(status) {
         ? "整项完成（已回到交接区并转向停稳）"
         : "整项完成（已回到交接区并停稳）")
       : "整项完成（已回到交接点）";
+  } else if (index < 0) {
+    note.classList.add("is-error");
+    note.textContent = `当前阶段无法识别（${raw}），可能页面与控制器版本不一致`;
   } else if (index === 3) {
     // The docking success is real but the task is not: say so explicitly
     // instead of showing a completed progress bar (plan 72 §6.2 B).
     note.textContent = visual
-      ? "精停已达标，仍待视觉倒退退回交接区；整项未完成"
-      : "精停已达标，仍待倒车返航；整项未完成";
+      ? "精停已达标，仍待传送带执行与视觉倒退；整项未完成"
+      : "精停已达标，仍待传送带执行与倒车返航；整项未完成";
+  } else if (index === 4) {
+    // Plan 123 C06: the belt flow is its own stage and must never look like
+    // the vehicle is already reversing.
+    note.textContent = "正在执行传送带流程；完成且输出停止后才会倒车";
   } else if (raw === "RETURN_STOP_CONFIRM"
       || raw === "RETREAT_STOP_CONFIRM") {
     note.textContent = visual ? "倒退停车确认中" : "返航停车确认中";

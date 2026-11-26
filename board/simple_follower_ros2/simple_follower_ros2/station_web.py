@@ -13,6 +13,7 @@ import os
 import signal
 import threading
 import time
+from pathlib import Path
 
 from aiohttp import web
 import rclpy
@@ -32,6 +33,7 @@ from simple_follower_ros2.station_demo import (
 from simple_follower_ros2.data_store import SiteStore
 from simple_follower_ros2.docking_debug import DockingSettings, CameraPreview
 from simple_follower_ros2.docking_runtime import DockingRuntime
+from simple_follower_ros2.conveyor_hardware import ConveyorHardware
 from simple_follower_ros2.teleop import TeleopManager
 from simple_follower_ros2.web_backend.app import create_app
 from simple_follower_ros2.web_backend.commands import CommandBus
@@ -111,6 +113,36 @@ def _build_stamp():
                              time.localtime(os.path.getmtime(path)))
     except OSError:
         return ''
+
+
+#: Static/commissioning deployments must be able to publish this code without
+#: the process touching the conveyor GPIO at all: ``ConveyorHardware()`` would
+#: initialise DO4–DO7 and take the exclusive flock, which is real IO access.
+#: Either ``STATION_CONVEYOR_IO=0`` in the unit environment or a flag file in
+#: the data directory keeps the whole conveyor output path unbound; the API then
+#: reports the belt as unavailable and refuses manual pulses instead of writing
+#: pins.  Removing the flag (no service edit, no sudo) enables the hardware.
+CONVEYOR_IO_ENABLE_ENV = 'STATION_CONVEYOR_IO'
+CONVEYOR_IO_DISABLE_FLAG = 'conveyor_io_disabled'
+
+
+def _conveyor_io_disabled_reason():
+    """Return why conveyor GPIO must stay unbound, or '' to bind it."""
+
+    raw = os.environ.get(CONVEYOR_IO_ENABLE_ENV)
+    if raw is not None:
+        text = str(raw).strip().lower()
+        if text in ('0', 'off', 'false', 'no', 'disabled'):
+            return '静态部署：传送带 GPIO 已通过 STATION_CONVEYOR_IO 禁用'
+        return ''
+    flag = Path.home() / 's100_data' / CONVEYOR_IO_DISABLE_FLAG
+    try:
+        if flag.exists():
+            return ('静态部署：传送带 GPIO 已禁用（存在 '
+                    f'{CONVEYOR_IO_DISABLE_FLAG}）')
+    except OSError:
+        return ''
+    return ''
 
 
 def _request_stop(stop_event, controller):
@@ -217,7 +249,8 @@ def _build_visual_feed(controller, scan_buffer, shared_status):
 async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
                  map_buffer, teleop_manager, systemd_gateway, security,
                  site_service, arbiter, stop_event, ready_event, host, port,
-                 docking_settings, camera_preview, visual_feed):
+                 docking_settings, camera_preview, visual_feed,
+                 conveyor_store):
     runner = web.AppRunner(create_app(
         command_bus,
         shared_status,
@@ -236,6 +269,7 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
         docking_settings=docking_settings,
         camera_preview=camera_preview,
         visual_feed=visual_feed,
+        conveyor_store=conveyor_store,
     ))
     await runner.setup()
     site = web.TCPSite(runner, host, port)
@@ -257,13 +291,14 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
 def _run_server(command_bus, shared_status, scan_buffer, pose_buffer,
                 map_buffer, teleop_manager, systemd_gateway, security,
                 site_service, arbiter, stop_event, ready_event, host, port,
-                docking_settings, camera_preview, visual_feed):
+                docking_settings, camera_preview, visual_feed,
+                conveyor_store):
     try:
         asyncio.run(_serve(
             command_bus, shared_status, scan_buffer, pose_buffer,
             map_buffer, teleop_manager, systemd_gateway, security,
             site_service, arbiter, stop_event, ready_event, host, port,
-            docking_settings, camera_preview, visual_feed))
+            docking_settings, camera_preview, visual_feed, conveyor_store))
     except Exception as error:
         shared_status.update({
             **shared_status.get(),
@@ -301,6 +336,22 @@ def main():
 
     rclpy.init()
     controller = StationController(enable_keyboard=False)
+    conveyor_hardware = None
+    conveyor_store = controller.conveyor_store
+    disabled_reason = _conveyor_io_disabled_reason()
+    if disabled_reason:
+        # Do not import/initialise the GPIO backend at all for a static deploy.
+        controller.configure_conveyor(None, conveyor_store, disabled_reason)
+        print(f'[station_web] {disabled_reason}', flush=True)
+    else:
+        try:
+            conveyor_hardware = ConveyorHardware()
+            controller.configure_conveyor(conveyor_hardware.write_output,
+                                          conveyor_store)
+            print('[station_web] conveyor GPIO control ready', flush=True)
+        except Exception as error:
+            controller.configure_conveyor(None, conveyor_store)
+            print(f'[station_web] conveyor GPIO unavailable: {error}', flush=True)
     controller.configure_web_teleop(teleop_manager)
     controller.configure_command_bus(command_bus)
     docking_settings = DockingSettings()
@@ -351,7 +402,8 @@ def main():
             args=(command_bus, shared_status, scan_buffer, pose_buffer,
                   map_buffer, teleop_manager, systemd_gateway, security,
                   site_service, arbiter, stop_event, ready_event,
-                  host, port, docking_settings, camera_preview, visual_feed),
+                  host, port, docking_settings, camera_preview, visual_feed,
+                  conveyor_store),
             daemon=True,
         )
         server_thread.start()
@@ -368,6 +420,12 @@ def main():
         def publish_status():
             nonlocal next_system
             snapshot = controller.status_snapshot()
+            if conveyor_hardware is not None:
+                try:
+                    conveyor_hardware.set_task_indicator(controller.output_indicator())
+                except Exception as error:
+                    controller.get_logger().error(
+                        f'任务指示灯写入失败: {error}', throttle_duration_sec=5.0)
             shared_status.update(snapshot)
             pose_gate.observe(bool(snapshot.get('amcl_fresh')))
             shared_status.update(pose_gate.snapshot())
@@ -391,6 +449,12 @@ def main():
             controller.shutdown(error=fatal)
         except Exception as error:  # noqa: BLE001 - never mask the original fault
             print(f'[station_web] shutdown failed: {error}', flush=True)
+        try:
+            controller._all_conveyor_off()
+            if conveyor_hardware is not None:
+                conveyor_hardware.close()
+        except Exception as error:
+            print(f'[station_web] conveyor shutdown failed: {error}', flush=True)
         controller.docking.close()
         if visual_feed is not None:
             visual_feed.stop()

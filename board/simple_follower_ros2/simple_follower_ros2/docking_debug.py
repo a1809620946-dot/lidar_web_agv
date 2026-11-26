@@ -32,6 +32,8 @@ from typing import NamedTuple
 from simple_follower_ros2 import docking_geometry as geometry
 from simple_follower_ros2 import docking_legacy_servo
 from simple_follower_ros2 import docking_pose_control
+from simple_follower_ros2.navigation_controller import SegmentConfig, track_segment
+from simple_follower_ros2.path_guidance import GuidanceParams
 
 
 SCHEMA_VERSION = 2
@@ -39,6 +41,13 @@ MIN_STABLE_FRAMES = 5
 UNVALIDATED_MIN_Z = 0.15
 PROGRESS_WINDOW_SECONDS = 3.0
 DISTINCT_FRAMES_FOR_ARRIVAL = 3
+ORIENTATION_HOLD_SECONDS = .20
+ORIENTATION_HOLD_COOLDOWN = .30
+ORIENTATION_HOLD_MAX_JUMP_DEG = 6.
+ORIENTATION_HOLD_MAX_POSITION_SHIFT = .01
+STOPPED_RANGE_WINDOW = 5
+STOPPED_RANGE_JITTER = .001
+APPROACH_DECELERATION_ZONE = .10
 
 #: Plan 2026-11-16 limited rollback: the forward-approach strategy identity is
 #: fixed when the run is created and never switched while a run is active.
@@ -48,6 +57,10 @@ DISTINCT_FRAMES_FOR_ARRIVAL = 3
 #: explicit construction argument, never by a saved setting, a task field or a
 #: running-run failover.
 FORWARD_STRATEGY = docking_legacy_servo.POLICY
+LINE_STRATEGY = 'line_v2'
+LINE_MAX_ENTRY_OFFSET = .05
+LINE_MAX_ENTRY_ANGLE = math.radians(10.)
+LINE_BRAKE = GuidanceParams()
 
 #: Plan 112 S2+S3 (plan 111 section 3.5 / H03): a planning failure before the
 #: target distance band first stops the chassis and re-evaluates while stopped
@@ -71,6 +84,7 @@ GROUPS = (
     ('marker', '标签与标定'),
     ('entry', '启动范围'),
     ('approach', '接近控制'),
+    ('line_v2', '精停 V2 动力控制'),
     ('final', '最终停靠'),
     ('safety', '保护与停止'),
 )
@@ -120,6 +134,14 @@ FIELDS = {
         .005, .005, .02, .001, '最低有效前进速度', 'approach', 'm/s'),
     'final_zone': FieldSpec(
         .15, .05, .30, .01, '近端范围', 'approach', 'm'),
+    'v2_far_speed': FieldSpec(
+        .04, .005, .20, .005, 'V2 远段限速', 'line_v2', 'm/s'),
+    'v2_near_speed': FieldSpec(
+        .01, .005, .04, .001, 'V2 近段限速', 'line_v2', 'm/s'),
+    'v2_near_distance': FieldSpec(
+        .20, .05, .60, .01, '距目标剩余多少时进入近段', 'line_v2', 'm'),
+    'v2_return_speed': FieldSpec(
+        .03, .005, .20, .005, 'V2 直线返航速度', 'line_v2', 'm/s'),
 
     'target_distance': FieldSpec(
         .40, .05, .90, .001, '最终轴向距离 z（相机→标签平面）', 'final', 'm'),
@@ -152,6 +174,7 @@ FIELDS = {
         .05, .02, .10, .005, '水平居中带', 'safety', '比例'),
 }
 DEFAULTS = {key: spec.default for key, spec in FIELDS.items()}
+LINE_FIELDS = frozenset(key for key, spec in FIELDS.items() if spec.group == 'line_v2')
 
 LEGACY_KEYS = frozenset((
     'marker_id', 'marker_size', 'target_distance', 'target_lateral',
@@ -170,11 +193,15 @@ ENTRY_CODES = frozenset((
 
 
 def config_hash(config):
-    """Stable hash of the values that define a run/calibration."""
-
+    """Stable identity of the saved parameters used by a run."""
     payload = json.dumps(config, sort_keys=True, separators=(',', ':'),
                          allow_nan=False)
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()[:16]
+
+
+def calibration_config_hash(config):
+    return config_hash({key: value for key, value in config.items()
+                        if key not in LINE_FIELDS})
 
 
 def migrate_config(value):
@@ -189,6 +216,16 @@ def migrate_config(value):
     if not isinstance(value, dict):
         raise ValueError('参数必须为对象')
     keys = set(value)
+    if keys in (set(FIELDS) - {'v2_return_speed'},
+                set(FIELDS) - {'v2_return_speed', 'min_linear'}):
+        config, _ = migrate_config({**value, 'v2_return_speed': DEFAULTS['v2_return_speed']})
+        return config, True
+    if keys in (set(FIELDS) - LINE_FIELDS, set(FIELDS) - LINE_FIELDS - {'min_linear'}):
+        value = {**value, 'v2_far_speed': value['max_linear'],
+                 'v2_near_speed': value['final_max_linear'], 'v2_near_distance': .20,
+                 'v2_return_speed': DEFAULTS['v2_return_speed']}
+        config, _migrated = migrate_config(value)
+        return config, True
     if keys == set(FIELDS):
         return {key: value[key] for key in FIELDS}, False
     if keys == set(FIELDS) - {'min_linear'}:
@@ -256,6 +293,9 @@ def _relationships(config):
         problems.append({
             'field': 'final_max_linear',
             'message': '近端最高速度不能大于接近最高速度'})
+    if config['v2_near_speed'] > config['v2_far_speed']:
+        problems.append({'field': 'v2_near_speed',
+                         'message': 'V2 近段限速不能大于远段限速'})
     if config['min_linear'] > min(config['max_linear'], config['final_max_linear']):
         problems.append({'field': 'min_linear',
                          'message': '最低有效前进速度不能超过接近或近端最高速度'})
@@ -315,9 +355,20 @@ def _wrap_deg(value):
     return (value + 180.) % 360. - 180.
 
 
+def manual_near_entry(evaluation):
+    blockers = evaluation.get('blockers', ())
+    if (len(blockers) != 1 or blockers[0].get('code') != 'TARGET_NEAR_UNVALIDATED'
+            or blockers[0].get('manual_near_override') is not True):
+        return evaluation
+    warning = {**blockers[0], 'code': 'MANUAL_NEAR_OVERRIDE',
+               'message': '本次手动调试允许未标定的近距目标'}
+    return {**evaluation, 'can_start': True, 'code': 'READY', 'blockers': [],
+            'warnings': [*evaluation.get('warnings', ()), warning]}
+
+
 def evaluate_docking_entry(config, observation=None, health=None,
                            geometry_info=None, stable=True, revision=0,
-                           now=None):
+                           now=None, *, require_entry_yaw=True):
     """One verdict shared by the web page, the API and the control thread.
 
     ``health`` supplies equipment blockers the pure geometry cannot see::
@@ -383,7 +434,7 @@ def evaluate_docking_entry(config, observation=None, health=None,
             checks.append({'code': 'OBSERVATION_FRESH', 'ok': True,
                            'message': f'观测新鲜 {age * 1000:.0f} ms'})
             _entry_checks(normalized, observation, geometry_info,
-                          blockers, warnings, checks)
+                          blockers, warnings, checks, require_entry_yaw)
 
     if stable:
         checks.append({'code': 'ENTRY_STABLE', 'ok': True,
@@ -421,7 +472,7 @@ def evaluate_docking_entry(config, observation=None, health=None,
 
 
 def _entry_checks(config, observation, geometry_info, blockers, warnings,
-                  checks):
+                  checks, require_entry_yaw):
     distance = float(observation.get('distance', 0.0))
     lateral = float(observation.get('lateral', 0.0))
     yaw = float(observation.get('yaw_deg', 0.0))
@@ -452,17 +503,19 @@ def _entry_checks(config, observation, geometry_info, blockers, warnings,
     else:
         checks.append({'code': 'ENTRY_LATERAL', 'ok': True,
                        'message': f'横向 {lateral:+.3f} m'})
+    yaw = _wrap_deg(yaw - config['target_yaw_deg'])
     if abs(yaw) > config['entry_max_yaw_deg']:
-        blockers.append(_blocker(
-            'ENTRY_YAW_EXCEEDED',
-            f'姿态偏差 {yaw:+.1f}° 超出 ±'
+        issues = blockers if require_entry_yaw else warnings
+        issues.append(_blocker(
+            'ENTRY_YAW_EXCEEDED' if require_entry_yaw else 'DEBUG_ENTRY_YAW',
+            f'相对目标姿态偏差 {yaw:+.1f}°，超过正式任务入口限制 ±'
             f'{config["entry_max_yaw_deg"]:.1f}°',
             'entry_max_yaw_deg', measured=yaw,
             limit=config['entry_max_yaw_deg'], unit='°',
             excess=abs(yaw) - config['entry_max_yaw_deg']))
     else:
         checks.append({'code': 'ENTRY_YAW', 'ok': True,
-                       'message': f'姿态 {yaw:+.1f}°'})
+                       'message': f'相对目标姿态偏差 {yaw:+.1f}°'})
 
     corners = observation.get('corners')
     margin = observation.get('margin')
@@ -498,13 +551,22 @@ def _target_checks(config, geometry_info, blockers, warnings, checks):
     validated_min = geometry_info.get('validated_min_z')
     if not calibration_valid or validated_min is None:
         validated_min = UNVALIDATED_MIN_Z
+    use_direct_target = (geometry_info.get('frozen_direct_distance') is True
+                         and not calibration_valid and config['target_gap'] == 0)
     if float(target_z) < float(validated_min) - 1e-9:
-        blockers.append(_blocker(
+        blocker = _blocker(
             'TARGET_NEAR_UNVALIDATED',
             f'目标轴向距离 {float(target_z):.3f} m 低于已验证下限 '
             f'{float(validated_min):.3f} m；0.15 m 以下必须先做近距标定',
             'target_distance', measured=float(target_z),
-            limit=float(validated_min), unit='m'))
+            limit=float(validated_min), unit='m')
+        if not calibration_valid and config['target_gap'] == 0:
+            blocker['manual_near_override'] = True
+        if use_direct_target:
+            warnings.append({**blocker, 'code': 'MISSION_NEAR_DIRECT_DISTANCE',
+                             'message': f'任务使用码头绑定的直接距离 {float(target_z):.3f} m'})
+        else:
+            blockers.append(blocker)
     else:
         checks.append({'code': 'TARGET_REACHABLE', 'ok': True,
                        'message': f'目标 z={float(target_z):.3f} m '
@@ -515,7 +577,7 @@ def _target_checks(config, geometry_info, blockers, warnings, checks):
             'code': 'CAMERA_OFFSET_DEFAULT',
             'message': '相机安装偏置仍为 0：居中目标按相机轴线计算，'
                        '若机械轴线不同需先量取并填写'})
-    if (config['target_gap'] <= 0
+    if (not use_direct_target and config['target_gap'] <= 0
             and config['target_distance'] < UNVALIDATED_MIN_Z):
         warnings.append({
             'code': 'DISTANCE_BELOW_UNVALIDATED',
@@ -665,10 +727,15 @@ def teach_mechanical_target(record, *, mechanical_confirmed=False):
 class DockingRun:
     """One run; only distinct fresh camera timestamps count toward arrival."""
 
-    def __init__(self, config, now, run_id='', strategy=FORWARD_STRATEGY):
+    def __init__(self, config, now, run_id='', strategy=FORWARD_STRATEGY,
+                 *, require_entry_yaw=True):
+        self.require_entry_yaw = require_entry_yaw
         self.run_id = run_id
         self.config = dict(config)
+        if strategy == LINE_STRATEGY:
+            self.config, _ = migrate_config(config)
         self.strategy = strategy
+        self._line_segment = None
         self.started = now
         self.last_valid = now
         self.last_stamp = None
@@ -680,10 +747,14 @@ class DockingRun:
         self.best_error = None
         self.best_at = None
         self._endpoint_since = None
+        self._stopped_ranges = deque(maxlen=STOPPED_RANGE_WINDOW)
         self.control = {}
         self._quality_reference = None
         self._quality_pending = None
         self._quality_count = 0
+        self._quality_hold = None
+        self._quality_hold_count = 0
+        self._quality_retry_at = now
         self._command_at = None
         #: Plan 112 S2/S3: last accepted endpoint (hysteresis input) and the
         #: bounded stop-and-revalidate window after a planning failure.
@@ -706,6 +777,24 @@ class DockingRun:
     def _reset_stability(self):
         self.stable_since, self.stable_frames = None, 0
 
+    def _stopped_range_consistent(self, sample, fresh_stamp, motion, result):
+        """Recognize small range oscillations after the forward command is latched off."""
+        c = self.config
+        upper = c['target_distance'] + c['distance_tolerance']
+        if (self._stationary_feedback(motion) is not True
+                or result not in ('approaching', 'settling')
+                or sample['distance'] > upper + STOPPED_RANGE_JITTER):
+            self._stopped_ranges.clear()
+            return False
+        if fresh_stamp:
+            self._stopped_ranges.append(sample['distance'])
+        if len(self._stopped_ranges) < STOPPED_RANGE_WINDOW:
+            return False
+        phase, _, _ = docking_legacy_servo.approach(
+            c, statistics.mean(self._stopped_ranges), sample['lateral'],
+            sample['yaw_deg'], require_entry_yaw=self.require_entry_yaw)
+        return phase == 'settling'
+
     def _progress_metric(self, dz):
         c = self.config
         # During forward approach, progress means closing the optical range.
@@ -715,8 +804,9 @@ class DockingRun:
         # by approach(); they are not relaxed by this watchdog.
         return max(0., dz / c['distance_tolerance'] - 1.)
 
-    def _visual_consistent(self, sample, now, motion):
-        """Pause on implausible orientation changes; reanchor only at rest.
+    def _visual_quality(self, sample, now, motion, *, may_hold,
+                        check_orientation=True):
+        """Hold the previous command briefly on one suspect orientation frame.
 
         Repeated frames add no evidence. Reacquisition has no independent
         renewable timer: last_valid/abort_timeout and the run budget bound it.
@@ -725,24 +815,56 @@ class DockingRun:
         pending = self._quality_pending
         if ref is None:
             self._quality_reference = (dict(sample), now)
-            return True
+            return 'accepted'
         if sample['stamp'] == ref[0]['stamp'] and pending is None:
-            return True
+            return 'accepted'
         elapsed = max(0., now-ref[1])
         limit = 2.0+math.degrees(self.config['max_angular'])*elapsed
-        jump = abs(_wrap_deg(sample['yaw_deg']-ref[0]['yaw_deg'])) > limit
-        if pending is None and not jump:
+        held = self._quality_hold
+        if held is not None:
+            # The tolerance cannot grow until a rejected frame becomes valid
+            # simply because that frame was returned on more control ticks.
+            limit = held[1]
+        jump = abs(_wrap_deg(sample['yaw_deg']-ref[0]['yaw_deg']))
+        position_shift = math.hypot(sample['lateral']-ref[0]['lateral'],
+                                    sample['distance']-ref[0]['distance'])
+        if check_orientation:
+            continuous = jump <= limit
+        else:
+            speed_key = 'v2_far_speed' if self.strategy == LINE_STRATEGY else 'max_linear'
+            continuous = (position_shift <= ORIENTATION_HOLD_MAX_POSITION_SHIFT
+                          + self.config[speed_key] * min(elapsed, self.config['lost_timeout']))
+        repeated_hold = held is not None and sample['stamp'] == held[0]
+        if pending is None and not repeated_hold and continuous:
             self._quality_reference = (dict(sample), now)
-            return True
+            self._quality_hold = None
+            return 'accepted'
+        hold_age_limit = min(ORIENTATION_HOLD_SECONDS, self.config['lost_timeout'])
+        if (pending is None and may_hold
+                and (repeated_hold or (held is None and now >= self._quality_retry_at))
+                and 0 <= sample['age'] <= hold_age_limit
+                and 0 <= elapsed + ref[0]['age'] <= hold_age_limit
+                and jump <= ORIENTATION_HOLD_MAX_JUMP_DEG
+                and position_shift <= ORIENTATION_HOLD_MAX_POSITION_SHIFT
+                and self._stationary_feedback(motion) is False
+                and motion['vx'] > REVALIDATE_LINEAR_LIMIT):
+            if held is None:
+                self._quality_hold = (sample['stamp'], limit)
+                self._quality_hold_count += 1
+                self._quality_retry_at = now + ORIENTATION_HOLD_COOLDOWN
+            return 'orientation_jump_hold'
+        self._quality_hold = None
         if pending is None:
             pending = self._quality_pending = {'sample': dict(sample), 'since': now,
                                                'stamp': sample['stamp'], 'frames': 1}
             self._quality_count += 1
         elif sample['stamp'] != pending['stamp']:
             anchor = pending['sample']
-            stable = (abs(_wrap_deg(sample['yaw_deg']-anchor['yaw_deg'])) <= 2.
-                      and math.hypot(sample['lateral']-anchor['lateral'],
-                                     sample['distance']-anchor['distance']) <= .01)
+            stable = (math.hypot(sample['lateral']-anchor['lateral'],
+                                 sample['distance']-anchor['distance'])
+                      <= ORIENTATION_HOLD_MAX_POSITION_SHIFT
+                      and (not check_orientation or abs(_wrap_deg(
+                          sample['yaw_deg']-anchor['yaw_deg'])) <= 2.))
             if stable:
                 pending['frames'] += 1
                 pending['stamp'] = sample['stamp']
@@ -755,8 +877,8 @@ class DockingRun:
         if pending['frames'] >= 3 and now-pending['since'] >= .2 and stationary:
             self._quality_reference = (dict(sample), now)
             self._quality_pending = None
-            return True
-        return False
+            return 'accepted'
+        return 'orientation_jump_wait' if check_orientation else 'position_jump_wait'
 
     @staticmethod
     def _stationary_feedback(motion):
@@ -966,21 +1088,81 @@ class DockingRun:
             'complete': self.last['phase'] == 'docked',
         }
 
-    def step(self, sample, now, ready=True, *, view=None, motion=None):
+    def _drive_line(self, sample, pose, dt):
         c = self.config
+        remaining = sample['distance'] - c['target_distance']
+        lateral = sample['lateral'] - c['target_lateral']
+        if self._line_segment is None:
+            x, y, yaw = pose
+            correction = math.atan2(-lateral, remaining)
+            if abs(lateral) > LINE_MAX_ENTRY_OFFSET or abs(correction) > LINE_MAX_ENTRY_ANGLE:
+                self.control['line_reason'] = 'entry_alignment'
+                return 'outside_entry', 0., 0.
+            heading = yaw + correction
+            length = math.hypot(remaining, lateral)
+            # Leave pursuit lookahead beyond the stop point. Tag range controls
+            # the stop, with a separate bound on travel beyond the first estimate.
+            end = (x + (length + .08) * math.cos(heading),
+                   y + (length + .08) * math.sin(heading))
+            self._line_segment = ((x, y), end, length)
+        start, end, length = self._line_segment
+        near = c['v2_near_speed']
+        near_distance = c['v2_near_distance']
+        if remaining <= near_distance:
+            speed = near
+        else:
+            # Invert the coarse navigator's braking envelope, budgeting only
+            # the excess stopping distance over the commissioned near speed.
+            a, delay = LINE_BRAKE.a_brake_min, LINE_BRAKE.tau_bound_s
+            cap = math.sqrt((near+a*delay)**2 + 2*a*(remaining-near_distance)) - a*delay
+            speed = min(c['v2_far_speed'], cap)
+        previous_speed = self.last.get('command', (0., 0.))[0]
+        speed = min(speed, max(near, previous_speed + LINE_BRAKE.a_brake_min * dt))
+        segment = track_segment(pose, start, end, SegmentConfig(
+            lookahead_m=.18, max_linear_m_s=speed,
+            max_angular_rad_s=c['max_angular'], approach_radius_m=0.,
+            corridor_m=.05))
+        self.control.update(
+            line_cross_m=segment.cross_track_m,
+            line_heading_error_deg=math.degrees(segment.heading_error_rad),
+            line_remaining_m=length-segment.along_m, visual_remaining_m=remaining,
+            line_speed_limit_m_s=speed,
+            line_phase='near' if remaining <= near_distance else 'far')
+        if segment.failed or segment.along_m > length + .03:
+            self.control['line_reason'] = segment.reason or 'past_expected_stop'
+            return 'outside_entry', 0., 0.
+        # Near the dock, add a bounded visual trim to the odometry heading.
+        trim = (1. - min(1., remaining / near_distance)) * (
+            -c['angular_gain'] * lateral)
+        bound = min(c['max_angular'], segment.linear * 4.)
+        return 'approaching', segment.linear, max(-bound, min(bound, segment.angular + trim))
+
+    def step(self, sample, now, ready=True, *, view=None, motion=None, line_pose=None):
+        c = self.config
+        line_mode = self.strategy == LINE_STRATEGY
+        line_wait = ''
+        if line_mode and line_pose is None:
+            line_wait = '等待新鲜融合里程计位姿'
+        elif (line_mode and self._line_segment is None
+              and self._stationary_feedback(motion) is not True):
+            line_wait = '等待交接点停稳后记录进站直线'
+        if line_wait:
+            ready = False
         command_dt = .05 if self._command_at is None else max(0., min(.2, now-self._command_at))
         self._command_at = now
         if now - self.last_valid > c['lost_timeout']:
             self._reset_stability()
+            self._stopped_ranges.clear()
         if now - self.started > c['max_duration']:
             self._set('timeout', f'超过单次测试最长时间 {c["max_duration"]:.0f} s')
             return 'timeout', 0., 0.
         if not ready or not sample or sample.get('age', float('inf')) > c['lost_timeout']:
             self._reset_stability()
+            self._stopped_ranges.clear()
             if now - self.last_valid > c['abort_timeout']:
                 self._set('lost', f'连续 {c["abort_timeout"]:.0f} s 没有有效观测')
                 return 'lost', 0., 0.
-            self._set('waiting', '等待新鲜标签或传感器数据')
+            self._set('waiting', line_wait or '等待新鲜标签或传感器数据')
             return 'waiting', 0., 0.
         if (sample.get('stamp') == self.last_stamp
                 and now - self.last_valid > c['lost_timeout']):
@@ -991,12 +1173,21 @@ class DockingRun:
             self._set('waiting', '等待标签时间戳推进')
             return 'waiting', 0., 0.
         self.control = {'strategy': self.strategy}
-        if self.strategy == FORWARD_STRATEGY:
+        if self.strategy in (FORWARD_STRATEGY, LINE_STRATEGY):
             # The restored early servo is a pure function of the three measured
             # axes: no terminal-pose plan, no candidate search, no stop-and-
             # revalidate window and no retry budget on this path.
             result, v, w = docking_legacy_servo.approach(
-                c, sample['distance'], sample['lateral'], sample['yaw_deg'])
+                c, sample['distance'], sample['lateral'], sample['yaw_deg'],
+                require_entry_yaw=self.require_entry_yaw)
+            if result == 'approaching' and line_mode and self._endpoint_since is None:
+                result, v, w = self._drive_line(sample, line_pose, command_dt)
+            elif result == 'approaching' and not line_mode:
+                transition = (sample['distance'] - c['target_distance'] - c['final_zone'])
+                blend = max(0., min(1., transition / APPROACH_DECELERATION_ZONE))
+                speed_cap = (c['final_max_linear'] + (c['max_linear'] - c['final_max_linear'])
+                             * blend * blend * (3. - 2. * blend))
+                v = min(v, speed_cap)
             self.control['policy'] = self.strategy
         else:
             result, v, w = approach(c, sample['distance'], sample['lateral'],
@@ -1011,22 +1202,45 @@ class DockingRun:
                     self._planned_target = target
         if result == 'invalid':
             self._reset_stability()
+            self._stopped_ranges.clear()
             if now - self.last_valid > c['abort_timeout']:
                 self._set('lost', '观测数值无效超过退出时间')
                 return 'lost', 0., 0.
             self._set('waiting', '观测数值无效')
             return 'waiting', 0., 0.
-        if (self.last_stamp is not None and sample['stamp'] < self.last_stamp):
+        held_stamp = self._quality_hold[0] if self._quality_hold is not None else self.last_stamp
+        if held_stamp is not None and sample['stamp'] < held_stamp:
             self._reset_stability()
             self._set('lost', '标签时间戳回退，禁止继续精停')
             return 'lost', 0., 0.
-        if not self._visual_consistent(sample, now, motion):
+        may_hold = (self.strategy == FORWARD_STRATEGY and result == 'approaching'
+                    and self.last['phase'] == 'approaching'
+                    and self._endpoint_since is None
+                    and sample['distance'] > (
+                        c['target_distance'] + c['final_zone']
+                        + c['max_linear'] * ORIENTATION_HOLD_SECONDS))
+        check_orientation = (self.require_entry_yaw or self.strategy not in
+                             (FORWARD_STRATEGY, LINE_STRATEGY)
+                             or result != 'approaching' or self._endpoint_since is not None)
+        quality = self._visual_quality(
+            sample, now, motion, may_hold=may_hold and check_orientation,
+            check_orientation=check_orientation)
+        self.control.update(quality_pauses=self._quality_count,
+                            quality_holds=self._quality_hold_count)
+        if quality != 'accepted':
             self._reset_stability()
-            self.control.update(quality='orientation_jump_wait', quality_pauses=self._quality_count)
+            self._stopped_ranges.clear()
+            self.control['quality'] = quality
+            if quality == 'orientation_jump_hold':
+                previous_v, previous_w = self.last['command']
+                command = min(v, previous_v), previous_w
+                self.last['command'] = command
+                return 'approaching', *command
+            axis = '角度' if check_orientation else '位置'
             if now-self.last_valid > c['abort_timeout']:
-                self._set('lost', '视觉角度连续性未恢复，等待超时')
+                self._set('lost', f'视觉{axis}连续性未恢复，等待超时')
                 return 'lost', 0., 0.
-            self._set('waiting', '视觉角度突变，停车等待连续稳定观测')
+            self._set('waiting', f'视觉{axis}突变，停车等待连续稳定观测')
             return 'waiting', 0., 0.
         fresh_stamp = sample['stamp'] != self.last_stamp
         if fresh_stamp:
@@ -1036,7 +1250,7 @@ class DockingRun:
                 self.best_error, self.best_at = None, None
             self.last_stamp = sample['stamp']
             self.last_valid = now
-        plan_failed = (self.strategy != FORWARD_STRATEGY
+        plan_failed = (self.strategy not in (FORWARD_STRATEGY, LINE_STRATEGY)
                        and result == 'alignment_required'
                        and self.control.get('solution') is False
                        and sample['distance']-c['target_distance']
@@ -1056,9 +1270,13 @@ class DockingRun:
         # evidence; do not creep forward again when range jitters at contact.
         if self._endpoint_since is None and result in ('settling', 'alignment_required'):
             self._endpoint_since = now
+        raw_settling = result == 'settling'
         if self._endpoint_since is not None:
             budget = max(3.0, c['stable_seconds'] + 1.0)
             expired = now - self._endpoint_since >= budget
+            if (self.strategy == FORWARD_STRATEGY
+                    and self._stopped_range_consistent(sample, fresh_stamp, motion, result)):
+                result = 'settling'
             if result == 'approaching':
                 result = 'alignment_required'
             if result == 'alignment_required' and not expired:
@@ -1073,7 +1291,7 @@ class DockingRun:
         else:
             endpoint_expired = False
         if result == 'settling':
-            if fresh_stamp:
+            if fresh_stamp and raw_settling:
                 if self.stable_since is None:
                     self.stable_since = now
                     self.stable_frames = 0
@@ -1089,6 +1307,9 @@ class DockingRun:
             return 'settling', 0., 0.
         self._reset_stability()
         if result in ('too_close', 'alignment_required', 'outside_entry'):
+            if line_mode and self.control.get('line_reason'):
+                self._set(result, '直线进站偏差超限，请重新对准码头')
+                return result, 0., 0.
             self._set(result, '')
             return result, 0., 0.
 
@@ -1786,6 +2007,7 @@ class DockingSettings:
         self._lock = threading.Lock()
         self.config = dict(DEFAULTS)
         self.revision = 0
+        self.profile_revision = 0
         self.error = ''
         self.last_request = ''
         self.review = []
@@ -1805,11 +2027,13 @@ class DockingSettings:
             if isinstance(raw, dict) and isinstance(raw.get('config'), dict):
                 config = raw['config']
                 self.revision = int(raw.get('revision') or 1)
+                self.profile_revision = int(raw.get('profile_revision', self.revision))
                 self.review = list(raw.get('review') or ())
                 config, self.migrated = migrate_config(config)
             else:
                 config, self.migrated = migrate_config(raw)
                 self.revision = 1
+                self.profile_revision = 1
         except (ValueError, TypeError) as error:
             self.error = f'参数文件无效，请重新保存：{error}'
             return
@@ -1822,7 +2046,7 @@ class DockingSettings:
         if self.migrated:
             self._backup()
             try:
-                self._write(config, self.revision, problems)
+                self._write(config, self.revision, self.profile_revision, problems)
             except OSError as error:
                 self.error = f'参数迁移写回失败：{error}'
 
@@ -1840,6 +2064,8 @@ class DockingSettings:
                     'error': self.error, 'last_request': self.last_request,
                     'schema_version': SCHEMA_VERSION,
                     'config_hash': config_hash(self.config),
+                    'profile_revision': self.profile_revision,
+                    'profile_hash': calibration_config_hash(self.config),
                     'review': list(self.review),
                     'migrated': self.migrated}
 
@@ -1847,7 +2073,7 @@ class DockingSettings:
         state = self.calibration.snapshot()
         if with_config:
             state['status'] = geometry.calibration_status(
-                state.get('model'), config_hash(self.config))
+                state.get('model'), calibration_config_hash(self.config))
         return state
 
     def reject(self, request_id, message):
@@ -1856,18 +2082,24 @@ class DockingSettings:
 
     def save(self, config, request_id):
         config = validate_config(config)
-        self._write(config, self.revision + 1, [])
         with self._lock:
+            revision = self.revision + 1
+            profile_revision = self.profile_revision
+            if calibration_config_hash(config) != calibration_config_hash(self.config):
+                profile_revision = revision
+            self._write(config, revision, profile_revision, [])
             self.config = config
-            self.revision += 1
+            self.revision = revision
+            self.profile_revision = profile_revision
             self.last_request, self.error = request_id, ''
             self.review = []
             self.migrated = False
 
-    def _write(self, config, revision, problems):
+    def _write(self, config, revision, profile_revision, problems):
         payload = {
             'schema_version': SCHEMA_VERSION,
             'revision': revision,
+            'profile_revision': profile_revision,
             'saved_at': time.time(),
             'config_hash': config_hash(config),
             'review': problems,

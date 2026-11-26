@@ -11,6 +11,7 @@
 
   function showLogin(message = "") {
     let overlay = document.querySelector("#authOverlay");
+    if (overlay && !overlay.hidden) return;
     if (!overlay) {
       overlay = document.createElement("div");
       overlay.id = "authOverlay";
@@ -27,8 +28,11 @@
       document.body.append(overlay);
       overlay.querySelector("#loginForm").addEventListener("submit", async (event) => {
         event.preventDefault();
+        const button = event.currentTarget.querySelector('button[type="submit"]');
+        if (button.disabled) return;
         const error = overlay.querySelector("#loginError");
         error.textContent = "";
+        button.disabled = true;
         try {
           const response = await fetch("/api/v1/auth/login", {
             method: "POST",
@@ -43,12 +47,13 @@
           window.location.reload();
         } catch (failure) {
           error.textContent = failure.message;
+          button.disabled = false;
         }
       });
     }
     overlay.hidden = false;
     overlay.querySelector("#loginError").textContent = message;
-    setTimeout(() => overlay.querySelector("#loginUser")?.focus(), 30);
+    overlay.querySelector("#loginUser").focus();
   }
 
   async function refreshSession() {

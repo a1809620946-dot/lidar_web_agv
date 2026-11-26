@@ -16,6 +16,8 @@
           <span id="dockPhase" class="dock-badge" role="status" aria-live="polite">观察中</span>
         </div>
         <div class="button-row">
+          <label>精停策略 <select id="dockStrategy"><option value="">原精停</option><option value="line_v2">精停 V2 · 直线进站</option></select></label>
+          <label>调试码头 <select id="dockTarget"><option value="">手动参数</option></select></label>
           <button id="dockStart" class="compact-button primary" type="button" disabled>开始精停测试</button>
           <button id="dockCancel" class="compact-button" type="button">停止测试</button>
           <button id="dockEstop" class="compact-button danger" type="button">急停</button>
@@ -30,6 +32,7 @@
         <p id="dockReadiness" class="dock-notice">等待控制器状态</p>
         <ul id="dockBlockers" class="dock-blockers"></ul>
         <label class="dock-confirm"><input id="dockConfirm" type="checkbox">已核对标签尺寸、相机方向、外壳与传送带净空，现场允许本次低速前进测试</label>
+        <div id="dockNearOverrideRow" hidden><label class="dock-confirm"><input id="dockNearOverride" type="checkbox">仅本次手动调试，允许使用低于 0.15 m 的未标定距离目标</label></div>
       </details>
     </div>
     <p class="hint">本页是手动精停调试；自动任务请在「地图与任务 → 任务」选择 NAV_DOCK（终点必须是码头）。离开本页只会停止画面拉流，不会取消后台任务。</p>
@@ -84,7 +87,7 @@
         <details class="workbench-card dock-calibration">
           <summary>静态标定 <span class="dock-optional">可选</span>：把相机 z 换算成机械间隙</summary>
           <p id="dockCalNeeds" class="hint">当前配置是否需要标定，见下方状态。</p>
-          <p class="hint">只有两种情况需要它：① 目标 z 要设到 <b>0.15 m 以下</b>；② 想按“传送带机械间隙”（target_gap）控制。若只按目标 z（例如 0.40 m）停，可以不标定。</p>
+          <p class="hint">按传送带机械间隙控制，或自动任务使用低于 0.15 m 的目标 z，需要静态标定。手动距离调试可为本次测试单独确认未标定近距目标。</p>
           <p class="hint">每个点必须同时满足：车辆停稳、标签与相机接近平行（姿态角 ≤5°）、<b>实测间隙与上一点不同</b>。建议按 80 / 50 / 20 mm 三个位置各测一次；同一间隙重复记录无法拟合 offset。残差超过 12 mm 会判无效，页面会指出残差最大的点。</p>
           <label class="dock-gap-input">实测机械间隙 m<input id="dockGap" type="number" step="0.001" min="0" max="0.30" value="0.080"></label>
           <div class="button-row">
@@ -113,20 +116,94 @@
         </form>
         <p id="dockMessage" class="dock-notice" role="status" aria-live="polite">等待参数</p>
         <details><summary>参数与能力说明</summary>
-          <p>本页转向仍由横向偏差比例控制，标签法线角度只作准入/达标判据；新的短时域居中与姿态控制器目前只做影子预测，不驱动车辆，不能宣称“始终居中”已完成。</p>
+          <p>手动调试前进时按横向偏差纠偏，法线角度供观察。到目标距离后停车复核横向和角度。</p>
           <p>启动距离 1.00 m 指相机到标签的三维距离 ρ，不是允许 1 m 横向误差。横向、角度、稳定时间分别可配；放大阈值不能绕过视野和扫掠条件。</p>
           <p>目标距离软件可表达至 0.05 m，但 0.15 m 以下必须完成近距标定并通过现场验证；默认 20 mm / 3° 只代表跑通阈值，不代表输送带精度已达标。</p>
           <p>雷达停车距离以雷达为基准，须覆盖外壳与输送带突出部分；只检查前方 ±40°，不能代替现场净空确认。</p>
           <p>检测器沿用原始图像与 rectified=true；镜头畸变非零时测距精度须另行验证。每次运行会记录配置、入口判定与终态，可导出最近一次报告。</p>
         </details>
       </div>
-    </div>`;
+    </div>
+    <section class="conveyor-workbench" id="conveyorWorkbench" aria-labelledby="conveyorTitle">
+      <div class="conveyor-head">
+        <div class="conveyor-head-title">
+          <h3 id="conveyorTitle">传送带调试</h3>
+          <span id="conveyorState" class="conveyor-state" role="status" aria-live="polite">读取中</span>
+        </div>
+        <span id="conveyorInterlock" class="hint"></span>
+      </div>
+      <div class="conveyor-manual" role="group" aria-labelledby="conveyorManualTitle">
+        <span id="conveyorManualTitle" class="conveyor-group-label">手动脉冲</span>
+        <label class="conveyor-field">时长
+          <input id="conveyorManualSeconds" type="number" min="0.1" max="60" step="0.1" value="3" inputmode="decimal" aria-describedby="conveyorManualHint">
+          <span class="conveyor-field-unit">秒</span>
+        </label>
+        <button id="conveyorBackward" class="compact-button" type="button" title="DO6">反转</button>
+        <button id="conveyorStop" class="compact-button danger" type="button">停止（优先）</button>
+        <button id="conveyorForward" class="compact-button" type="button" title="DO7">正转</button>
+      </div>
+      <p id="conveyorManualHint" class="hint">手动动作 0.1–60 秒，到时自动停止；停止请求优先于启动，并在自动任务中终止传送带流程、禁止倒车。</p>
+      <div class="conveyor-manual" role="group" aria-label="状态灯测试">
+        <span class="conveyor-group-label">状态灯测试（2 秒）</span>
+        <button id="conveyorGreenLamp" class="compact-button" type="button" disabled>绿灯 DO4</button>
+        <button id="conveyorRedLamp" class="compact-button" type="button" disabled>红灯 DO5</button>
+      </div>
+      <div class="conveyor-editor-head">
+        <div>
+          <strong id="conveyorEditorTitle">精停后自动执行</strong>
+          <span id="conveyorEditorMeta" class="hint">尚未读取</span>
+        </div>
+        <div class="button-row">
+          <button id="conveyorAdd" class="compact-button" type="button">添加步骤</button>
+        </div>
+      </div>
+      <p class="hint">精停停车确认后按顺序执行；全部步骤完成且输出确认停止后才允许倒车。单步 0.1–60 秒、最多 20 步、总计不超过 600 秒。DO6（反转）和 DO7（正转）没有角度反馈，只支持按秒计时。</p>
+      <div class="conveyor-table" role="group" aria-label="传送带步骤列表">
+        <div class="conveyor-table-head" aria-hidden="true">
+          <span>序号</span><span>动作</span><span>时长</span><span>单位</span><span>排序 / 删除</span>
+        </div>
+        <ol id="conveyorSteps" class="conveyor-steps"></ol>
+      </div>
+      <p id="conveyorEmpty" class="conveyor-empty" hidden>当前没有步骤：精停停车确认后会跳过传送带流程，直接开始倒车。删除全部步骤并保存也是有效配置。</p>
+      <div class="conveyor-actions">
+        <button id="conveyorSave" class="compact-button primary" type="button">保存并应用</button>
+        <button id="conveyorReload" class="compact-button" type="button">重新读取</button>
+        <span id="conveyorMessage" role="status" aria-live="polite"></span>
+      </div>
+    </section>`;
   const $ = (id) => root.querySelector(`#${id}`);
   const api = (path, method = "GET", body) => window.s100Api(path, { method, body });
   let fields = null, groups = [], saved = null, runtime = null, dirty = false, pending = null;
+  let targetRequest = null, targetSignature = "", appliedTarget = null;
   let revision = null, robot = {}, online = false, polling = false, busy = false;
   let lastResponseAt = 0, startPending = null, frameStamp = null, frozen = false;
   let frameOverlay = null;
+  // The conveyor editor keeps four things apart on purpose (plan 123 C03/C12):
+  // the last server-acknowledged config, the local draft, the live controller
+  // status and the in-flight save/action state.  A status refresh may only
+  // touch the third one; it must never rebuild the editor DOM around the
+  // user's caret, open select menu or half-typed number.
+  const CONVEYOR_MAX_STEPS = 20;
+  const CONVEYOR_MIN_SECONDS = 0.1;
+  const CONVEYOR_MAX_SECONDS = 60;
+  const CONVEYOR_MAX_TOTAL_SECONDS = 600;
+  const CONVEYOR_MANUAL_MIN_SECONDS = 0.1;
+  const CONVEYOR_MANUAL_MAX_SECONDS = 60;
+  const CONVEYOR_STATUS_STALE_MS = 2500;
+  const CONVEYOR_ACTION_TIMEOUT_MS = 6000;
+  const CONVEYOR_STEP_ACTIONS = [["backward", "反转"], ["stop", "停止"], ["forward", "正转"]];
+  let conveyorStatus = {};
+  let conveyorStatusAt = 0;
+  let conveyorSaved = { steps: [] };
+  let conveyorDraft = [];
+  let conveyorRowSeq = 0;
+  let conveyorRows = new Map();
+  let conveyorSaving = false;
+  let conveyorActionBusy = false;
+  let conveyorSaveSeq = 0;
+  let conveyorRequestSeq = 0;
+  let conveyorPendingOp = null;
+  let conveyorNotice = { text: "", error: false };
   let cameraTimer = null, cameraRequest = null, cameraUrl = null, cameraEpoch = 0;
   const page = root.closest("[data-app-panel]");
   const visible = () => !root.hidden && !page?.hidden && !document.hidden;
@@ -146,17 +223,25 @@
   const PHASES = { idle: "观察中", preparing: "准备检查中", waiting: "等待标签", centering: "回中接近中", approaching: "低速对接中", settling: "稳定确认中", stopping: "停车确认中", docked: "达标", stopped: "已停止", rejected: "未启动", fault: "故障", retreating: "视觉倒退退出中", returned: "已回到交接参考" };
   const fmt = (value, digits, unit) => (typeof value === "number" && Number.isFinite(value)) ? `${value.toFixed(digits)}${unit || ""}` : "—";
 
+  function manualNearAvailable(entry) {
+    return entry.blockers?.length === 1 && entry.blockers[0].code === "TARGET_NEAR_UNVALIDATED"
+      && entry.blockers[0].manual_near_override === true;
+  }
+
   function startBlockedReason(idle, entry, active) {
     if (!online) return "控制器状态失联，暂不可开始";
     if (!operator()) return "当前账号只有只读权限，不能开始测试";
     if (busy) return "正在提交上一个请求，请稍候";
+    if (targetRequest) return "等待应用所选码头";
     if (pending) return "参数正在保存，等“参数已保存并应用”后再开始";
     if (active) return "测试正在进行中，请先停止";
     if (startPending) return "启动请求已提交，等待控制器接收（不要重复点击）";
     if (!["TOPOLOGY", "LEGACY_NAV"].includes(robot.mode)) return `当前模式 ${robot.mode}，请先切换到拓扑模式`;
     if (!idle) return `车辆不空闲（${robot.estop_active ? "急停锁定" : robot.teleop_claimed ? "手动驾驶占用" : robot.state}）`;
     if (dirty) return "有未保存的参数修改，请先保存并等待生效";
-    if (!entry.can_start) return `入口条件不满足：${entry.blockers?.[0]?.message || "等待传感器"}`;
+    if (!entry.can_start && !(manualNearAvailable(entry) && $("dockNearOverride").checked)) {
+      return `入口条件不满足：${entry.blockers?.[0]?.message || "等待传感器"}`;
+    }
     if (!$("dockConfirm").checked) return "请先勾选“已核对标签尺寸、相机方向、外壳与传送带净空”的现场确认";
     return "";
   }
@@ -165,11 +250,19 @@
     const idle = ["IDLE", "DOCKED"].includes(robot.state) && !robot.teleop_claimed && !robot.estop_active;
     const entry = runtime?.entry || {};
     const active = Boolean(runtime?.active);
+    const near = online && idle && operator() && !active && !dirty && !pending && manualNearAvailable(entry);
+    $("dockNearOverrideRow").hidden = !near;
+    if (!near) $("dockNearOverride").checked = false;
     const edit = online && idle && admin() && !pending && !busy && !active;
-    $("dockFields").disabled = !edit;
+    const bound = Boolean(runtime?.debug_dock_id);
+    $("dockTarget").disabled = !online || !idle || !operator() || active || busy || Boolean(pending) || Boolean(targetRequest);
+    $("dockFields").disabled = !edit || bound;
     for (const id of ["dockSave", "dockDefaults", "dockPresetSafe", "dockCameraStart", "dockDetectorStart", "dockDetectorStop", "dockCalPoint", "dockCalUndo", "dockCalFit", "dockCalReset"]) $(id).disabled = !edit;
     const calibrated = runtime?.calibration?.status === "valid";
     $("dockPresetNear").disabled = !edit || !calibrated;
+    if (bound) {
+      for (const id of ["dockSave", "dockDefaults", "dockPresetSafe", "dockPresetNear", "dockCalPoint", "dockCalUndo", "dockCalFit", "dockCalReset"]) $(id).disabled = true;
+    }
     $("dockReload").disabled = !online || Boolean(pending) || busy;
     $("dockExport").disabled = !online;
     const reason = startBlockedReason(idle, entry, active);
@@ -196,6 +289,7 @@
       const section = document.createElement("section");
       section.className = "dock-group";
       if (group.id === "final") section.id = "dockMechanicalTargets";
+      if (group.id === "line_v2") section.id = "dockV2Power";
       const title = document.createElement("h4"); title.textContent = group.id === "final" ? "机械到位目标（相机测量）" : group.label;
       const grid = document.createElement("div"); grid.className = "dock-grid";
       for (const [key, spec] of Object.entries(specs)) {
@@ -208,7 +302,14 @@
         input.title = `范围 ${spec.min} ～ ${spec.max}；建议调节步长 ${spec.step}`;
         label.append(input); grid.append(label);
       }
-      section.append(title, grid); container.append(section);
+      section.append(title, grid);
+      if (group.id === "line_v2") {
+        const note = document.createElement("p");
+        note.className = "hint";
+        note.textContent = "余程从视觉到位目标起算。远段按可用距离提前减速，进入近段后按近段限速。V2 转向仍使用横向转向增益和最高角速度。";
+        section.append(note);
+      }
+      container.append(section);
     }
   }
 
@@ -283,7 +384,9 @@
     $("dockGapState").textContent = `${gap === null ? "—" : `${gap.toFixed(3)} m`} / ${statusLabel}`;
     $("dockAge").textContent = !online ? "状态失联" : s ? `${Math.round(s.age * 1000)} ms${fresh ? " · 有效" : " · 已失效"}` : "未识别";
     const command = r.run?.command;
-    $("dockCommand").textContent = command ? `${fmt(command[0], 3)} m/s / ${fmt(command[1], 3)} rad/s` : "—";
+    const v2 = r.run?.terminal_pose_control;
+    const segment = v2?.line_phase === "far" ? "远段" : v2?.line_phase === "near" ? "近段" : "";
+    $("dockCommand").textContent = command ? `${fmt(command[0], 3)} m/s / ${fmt(command[1], 3)} rad/s${segment ? " · " + segment : ""}` : "—";
     const shadow = r.controller;
     const SHADOW_REASONS = { NO_FEASIBLE_CANDIDATE: "无满足视野/包络的候选", CANNOT_ALIGN_BEFORE_TARGET: "到达目标距离仍无法对齐，需要重新摆位", INVALID_OBSERVATION: "观测无效", COMPUTE_BUDGET: "计算超预算，已停用" };
     if (!shadow) $("dockShadow").textContent = "影子控制器：未运行（不驱动车辆）";
@@ -392,14 +495,387 @@
     $("dockSync").textContent = `叠加与画面同一帧（stamp ${frameStamp} · z=${fmt(overlay.distance, 3, " m")}）`;
   }
 
+  // ---- conveyor editor: draft, validation and keyed row reconciliation ----
+  function conveyorRowProblem(row) {
+    // Keep the raw draft untouched; only the check normalizes a decimal comma.
+    const text = String(row.seconds ?? "").trim();
+    const normalized = text.replace(/[，,]/g, ".");
+    if (text === "") return "请输入秒数";
+    const value = Number(normalized);
+    if (!Number.isFinite(value)) return "秒数必须是数字";
+    if (value < CONVEYOR_MIN_SECONDS || value > CONVEYOR_MAX_SECONDS)
+      return `单步 ${CONVEYOR_MIN_SECONDS}–${CONVEYOR_MAX_SECONDS} 秒`;
+    return "";
+  }
+
+  function conveyorSecondsValue(row) {
+    return Number(String(row.seconds ?? "").trim().replace(/[，,]/g, "."));
+  }
+
+  function conveyorProblems() {
+    const problems = [];
+    if (conveyorDraft.length > CONVEYOR_MAX_STEPS)
+      problems.push(`最多 ${CONVEYOR_MAX_STEPS} 步`);
+    let total = 0;
+    conveyorDraft.forEach((row, index) => {
+      const problem = conveyorRowProblem(row);
+      if (problem) problems.push(`第 ${index + 1} 步：${problem}`);
+      else total += conveyorSecondsValue(row);
+    });
+    if (total > CONVEYOR_MAX_TOTAL_SECONDS)
+      problems.push(`总时长不能超过 ${CONVEYOR_MAX_TOTAL_SECONDS} 秒（当前 ${total.toFixed(1)} 秒）`);
+    return problems;
+  }
+
+  const conveyorDraftSignature = () => JSON.stringify(
+    conveyorDraft.map((row) => [row.action, String(row.seconds ?? "").trim()]));
+  const conveyorSavedSignature = () => JSON.stringify(
+    (conveyorSaved.steps || []).map((step) => [step.action, String(step.value)]));
+  const conveyorIsDirty = () => conveyorDraftSignature() !== conveyorSavedSignature();
+
+  function conveyorRowsFrom(config) {
+    return ((config && config.steps) || []).map((step) => ({
+      key: `c${++conveyorRowSeq}`,
+      action: step.action,
+      seconds: String(step.value),
+    }));
+  }
+
+  function conveyorModel(key) {
+    return conveyorDraft.find((row) => row.key === key) || null;
+  }
+
+  function setConveyorNotice(text, error = false) {
+    conveyorNotice = { text: text || "", error: Boolean(error) };
+  }
+
+  function conveyorStatusStale() {
+    return !conveyorStatusAt || Date.now() - conveyorStatusAt > CONVEYOR_STATUS_STALE_MS;
+  }
+
+  function conveyorIdle() {
+    return ["IDLE", "DOCKED"].includes(robot.state)
+      && !robot.estop_active && !robot.teleop_claimed;
+  }
+
+  function conveyorTaskActive() {
+    return Boolean((conveyorStatus.task || {}).active);
+  }
+
+  function conveyorEditable() {
+    return admin() && conveyorIdle() && !conveyorTaskActive() && !conveyorSaving;
+  }
+
+  function createConveyorRow(model) {
+    const item = document.createElement("li");
+    item.className = "conveyor-step";
+    item.dataset.key = model.key;
+    const number = document.createElement("span");
+    number.className = "conveyor-step-number";
+    const actionCell = document.createElement("label");
+    actionCell.className = "conveyor-cell conveyor-cell-action";
+    const actionLabel = document.createElement("span");
+    actionLabel.className = "conveyor-cell-label";
+    actionLabel.textContent = "动作";
+    const action = document.createElement("select");
+    for (const [value, label] of CONVEYOR_STEP_ACTIONS) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      action.append(option);
+    }
+    actionCell.append(actionLabel, action);
+    const amountCell = document.createElement("label");
+    amountCell.className = "conveyor-cell conveyor-cell-amount";
+    const amountLabel = document.createElement("span");
+    amountLabel.className = "conveyor-cell-label";
+    amountLabel.textContent = "时长（秒）";
+    const amount = document.createElement("input");
+    // A text input with a decimal keypad, not ``type=number``: the draft must
+    // keep exactly what the operator typed (including an empty or ``3.``
+    // intermediate value) and must keep the caret/selection across refreshes.
+    // Browser number inputs sanitize the value and forbid selection, which is
+    // what made the old editor silently rewrite half-typed values.
+    amount.type = "text";
+    amount.inputMode = "decimal";
+    amount.autocomplete = "off";
+    amount.spellcheck = false;
+    amount.setAttribute("inputmode", "decimal");
+    amountCell.append(amountLabel, amount);
+    const unitCell = document.createElement("label");
+    unitCell.className = "conveyor-cell conveyor-cell-unit";
+    const unitLabel = document.createElement("span");
+    unitLabel.className = "conveyor-cell-label";
+    unitLabel.textContent = "单位";
+    const unit = document.createElement("select");
+    const secondsOption = document.createElement("option");
+    secondsOption.value = "seconds";
+    secondsOption.textContent = "秒";
+    unit.append(secondsOption);
+    const degreesOption = document.createElement("option");
+    degreesOption.value = "degrees";
+    degreesOption.textContent = "度（无角度反馈）";
+    degreesOption.disabled = true;
+    unit.append(degreesOption);
+    unit.value = "seconds";
+    unit.disabled = true;
+    unitCell.append(unitLabel, unit);
+    const tools = document.createElement("div");
+    tools.className = "conveyor-step-tools";
+    const buttons = {};
+    for (const [name, label, title, delta] of [
+      ["up", "↑", "上移", -1], ["down", "↓", "下移", 1], ["remove", "移除", "删除步骤", 0],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "compact-button";
+      button.textContent = label;
+      button.title = title;
+      button.dataset.role = name;
+      button.addEventListener("click", () => {
+        const index = conveyorDraft.findIndex((row) => row.key === model.key);
+        if (index < 0) return;
+        if (delta === 0) {
+          conveyorDraft.splice(index, 1);
+        } else {
+          const target = index + delta;
+          if (target < 0 || target >= conveyorDraft.length) return;
+          [conveyorDraft[index], conveyorDraft[target]] = [conveyorDraft[target], conveyorDraft[index]];
+        }
+        setConveyorNotice("");
+        renderConveyor();
+      });
+      buttons[name] = button;
+      tools.append(button);
+    }
+    const error = document.createElement("span");
+    error.className = "conveyor-step-error";
+    error.hidden = true;
+    // ``input`` (not ``change``) so an empty or half-typed value stays a draft
+    // string, is never coerced to 0 and immediately explains itself inline.
+    action.addEventListener("change", () => {
+      const row = conveyorModel(model.key);
+      if (!row) return;
+      row.action = action.value;
+      setConveyorNotice("");
+      renderConveyor();
+    });
+    amount.addEventListener("input", () => {
+      const row = conveyorModel(model.key);
+      if (!row) return;
+      row.seconds = amount.value;
+      setConveyorNotice("");
+      renderConveyor();
+    });
+    item.append(number, actionCell, amountCell, unitCell, tools, error);
+    return { element: item, number, action, amount, unit, error, buttons };
+  }
+
+  function updateConveyorRow(entry, row, index) {
+    const label = String(index + 1);
+    if (entry.number.textContent !== label) entry.number.textContent = label;
+    if (entry.action.value !== row.action) entry.action.value = row.action;
+    // Never write into a focused field: that is what used to destroy the
+    // caret/selection of a number the operator was still typing.
+    const text = String(row.seconds ?? "");
+    if (document.activeElement !== entry.amount && entry.amount.value !== text)
+      entry.amount.value = text;
+    const editable = conveyorEditable();
+    entry.action.disabled = !editable;
+    entry.amount.disabled = !editable;
+    entry.buttons.up.disabled = !editable || index === 0;
+    entry.buttons.down.disabled = !editable || index === conveyorDraft.length - 1;
+    entry.buttons.remove.disabled = !editable;
+    entry.action.setAttribute("aria-label", `第 ${label} 步动作`);
+    entry.amount.setAttribute("aria-label", `第 ${label} 步时长（秒）`);
+    const problem = conveyorRowProblem(row);
+    entry.element.classList.toggle("is-invalid", Boolean(problem));
+    entry.amount.setAttribute("aria-invalid", problem ? "true" : "false");
+    entry.error.hidden = !problem;
+    if (problem) entry.error.textContent = problem;
+  }
+
+  function syncConveyorEditor() {
+    const list = $("conveyorSteps");
+    const wanted = new Set(conveyorDraft.map((row) => row.key));
+    for (const [key, entry] of [...conveyorRows]) {
+      if (!wanted.has(key)) {
+        entry.element.remove();
+        conveyorRows.delete(key);
+      }
+    }
+    conveyorDraft.forEach((row, index) => {
+      let entry = conveyorRows.get(row.key);
+      if (!entry) {
+        entry = createConveyorRow(row);
+        conveyorRows.set(row.key, entry);
+      }
+      const current = list.children[index] || null;
+      if (entry.element !== current) list.insertBefore(entry.element, current);
+      updateConveyorRow(entry, row, index);
+    });
+    $("conveyorEmpty").hidden = conveyorDraft.length > 0;
+  }
+
+  // ---- conveyor: live status (status only, no editor DOM) -----------------
+  function resolveConveyorOperation() {
+    if (!conveyorPendingOp) return;
+    const isStop = conveyorPendingOp.action === "stop";
+    const operations = Array.isArray(conveyorStatus.operations) ? conveyorStatus.operations : [];
+    const found = operations.find((item) => item.operation_id === conveyorPendingOp.id);
+    if (found) {
+      const actionLabel = { forward: "正转", backward: "反转", stop: "停止" }[found.action] || "动作";
+      if (found.state === "rejected" || found.state === "failed") {
+        setConveyorNotice(`${actionLabel}被拒绝：${found.message || "控制器拒绝"}`, true);
+        conveyorPendingOp = null;
+      } else if (found.state === "done") {
+        setConveyorNotice(`${actionLabel}完成：${found.message || "输出已停止"}`);
+        conveyorPendingOp = null;
+      } else {
+        setConveyorNotice(`${actionLabel}执行中：${found.message || "等待输出停止"}`);
+      }
+      return;
+    }
+    if (Date.now() - conveyorPendingOp.at > CONVEYOR_ACTION_TIMEOUT_MS) {
+      setConveyorNotice(isStop
+        ? "停止结果未知：请核对输出状态；急停仍可用。"
+        : "动作结果未知：请核对输出状态；停止按钮始终可用。", true);
+      conveyorPendingOp = null;
+    } else {
+      setConveyorNotice(isStop
+        ? "停止请求已提交（优先执行），等待控制器确认……"
+        : "动作已提交，等待控制器执行……");
+    }
+  }
+
+  function renderConveyorStatus() {
+    const state = conveyorStatus || {};
+    const available = Boolean(state.available);
+    const stale = conveyorStatusStale();
+    const taskRun = state.task || {};
+    const idle = conveyorIdle();
+    const manualActive = Boolean(state.manual_active);
+    if (!available) $("conveyorState").textContent = state.reason || "GPIO 不可用";
+    else if (stale) $("conveyorState").textContent = "状态未知（读取超时）";
+    else if (taskRun.active) $("conveyorState").textContent = `自动任务执行中 ${taskRun.index}/${taskRun.count}`;
+    else if (manualActive) $("conveyorState").textContent = "手动动作运行中";
+    else $("conveyorState").textContent = "空闲（GPIO 可用）";
+    // The permission line is not the capability line: a failed or stale read
+    // must never keep claiming "interlock passed" (plan 123 D4).
+    $("conveyorInterlock").textContent = stale || !available
+      ? "" : (state.interlock ? "互锁：" + state.interlock : "底盘静止互锁已通过");
+    $("conveyorInterlock").dataset.blocked = state.interlock ? "1" : "";
+    const manualBlocked = !operator() || !available || stale || !idle
+      || Boolean(state.interlock) || Boolean(taskRun.active);
+    for (const id of ["conveyorForward", "conveyorBackward"])
+      $(id).disabled = manualBlocked;
+    $("conveyorStop").disabled = !operator();
+    for (const id of ["conveyorGreenLamp", "conveyorRedLamp"])
+      $(id).disabled = !operator() || stale || !state.lamp_test_available;
+    $("conveyorManualSeconds").disabled = manualBlocked;
+    const editable = conveyorEditable();
+    const problems = conveyorProblems();
+    let dirty = false;
+    try { dirty = conveyorIsDirty(); } catch { dirty = true; }
+    $("conveyorAdd").disabled = !editable || conveyorDraft.length >= CONVEYOR_MAX_STEPS;
+    $("conveyorSave").disabled = !editable || !dirty || conveyorSaving || problems.length > 0;
+    $("conveyorReload").disabled = conveyorSaving
+      || Boolean(taskRun.active) || !admin();
+    const total = conveyorDraft.reduce((sum, row) => {
+      const problem = conveyorRowProblem(row);
+      return problem ? sum : sum + conveyorSecondsValue(row);
+    }, 0);
+    $("conveyorEditorMeta").textContent = `${dirty ? "有未保存修改" : "已保存"}`
+      + ` · ${conveyorDraft.length} 步 · 共 ${total.toFixed(1)} 秒`
+      + (conveyorSaving ? " · 保存中……" : "")
+      + (problems.length && dirty ? ` · ${problems[0]}` : "");
+    resolveConveyorOperation();
+    $("conveyorMessage").textContent = conveyorNotice.text;
+    $("conveyorMessage").dataset.error = conveyorNotice.error ? "1" : "";
+    $("conveyorMessage").dataset.state = conveyorSaving ? "saving"
+      : (conveyorNotice.error ? "error" : (conveyorNotice.text ? "ok" : ""));
+  }
+
+  function renderConveyor() {
+    renderConveyorStatus();
+    syncConveyorEditor();
+  }
+
+  async function refreshConveyor() {
+    const sequence = ++conveyorRequestSeq;
+    try {
+      const data = await api("/api/v1/conveyor/task");
+      // A slow GET must never overwrite a newer draft or a newer response.
+      if (sequence !== conveyorRequestSeq) return;
+      conveyorStatus = data.conveyor || {};
+      conveyorStatusAt = Date.now();
+      const server = data.config || { steps: [] };
+      let dirty = true;
+      try { dirty = conveyorIsDirty(); } catch { dirty = true; }
+      if (!dirty && !conveyorSaving) {
+        const nextSaved = { steps: (server.steps || []).map((step) => ({
+          action: step.action, unit: step.unit || "seconds", value: Number(step.value),
+        })) };
+        const before = conveyorSavedSignature();
+        conveyorSaved = nextSaved;
+        if (conveyorSavedSignature() !== before || !conveyorRows.size)
+          conveyorDraft = conveyorRowsFrom(conveyorSaved);
+      }
+      renderConveyor();
+    } catch (error) {
+      if (sequence !== conveyorRequestSeq) return;
+      conveyorStatus = { available: false, reason: `读取失败：${error.message}` };
+      conveyorStatusAt = 0;
+      renderConveyorStatus();
+    }
+  }
+
   async function refresh(force = false) {
     if (polling || (!visible() && !force)) return;
     polling = true;
     try {
       const data = await api("/api/v1/docking");
+      await refreshConveyor();
       lastResponseAt = Date.now();
       if (!fields) buildFields(data.fields, data.groups);
-      saved = data.config; revision = data.revision; runtime = data.runtime;
+      runtime = data.runtime;
+      const target = runtime?.debug_dock_id || "";
+      const docks = data.docks || [];
+      const signature = JSON.stringify(docks);
+      if (targetSignature !== signature) {
+        targetSignature = signature;
+        const choices = docks.map(dock => {
+          const option = new Option(dock.label || dock.id, dock.id);
+          option.disabled = !dock.ready;
+          if (!dock.ready) option.textContent += "（未绑定）";
+          return option;
+        });
+        $("dockTarget").replaceChildren(new Option("手动参数", ""), ...choices);
+      }
+      if (targetRequest) {
+        const operation = runtime?.operation;
+        const acknowledged = targetRequest.requestId && operation?.id === targetRequest.requestId;
+        if (acknowledged || Date.now() > targetRequest.until) {
+          if (acknowledged && operation.state === "applied" && target === targetRequest.id) {
+            dirty = false;
+          } else {
+            say((acknowledged && operation.message) || "未确认码头选择，请重试。", true);
+          }
+          targetRequest = null;
+        }
+      }
+      if (!targetRequest) {
+        $("dockTarget").value = target;
+        if (appliedTarget !== target) {
+          if (target) {
+            $("dockStrategy").value = docks.find(dock => dock.id === target)?.strategy === "line_v2" ? "line_v2" : "";
+          }
+          $("dockConfirm").checked = $("dockNearOverride").checked = false;
+          appliedTarget = target;
+        }
+      }
+      saved = target && runtime?.config ? runtime.config : data.config;
+      revision = target ? runtime.revision : data.revision;
       $("dockMechanicalSaved").textContent = `已保存：距离 ${fmt(saved.target_distance, 3, " m")} · 横向 ${fmt(saved.target_lateral, 4, " m")} · 角度 ${fmt(saved.target_yaw_deg, 1, "°")}；容差 ±${fmt(saved.distance_tolerance * 1000, 1, " mm")}。`;
       robot = data.robot || robot;
       online = Boolean(runtime && data.runtime_fresh);
@@ -430,13 +906,15 @@
           startPending = null;
         }
       }
-      $("dockRevision").textContent = `已应用版本 ${revision}${dirty ? " · 有未保存修改" : ""}`;
+      $("dockRevision").textContent = target
+        ? `码头 ${target} · 绑定版本 ${revision}`
+        : `已应用版本 ${revision}${dirty ? " · 有未保存修改" : ""}`;
       if (data.error) say(data.error, true);
       else if (!dirty && !pending && !$("dockReason").textContent) {
         say("参数已读取，打开页面不会启动车辆。");
       }
     } catch (error) { online = false; say(`读取失败：${error.message}`, true); }
-    finally { polling = false; renderRuntime(); }
+    finally { polling = false; renderRuntime(); renderConveyor(); }
   }
 
   function clearImage() {
@@ -482,6 +960,8 @@
   }
   function syncVisibility() {
     stopPreview();
+    $("dockNearOverride").checked = false;
+    updateButtons();
     if (visible()) { refresh(); if ($("dockPreview").checked) preview(cameraEpoch); }
   }
   async function action(path, body, text) {
@@ -532,6 +1012,26 @@
     dirty = false; $("dockConfirm").checked = false; refresh(true);
   });
   $("dockConfirm").addEventListener("change", () => { updateButtons(); });
+  $("dockTarget").addEventListener("change", async () => {
+    const id = $("dockTarget").value;
+    if (dirty && !window.confirm("放弃未保存的修改并切换码头？")) {
+      $("dockTarget").value = runtime?.debug_dock_id || "";
+      return;
+    }
+    $("dockConfirm").checked = $("dockNearOverride").checked = false;
+    targetRequest = { id, until: Date.now() + 6000 };
+    updateButtons();
+    try {
+      const response = await api("/api/v1/docking/target", "POST", { dock_id: id });
+      if (targetRequest) targetRequest.requestId = response.request_id;
+    } catch (error) {
+      targetRequest = null;
+      $("dockTarget").value = runtime?.debug_dock_id || "";
+      say(error.message, true);
+    }
+    refresh();
+  });
+  $("dockNearOverride").addEventListener("change", () => { updateButtons(); });
   $("dockCameraStart").addEventListener("click", () => action("/api/modules/camera/start"));
   $("dockDetectorStart").addEventListener("click", () => {
     if (dirty || pending) return say("请先保存参数并等待应用，再启动标签识别。");
@@ -547,10 +1047,16 @@
   });
   $("dockStart").addEventListener("click", async () => {
     if ($("dockStart").disabled) return;
+    const allowUncalibratedNear = $("dockNearOverride").checked;
+    $("dockNearOverride").checked = false;
     $("dockConfirm").checked = false;
     busy = true; updateButtons();
     try {
-      const data = await api("/api/v1/docking/start", "POST", { confirm_motion: true, revision });
+      const body = { confirm_motion: true, revision };
+      if ($("dockStrategy").value) body.strategy = $("dockStrategy").value;
+      if (runtime?.debug_dock_id) body.dock_id = runtime.debug_dock_id;
+      if (allowUncalibratedNear) body.allow_uncalibrated_near = true;
+      const data = await api("/api/v1/docking/start", "POST", body);
       startPending = { id: data.request_id || data.operation_id, at: Date.now() };
       say("启动请求已提交，准备检查中；车辆未确认前不会前进。");
     } catch (error) { say(`未启动：${error.message}`, true); }
@@ -581,6 +1087,95 @@
   });
   $("dockCancel").addEventListener("click", () => action("/api/tasks/cancel", undefined, "停止请求已提交。"));
   $("dockEstop").addEventListener("click", () => action("/api/emergency-stop", undefined, "急停请求已提交。"));
+  $("conveyorAdd").addEventListener("click", () => {
+    if (conveyorDraft.length >= CONVEYOR_MAX_STEPS) return;
+    conveyorDraft.push({ key: `c${++conveyorRowSeq}`, action: "backward", seconds: "1" });
+    setConveyorNotice("");
+    renderConveyor();
+  });
+  $("conveyorSave").addEventListener("click", async () => {
+    if (conveyorSaving || !admin() || !conveyorIsDirty()) return;
+    const problems = conveyorProblems();
+    if (problems.length) { setConveyorNotice(problems[0], true); renderConveyorStatus(); return; }
+    const body = { steps: conveyorDraft.map((row) => ({
+      action: row.action, unit: "seconds", value: conveyorSecondsValue(row),
+    })) };
+    const sequence = ++conveyorSaveSeq;
+    conveyorSaving = true;
+    setConveyorNotice("正在保存……");
+    renderConveyor();
+    try {
+      const data = await api("/api/v1/conveyor/task", "PUT", body);
+      if (sequence !== conveyorSaveSeq) return;
+      conveyorSaved = { steps: (data.config?.steps || []).map((step) => ({
+        action: step.action, unit: step.unit || "seconds", value: Number(step.value),
+      })) };
+      // The editor is frozen while saving, so adopting the normalized config
+      // cannot drop a newer edit; it keeps the draft text identical to disk.
+      conveyorDraft = conveyorRowsFrom(conveyorSaved);
+      setConveyorNotice("已保存并应用到之后启动的精停任务。");
+    } catch (error) {
+      if (sequence !== conveyorSaveSeq) return;
+      // Keep the draft exactly as typed; only the saved version must not move.
+      setConveyorNotice(`保存失败：${error.message}（草稿已保留）`, true);
+    } finally {
+      if (sequence === conveyorSaveSeq) conveyorSaving = false;
+      renderConveyor();
+    }
+  });
+  $("conveyorReload").addEventListener("click", async () => {
+    let dirty = true;
+    try { dirty = conveyorIsDirty(); } catch { dirty = true; }
+    if (dirty && !window.confirm("放弃未保存的传送带任务修改？")) return;
+    conveyorDraft = conveyorRowsFrom(conveyorSaved);
+    setConveyorNotice("");
+    conveyorRequestSeq += 1;
+    renderConveyor();
+    await refreshConveyor();
+  });
+  for (const [id, color] of [["conveyorGreenLamp", "green"], ["conveyorRedLamp", "red"]]) {
+    $(id).addEventListener("click", async () => {
+      try {
+        await api("/api/v1/conveyor/lamp-test", "POST", { color });
+        setConveyorNotice("状态灯测试请求已提交。");
+      } catch (error) {
+        setConveyorNotice(`操作失败：${error.message}`, true);
+      }
+      renderConveyorStatus();
+    });
+  }
+  for (const [id, actionName] of [["conveyorBackward", "backward"], ["conveyorForward", "forward"], ["conveyorStop", "stop"]]) {
+    $(id).addEventListener("click", async () => {
+      if (conveyorActionBusy) return;
+      let seconds = null;
+      if (actionName !== "stop") {
+        seconds = Number($("conveyorManualSeconds").value);
+        if (!Number.isFinite(seconds)
+            || seconds < CONVEYOR_MANUAL_MIN_SECONDS
+            || seconds > CONVEYOR_MANUAL_MAX_SECONDS) {
+          setConveyorNotice(`手动时长必须在 ${CONVEYOR_MANUAL_MIN_SECONDS}–${CONVEYOR_MANUAL_MAX_SECONDS} 秒之间`, true);
+          renderConveyorStatus();
+          return;
+        }
+      }
+      conveyorActionBusy = true;
+      renderConveyorStatus();
+      try {
+        const body = actionName === "stop" ? { action: "stop" } : { action: actionName, seconds };
+        const data = await api("/api/v1/conveyor/manual", "POST", body);
+        conveyorPendingOp = { id: data.operation_id || data.request_id, action: actionName, at: Date.now() };
+        setConveyorNotice(actionName === "stop"
+          ? "停止请求已提交（优先执行）。"
+          : "手动动作已提交，等待控制器执行……");
+        await refreshConveyor();
+      } catch (error) {
+        setConveyorNotice(`操作失败：${error.message}`, true);
+      } finally {
+        conveyorActionBusy = false;
+        renderConveyorStatus();
+      }
+    });
+  }
   $("dockPreview").addEventListener("change", syncVisibility);
   $("dockFreeze").addEventListener("change", () => {
     frozen = $("dockFreeze").checked; $("dockFrozenBadge").hidden = !frozen;
@@ -592,7 +1187,18 @@
   window.addEventListener("resize", () => drawOverlay());
   $("dockImage").addEventListener("load", () => drawOverlay());
   window.addEventListener("s100:auth", () => { updateButtons(); refresh(); });
-  window.addEventListener("s100:status-update", (event) => { robot = event.detail.status || {}; updateButtons(); });
+  window.addEventListener("s100:status-update", (event) => {
+    robot = event.detail.status || {};
+    // The pushed snapshot carries the conveyor block too: adopting it here
+    // keeps the belt status fresh without a second request, while the GET
+    // below stays the only source of the *saved config*.
+    if (robot.conveyor) {
+      conveyorStatus = robot.conveyor;
+      conveyorStatusAt = Date.now();
+    }
+    updateButtons();
+    renderConveyor();
+  });
   window.addEventListener("pagehide", stopPreview);
   setInterval(() => {
     if (online && Date.now() - lastResponseAt > 2500) {
@@ -600,6 +1206,9 @@
       $("dockConfirm").checked = false;
       renderRuntime();
     }
+    // A hung request must not leave the conveyor line claiming a capability or
+    // an interlock it no longer knows about (plan 123 D4).
+    if (conveyorStatusStale()) renderConveyorStatus();
     refresh();
   }, 1000);
   // The page may be opened before this deferred script finishes loading.

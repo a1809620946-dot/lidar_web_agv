@@ -45,15 +45,6 @@ class Session:
     created_at: float
     expires_at: float
 
-    def public(self):
-        return {
-            'user': self.user,
-            'role': self.role,
-            'csrf_token': self.csrf,
-            'expires_at': self.expires_at,
-        }
-
-
 def hash_password(password, salt=None):
     if not isinstance(password, str) or len(password) < 8:
         raise ValueError('password must be at least 8 characters')
@@ -95,7 +86,7 @@ class SecurityManager:
     def __init__(self, config=None, clock=None, token_factory=None,
                  csrf_factory=None):
         config = config or {}
-        self._clock = clock or time.time
+        self._clock = clock or time.monotonic
         self._token_factory = token_factory or (lambda: secrets.token_urlsafe(32))
         self._csrf_factory = csrf_factory or (lambda: secrets.token_urlsafe(24))
         self._lock = threading.Lock()
@@ -210,6 +201,14 @@ class SecurityManager:
     def logout(self, token):
         with self._lock:
             return self._sessions.pop(str(token), None) is not None
+
+    def session_payload(self, session):
+        return {
+            'user': session.user,
+            'role': session.role,
+            'csrf_token': session.csrf,
+            'expires_at': time.time() + max(0., session.expires_at - self._clock()),
+        }
 
     def validate_mutation(self, session, csrf, origin, host):
         if self.anonymous:

@@ -93,7 +93,8 @@
     <section data-wb-panel="topology" class="workbench-panel" hidden>
       <div class="workbench-toolbar">
         <button class="compact-button is-selected" data-wb-tool="select" type="button">选择</button>
-        <button class="compact-button" data-wb-tool="add" type="button">添加节点</button>
+        <button class="compact-button" data-wb-tool="add" type="button" title="按住 Alt 临时禁用吸附">添加节点</button>
+        <button class="compact-button" data-wb-tool="box" type="button" title="拖动框选普通节点">框选</button>
         <button class="compact-button" data-wb-tool="connect" type="button">连接有向边</button>
         <label class="inline-check connect-mode"
                title="勾选后一次点击同时建立 A→B 与 B→A 两条边">
@@ -134,6 +135,15 @@
         <button class="compact-button primary" id="wbStartLocalization"
                 type="button">启动 localization</button>
       </div>
+      <div id="wbBoxTools" class="button-row" hidden>
+        <span id="wbBoxCount" role="status"></span>
+        <label>基准 <select id="wbBoxAnchor"></select></label>
+        <button class="compact-button" id="wbBoxX" type="button">同 X（竖排）</button>
+        <button class="compact-button" id="wbBoxY" type="button">同 Y（横排）</button>
+        <button class="compact-button primary" id="wbBoxApply" type="button">应用对齐</button>
+        <button class="compact-button" id="wbBoxCancel" type="button">取消预览</button>
+        <button class="compact-button" id="wbBoxUndo" type="button" title="撤销上次对齐" aria-label="撤销上次对齐">↶</button>
+      </div>
       <div class="topology-layout">
         <div class="topology-stage">
           <canvas id="wbGraphCanvas" width="760" height="520"
@@ -163,7 +173,12 @@
             <label>Y<input id="wbNodeY" type="number" step="0.01" required></label>
             <label>终点朝向 yaw<input id="wbNodeYaw" type="number" step="0.01"></label>
             <div id="wbDockFields" class="dock-fields" hidden>
-              <p class="hint">码头使用「已保存的精停配置」，不在本页填 28 个参数。</p>
+              <label>绑定时使用的正式精停策略
+                <select id="wbDockForwardStrategy">
+                  <option value="legacy_lateral_servo_20261112">原精停</option>
+                  <option value="line_v2">精停 V2 · 直线进站</option>
+                </select>
+              </label>
               <p id="wbDockBinding" class="hint">尚未绑定精停配置</p>
               <p id="wbDockReadiness" class="hint dock-readiness">交接朝向与返航准备尚未核对</p>
               <div class="button-row">
@@ -217,6 +232,13 @@
       </div>
       <div id="wbPoseConfirm" class="pose-confirm" hidden>
         <span id="wbPoseText"></span>
+        <span id="wbPoseAngles">
+          <label>朝向 ° <input id="wbPoseDegrees" type="number" step="any" min="-180" max="180" required></label>
+          <button class="compact-button" data-wb-angle="0" type="button">0°</button>
+          <button class="compact-button" data-wb-angle="90" type="button">90°</button>
+          <button class="compact-button" data-wb-angle="-90" type="button">−90°</button>
+          <button class="compact-button" data-wb-angle="180" type="button">180°</button>
+        </span>
         <button class="compact-button primary" id="wbPoseApply" type="button">确认</button>
         <button class="compact-button" id="wbPoseCancel" type="button">取消</button>
         <span id="wbPoseError" class="pose-error" hidden></span>
@@ -243,8 +265,8 @@
       </div>
       <div class="workbench-card">
         <div class="mission-form">
-          <label>起点<select id="wbStartNode"></select></label>
-          <label>终点<select id="wbGoalNode"></select></label>
+          <label id="wbStartField">起点<select id="wbStartNode"></select></label>
+          <label id="wbGoalField">终点<select id="wbGoalNode"></select></label>
           <label>类型<select id="wbMissionKind">
             <option value="NAV_ONLY">仅导航到目标</option>
             <option value="NAV_DOCK">导航 + 视觉精停</option>
@@ -256,6 +278,14 @@
           <button class="compact-button primary" id="wbPlanRoute" type="button">预览路线</button>
           <button class="compact-button" id="wbCreateMission" type="button">创建并启动</button>
           <button class="compact-button" id="wbCancelMission" type="button">取消当前任务</button>
+        </div>
+        <div class="custom-route">
+          <div class="button-row">
+            <label class="checkbox-row inline-check"><input id="wbCustomRoute" type="checkbox">自定义节点路径</label>
+            <span class="hint" id="wbCustomCount" hidden></span>
+            <button class="compact-button" id="wbCustomAdd" type="button" hidden>添加节点</button>
+          </div>
+          <ol id="wbCustomNodes" class="custom-route-nodes" hidden></ol>
         </div>
         <p id="wbProfileHint" class="hint" hidden></p>
         <p id="wbArrivalHint" class="hint" hidden></p>
@@ -285,7 +315,9 @@
           <h3>资源</h3>
           <pre id="wbResources" class="plan-output">加载中</pre>
           <button class="compact-button" id="wbRefreshDiagnostics" type="button">刷新</button>
+          <button class="compact-button" id="wbSyncClock" type="button" hidden disabled>用电脑时间校时</button>
           <button class="compact-button" id="wbLogout" type="button" hidden>退出登录</button>
+          <p class="hint" id="wbClockSyncStatus" role="status" hidden></p>
         </div>
         <div class="workbench-card">
           <h3>事件</h3>
@@ -298,6 +330,7 @@
     tab: "mapping",
     profile: null,
     graph: null,
+    orderedNodes: [],
     map: null,
     maps: [],
     image: null,
@@ -1343,6 +1376,7 @@
   }
 
   function updateAlignControls() {
+    el("wbPoseAngles").hidden = state.visual.mode !== "confirm";
     const toggle = el("wbAlignToggle");
     toggle.classList.toggle("is-selected", state.visual.enabled);
     toggle.setAttribute("aria-pressed", String(state.visual.enabled));
@@ -1506,7 +1540,10 @@
     let end = null;
     if (visual.mode === "dragging" && visual.dragStart && visual.dragEnd) {
       start = visual.dragStart.world;
-      end = visual.dragEnd.world;
+      const raw = visual.dragEnd.world;
+      const length = Math.hypot(raw.x - start.x, raw.y - start.y);
+      const yaw = dragHeading(start, raw);
+      end = { x: start.x + length * Math.cos(yaw), y: start.y + length * Math.sin(yaw) };
     } else if (visual.pending) {
       start = { x: visual.pending.x, y: visual.pending.y };
       end = {
@@ -1551,10 +1588,9 @@
     } else if (visual.mode === "dragging"
         && visual.dragStart && visual.dragEnd) {
       hint.hidden = false;
-      const geo = geometry();
       const start = visual.dragStart.world;
       const end = visual.dragEnd.world;
-      const yaw = geo ? geo.yawFromDrag(start.x, start.y, end.x, end.y) : 0;
+      const yaw = dragHeading(start, end);
       hint.textContent =
         `x ${start.x.toFixed(2)} · y ${start.y.toFixed(2)} · yaw ${deg(yaw)}°`;
     } else {
@@ -1562,9 +1598,125 @@
     }
   }
 
+  const box = { ids: [], drag: null, preview: null, undo: null };
+  let addGuide = null;
+
+  function dragHeading(start, end) {
+    const yaw = Math.atan2(end.y - start.y, end.x - start.x);
+    const axis = Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
+    return Math.abs(yaw - axis) <= 5 * Math.PI / 180 ? axis : yaw;
+  }
+
+  function nodePlacement({ px, py }, bypass) {
+    const world = canvasToWorld(px, py);
+    if (!world || !state.graph) return null;
+    const rect = graphCanvas.getBoundingClientRect();
+    const best = { x: 8, y: 8 };
+    const guides = {};
+    for (const node of bypass ? [] : state.graph.nodes) {
+      const point = worldToCanvas(node.x, node.y);
+      const distance = {
+        x: Math.abs(point.x - px) * rect.width / graphCanvas.width,
+        y: Math.abs(point.y - py) * rect.height / graphCanvas.height,
+      };
+      for (const axis of ["x", "y"]) {
+        if (distance[axis] <= best[axis] && Math.abs(node[axis] - world[axis]) <= 0.15) {
+          best[axis] = distance[axis];
+          guides[axis] = node[axis];
+        }
+      }
+    }
+    return { guides, x: guides.x ?? Number(world.x.toFixed(2)),
+      y: guides.y ?? Number(world.y.toFixed(2)) };
+  }
+
+  function updateBoxTools() {
+    el("wbBoxTools").hidden = state.tool !== "box";
+    const anchor = el("wbBoxAnchor");
+    const previous = anchor.value;
+    anchor.replaceChildren(...box.ids.map((id) => new Option(id, id)));
+    if (box.ids.includes(previous)) anchor.value = previous;
+    el("wbBoxCount").textContent = `已选 ${box.ids.length} 个普通节点`;
+    for (const id of ["wbBoxAnchor", "wbBoxX", "wbBoxY"]) el(id).disabled = box.ids.length < 2;
+    el("wbBoxApply").disabled = !box.preview;
+    el("wbBoxCancel").disabled = !box.preview;
+    el("wbBoxUndo").disabled = box.undo?.graph !== state.graph || !box.undo;
+  }
+
+  function clearBoxSelection() {
+    box.ids = [];
+    box.drag = null;
+    box.preview = null;
+    updateBoxTools();
+  }
+
+  function alignmentError(positions) {
+    const nodes = state.graph.nodes;
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const positionOf = (node) => node && (positions.get(node.id) || node);
+    for (const [id, point] of positions) {
+      const overlap = nodes.find((node) => node.id !== id
+        && Math.hypot(point.x - positionOf(node).x, point.y - positionOf(node).y) < 0.01);
+      if (overlap) return `${id} 与 ${overlap.id} 重叠或间距不足 1 cm`;
+    }
+    for (const edge of state.graph.edges) {
+      if (!positions.has(edge.from_node) && !positions.has(edge.to_node)) continue;
+      const from = positionOf(byId.get(edge.from_node));
+      const to = positionOf(byId.get(edge.to_node));
+      if (from && to && Math.hypot(from.x - to.x, from.y - to.y) < state.limits.min_edge_length) {
+        return `${edge.from_node} → ${edge.to_node} 的边长不足`;
+      }
+    }
+    return "";
+  }
+
+  function previewAlignment(axis) {
+    box.preview = null;
+    const anchor = state.graph?.nodes.find((node) => node.id === el("wbBoxAnchor").value);
+    if (!anchor) return;
+    const positions = new Map(state.graph.nodes.filter((node) => node.kind === "normal"
+      && box.ids.includes(node.id) && node[axis] !== anchor[axis])
+      .map((node) => [node.id, { x: node.x, y: node.y, [axis]: anchor[axis] }]));
+    const error = alignmentError(positions);
+    if (error) setMessage(error, true);
+    else if (positions.size) box.preview = positions;
+    else setMessage("所选节点已对齐");
+    updateBoxTools();
+    drawGraph();
+  }
+
+  function applyAlignment(undo = false) {
+    const record = box.undo;
+    if (undo && (!record || record.graph !== state.graph)) return;
+    const positions = undo ? record.before : box.preview;
+    if (!positions) return;
+    const nodes = state.graph.nodes.filter((node) => positions.has(node.id));
+    if (nodes.length !== positions.size || nodes.some((node) => node.kind !== "normal"
+        || (undo && (node.x !== record.after.get(node.id).x
+          || node.y !== record.after.get(node.id).y)))) {
+      setMessage("节点已变化，不能应用这次操作", true);
+      return;
+    }
+    const error = alignmentError(positions);
+    if (error) { setMessage(error, true); return; }
+    box.undo = undo ? null : { graph: state.graph, after: positions,
+      before: new Map(nodes.map((node) => [node.id, { x: node.x, y: node.y }])) };
+    nodes.forEach((node) => Object.assign(node, positions.get(node.id)));
+    box.preview = null;
+    clearanceCache.clear();
+    clearSelection();
+    clearPlan("图已修改：请重新预览路线。");
+    updateBoxTools();
+    drawGraph();
+    setMessage(undo ? "已撤销对齐（未保存）" : "已对齐（未保存）");
+  }
+
   function selectTool(tool) {
     state.tool = tool;
+    addGuide = null;
+    clearBoxSelection();
     resetConnectState();
+    drawGraph();
     document.querySelectorAll("[data-wb-tool]").forEach((item) => {
       item.classList.toggle("is-selected", item.dataset.wbTool === tool);
     });
@@ -1734,6 +1886,7 @@
     const visual = state.visual;
     visual.mode = "confirm";
     visual.pending = { x, y, yaw };
+    el("wbPoseDegrees").value = Number((yaw * 180 / Math.PI).toFixed(6));
     el("wbPoseText").textContent =
       `设置到 (${x.toFixed(2)}, ${y.toFixed(2)}, ${deg(yaw)}°)？`;
     el("wbPoseConfirm").hidden = false;
@@ -1767,7 +1920,11 @@
       setPoseError(`${blocked} 先点上方「启动 localization」。`);
       return;
     }
-    const { x, y, yaw } = visual.pending;
+    const heading = el("wbPoseDegrees");
+    if (!heading.reportValidity()) return;
+    const { x, y } = visual.pending;
+    const yaw = heading.valueAsNumber * Math.PI / 180;
+    visual.pending.yaw = yaw;
     visual.baselineSeq = visual.pose ? visual.pose.seq : null;
     visual.mode = "sending";
     setPoseError("");
@@ -1783,7 +1940,7 @@
           map_revision: state.active.revision,
           x: Number(x.toFixed(3)),
           y: Number(y.toFixed(3)),
-          yaw: Number(yaw.toFixed(5)),
+          yaw,
           confirm: true,
         },
       });
@@ -1899,10 +2056,11 @@
           `${Number(state.active.origin_y).toFixed(2)}) @ ` +
           `${Number(state.active.resolution).toFixed(3)} m/px`
         : "");
-    const nodes = new Map(state.graph.nodes.map((node) => [node.id, node]));
-    drawClearance(context);
+    const nodes = new Map(state.graph.nodes.map((node) => [node.id,
+      box.preview?.has(node.id) ? { ...node, ...box.preview.get(node.id) } : node]));
+    if (!box.preview) drawClearance(context);
     drawEdges(context, nodes);
-    if (state.plan?.route?.points) {
+    if (!box.preview && state.plan?.route?.points) {
       context.strokeStyle = "#f6c85f";
       context.lineWidth = 3;
       context.beginPath();
@@ -1914,7 +2072,7 @@
       context.stroke();
     }
     drawConnectPreview(context, nodes);
-    for (const node of state.graph.nodes) {
+    for (const node of nodes.values()) {
       const position = worldToCanvas(node.x, node.y);
       context.beginPath();
       context.arc(position.x, position.y, NODE_DRAW_RADIUS, 0, Math.PI * 2);
@@ -1923,8 +2081,8 @@
           : node.kind === "normal" ? "#5fb38a" : "#8bb8d8")
         : "#65736b";
       context.fill();
-      if (state.selected?.type === "node" &&
-          state.selected.node.id === node.id) {
+      if (box.ids.includes(node.id) || (state.selected?.type === "node" &&
+          state.selected.node.id === node.id)) {
         context.beginPath();
         context.arc(
           position.x, position.y, NODE_DRAW_RADIUS + 2, 0, Math.PI * 2);
@@ -1950,12 +2108,41 @@
       context.font = "12px sans-serif";
       context.fillText(node.label || node.id, position.x + 10, position.y - 8);
     }
+    context.save();
+    context.strokeStyle = "#f6c85f";
+    context.setLineDash([5, 4]);
+    if (box.drag) {
+      const { start, end } = box.drag;
+      context.fillStyle = "rgba(246, 200, 95, 0.12)";
+      context.fillRect(start.px, start.py, end.px - start.px, end.py - start.py);
+      context.strokeRect(start.px, start.py, end.px - start.px, end.py - start.py);
+    } else if (addGuide) {
+      const point = worldToCanvas(addGuide.x, addGuide.y);
+      context.beginPath();
+      if (addGuide.guides.x !== undefined) {
+        context.moveTo(point.x, 0);
+        context.lineTo(point.x, canvas.height);
+      }
+      if (addGuide.guides.y !== undefined) {
+        context.moveTo(0, point.y);
+        context.lineTo(canvas.width, point.y);
+      }
+      context.stroke();
+      context.setLineDash([]);
+      context.beginPath();
+      context.arc(point.x, point.y, 5, 0, Math.PI * 2);
+      context.stroke();
+    }
+    context.restore();
   }
 
   async function loadGraph() {
     try {
       const payload = await api("/api/v1/graph");
       state.graph = payload.graph;
+      box.undo = null;
+      addGuide = null;
+      clearBoxSelection();
       state.map = payload.map;
       if (payload.limits) state.limits = payload.limits;
       clearanceCache.clear();
@@ -1986,6 +2173,7 @@
       }
       if (stations.length > 1 && id === "wbGoalNode") select.selectedIndex = 1;
     }
+    if (el("wbCustomRoute").checked) renderOrderedNodes();
     updateMissionKindGate();
   }
 
@@ -2272,18 +2460,69 @@
     incoming_heading_v1: "旧版按驶入方向停车 V1（兼容，未按本版验收）",
   };
 
+  function renderOrderedNodes() {
+    const rows = el("wbCustomNodes");
+    rows.replaceChildren();
+    el("wbCustomCount").textContent = `${state.orderedNodes.length} / 20`;
+    el("wbCustomAdd").disabled = state.orderedNodes.length >= 20;
+    state.orderedNodes.forEach((nodeId, index) => {
+      const row = document.createElement("li");
+      const select = document.createElement("select");
+      const position = index === 0 ? "起点" : index === state.orderedNodes.length - 1 ? "终点" : `途经 ${index}`;
+      select.setAttribute("aria-label", position);
+      select.append(new Option("选择节点", ""), ...[...el("wbStartNode").options].map((option) => option.cloneNode(true)));
+      select.value = nodeId;
+      if (select.selectedIndex < 0) select.value = "";
+      select.addEventListener("change", () => {
+        state.orderedNodes[index] = select.value;
+        orderedRouteChanged(false);
+      });
+      const label = document.createElement("span");
+      label.textContent = position;
+      row.append(label, select);
+      for (const [title, text, offset] of [["上移", "↑", -1], ["下移", "↓", 1], ["移除", "×", 0]]) {
+        const button = document.createElement("button");
+        button.className = "compact-button";
+        button.type = "button";
+        button.textContent = text;
+        button.title = title;
+        button.setAttribute("aria-label", `${title}${position}`);
+        const next = index + offset;
+        button.disabled = offset ? next < 0 || next >= state.orderedNodes.length : state.orderedNodes.length <= 2;
+        button.addEventListener("click", () => {
+          if (offset) {
+            [state.orderedNodes[index], state.orderedNodes[next]] =
+              [state.orderedNodes[next], state.orderedNodes[index]];
+          } else state.orderedNodes.splice(index, 1);
+          orderedRouteChanged();
+        });
+        row.append(button);
+      }
+      rows.append(row);
+    });
+  }
+
+  function orderedRouteChanged(render = true) {
+    if (render) renderOrderedNodes();
+    updateMissionKindGate();
+    clearPlan("自定义路线已修改，请重新预览。");
+    refreshReadiness();
+  }
+
   function missionRequest() {
     const kind = el("wbMissionKind")?.value || "NAV_ONLY";
+    const ordered = el("wbCustomRoute").checked ? [...state.orderedNodes] : null;
     return {
-      start_node: el("wbStartNode").value,
-      goal_node: el("wbGoalNode").value,
+      start_node: ordered ? ordered[0] : el("wbStartNode").value,
+      goal_node: ordered ? ordered.at(-1) : el("wbGoalNode").value,
       kind,
       execution_profile: el("wbExecutionProfile")?.value || "legacy_v1",
+      ...(ordered ? { ordered_node_ids: ordered } : {}),
     };
   }
 
   function goalDockNode() {
-    const id = el("wbGoalNode")?.value;
+    const id = el("wbCustomRoute").checked ? state.orderedNodes.at(-1) : el("wbGoalNode")?.value;
     return (state.graph?.nodes || []).find((node) => node.id === id) || null;
   }
 
@@ -2463,6 +2702,16 @@
 
   graphCanvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 && event.button !== 1) return;
+    if (event.button === 0 && state.tool === "box" && state.visual.mode === "idle") {
+      if (!state.graph || !state.image) return;
+      clearSelection();
+      clearBoxSelection();
+      const start = canvasPoint(event);
+      box.drag = { start, end: start };
+      capturePointer(event);
+      requestGraphDraw();
+      return;
+    }
     if (event.button === 0 && state.visual.mode === "armed") {
       const { px, py } = canvasPoint(event);
       const world = canvasToWorld(px, py);
@@ -2503,6 +2752,15 @@
 
   graphCanvas.addEventListener("pointermove", (event) => {
     updateCursor(event);
+    if (box.drag) {
+      box.drag.end = canvasPoint(event);
+      requestGraphDraw();
+      return;
+    }
+    if (state.tool === "add" && state.visual.mode === "idle" && !dragState) {
+      addGuide = nodePlacement(canvasPoint(event), event.altKey);
+      requestGraphDraw();
+    }
     if (state.visual.mode === "dragging") {
       const { px, py } = canvasPoint(event);
       const world = canvasToWorld(px, py);
@@ -2552,6 +2810,21 @@
   });
 
   graphCanvas.addEventListener("pointerup", (event) => {
+    if (box.drag) {
+      const { start } = box.drag;
+      const end = canvasPoint(event);
+      box.drag = null;
+      box.ids = state.graph.nodes.filter((node) => {
+        const point = worldToCanvas(node.x, node.y);
+        return node.kind === "normal" && point.x >= Math.min(start.px, end.px)
+          && point.x <= Math.max(start.px, end.px) && point.y >= Math.min(start.py, end.py)
+          && point.y <= Math.max(start.py, end.py);
+      }).map((node) => node.id);
+      releasePointer(event);
+      updateBoxTools();
+      drawGraph();
+      return;
+    }
     if (connectDrag) {
       const { px, py } = canvasPoint(event);
       const target = nearestNode(px, py, 16);
@@ -2578,7 +2851,7 @@
       const start = state.visual.dragStart;
       const end = state.visual.dragEnd;
       if (!start || !end
-          || Math.hypot(end.px - start.px, end.py - start.py) < 4) {
+          || Math.hypot(end.px - start.px, end.py - start.py) < 8) {
         state.visual.mode = "armed";
         state.visual.dragStart = null;
         state.visual.dragEnd = null;
@@ -2587,10 +2860,7 @@
         drawGraph();
         return;
       }
-      const geo = geometry();
-      const yaw = geo
-        ? geo.yawFromDrag(start.world.x, start.world.y,
-          end.world.x, end.world.y) : 0;
+      const yaw = dragHeading(start.world, end.world);
       showPoseConfirm(start.world.x, start.world.y, yaw);
       return;
     }
@@ -2601,6 +2871,7 @@
   });
 
   graphCanvas.addEventListener("pointercancel", () => {
+    if (box.drag) { clearBoxSelection(); drawGraph(); }
     dragState = null;
     if (connectDrag) {
       const moved = connectDrag.moved;
@@ -2618,6 +2889,7 @@
   });
 
   graphCanvas.addEventListener("pointerleave", () => {
+    if (addGuide) { addGuide = null; requestGraphDraw(); }
     if (!dragState) el("wbCursor").textContent = "";
     if (state.tool === "connect" && !connectDrag) {
       state.connectHover = null;
@@ -2671,11 +2943,42 @@
     }
   });
   el("wbPoseApply").addEventListener("click", sendInitialPose);
+  function updatePoseHeading() {
+    const field = el("wbPoseDegrees");
+    if (!field.validity.valid || state.visual.mode !== "confirm") return;
+    const pending = state.visual.pending;
+    pending.yaw = field.valueAsNumber * Math.PI / 180;
+    el("wbPoseText").textContent = `设置到 (${pending.x.toFixed(2)}, ${pending.y.toFixed(2)}, ${field.value}°)？`;
+    drawGraph();
+  }
+  el("wbPoseDegrees").addEventListener("input", updatePoseHeading);
+  document.querySelectorAll("[data-wb-angle]").forEach((button) => {
+    button.addEventListener("click", () => {
+      el("wbPoseDegrees").value = button.dataset.wbAngle;
+      updatePoseHeading();
+    });
+  });
+  el("wbBoxX").addEventListener("click", () => previewAlignment("x"));
+  el("wbBoxY").addEventListener("click", () => previewAlignment("y"));
+  el("wbBoxApply").addEventListener("click", () => applyAlignment());
+  el("wbBoxUndo").addEventListener("click", () => applyAlignment(true));
+  function cancelBoxPreview() {
+    box.preview = null;
+    updateBoxTools();
+    drawGraph();
+  }
+  el("wbBoxAnchor").addEventListener("change", cancelBoxPreview);
+  el("wbBoxCancel").addEventListener("click", cancelBoxPreview);
   el("wbPoseCancel").addEventListener("click", () => {
     exitPoseMode("已取消设置初始位姿");
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if (state.tool === "box") {
+      if (box.preview) cancelBoxPreview();
+      else selectTool("select");
+      return;
+    }
     if (state.visual.mode !== "idle") {
       exitPoseMode("已取消设置初始位姿");
       return;
@@ -2695,21 +2998,26 @@
       return;
     }
     if (state.visual.mode !== "idle") return;
+    if (state.tool === "box") return;
     const rect = event.currentTarget.getBoundingClientRect();
     const px = (event.clientX - rect.left) * event.currentTarget.width / rect.width;
     const py = (event.clientY - rect.top) * event.currentTarget.height / rect.height;
     if (state.tool === "add") {
-      const world = canvasToWorld(px, py);
+      const world = nodePlacement({ px, py }, event.altKey);
       if (!world || !state.graph) {
         setMessage("先激活地图并加载图", true);
+        return;
+      }
+      if (state.graph.nodes.some((node) => Math.hypot(node.x - world.x, node.y - world.y) < 0.01)) {
+        setMessage("新节点与已有节点重叠或间距不足 1 cm", true);
         return;
       }
       const node = {
         id: nextId("n"),
         kind: "normal",
         label: "",
-        x: Number(world.x.toFixed(2)),
-        y: Number(world.y.toFixed(2)),
+        x: world.x,
+        y: world.y,
         approach_yaw: null,
         dock_mode: null,
         dock_distance: null,
@@ -2801,8 +3109,10 @@
     el("wbDockFields").hidden = !isDock;
     if (!isDock) return;
     const binding = el("wbDockBinding");
+    el("wbDockForwardStrategy").value = dock?.forward_strategy || "legacy_lateral_servo_20261112";
     if (dock && dock.profile_id) {
-      binding.textContent = `已绑定 ${dock.profile_id} rev${dock.profile_revision ?? "?"}`;
+      const strategy = dock.forward_strategy === "line_v2" ? "精停 V2" : "原精停";
+      binding.textContent = `已绑定 ${dock.profile_id} rev${dock.profile_revision ?? "?"} · ${strategy}`;
       binding.classList.remove("error");
     } else {
       binding.textContent = "尚未绑定：绑定后才能预览 NAV_DOCK";
@@ -2868,6 +3178,7 @@
     return {
       profile_id: existing.profile_id || null,
       profile_revision: existing.profile_revision || null,
+      ...(existing.forward_strategy ? { forward_strategy: existing.forward_strategy } : {}),
       handover_yaw: el("wbDockHandover").value === ""
         ? null : Number(el("wbDockHandover").value),
       wait_timeout_s: numberOr("wbDockWait", 10),
@@ -3009,6 +3320,7 @@
       return;
     }
     const button = el("wbDockBind");
+    const strategy = el("wbDockForwardStrategy").value;
     button.disabled = true;
     try {
       // The browser only names the saved revision/hash it just read; the
@@ -3018,12 +3330,15 @@
         method: "POST",
         body: {
           node_id: node.id,
+          forward_strategy: strategy,
           expected_source_revision: dock.revision,
           expected_source_hash: dock.config_hash,
           base_graph_revision: state.graph.graph_revision,
         },
       });
       state.graph = result.graph;
+      box.undo = null;
+      clearBoxSelection();
       const saved = (state.graph.nodes || [])
         .find((item) => item.id === node.id) || node;
       setMessage(
@@ -3114,6 +3429,8 @@
 
   function resetCanvasGraph() {
     if (!state.graph) return;
+    box.undo = null;
+    clearBoxSelection();
     state.graph.nodes = [];
     state.graph.edges = [];
     state.counter = 1;
@@ -3146,6 +3463,10 @@
 
   el("wbGraphSave").addEventListener("click", async () => {
     if (!state.graph) return;
+    if (box.preview) {
+      setMessage("请先应用或取消对齐预览，再保存图", true);
+      return;
+    }
     try {
       const saved = await api("/api/v1/graph", {
         method: "PUT",
@@ -3368,6 +3689,10 @@
 
   el("wbPlanRoute").addEventListener("click", async () => {
     const body = missionRequest();
+    if (body.ordered_node_ids?.some((id) => !state.graph?.nodes.some((node) => node.id === id && node.enabled))) {
+      clearPlan("请为每一步选择已启用的节点。");
+      return;
+    }
     clearPlan("正在按当前执行配置重新预览路线…");
     const revision = state.planRevision || 0;
     try {
@@ -3449,6 +3774,7 @@
           lines.push(`  精停配置: ${dock.profile.id} rev${dock.profile.revision}`
             + `（源 rev${dock.profile.source_revision}`
             + ` / ${dock.profile.source_hash}）`);
+          lines.push(`  精停策略 ${dock.forward_strategy === "line_v2" ? "V2 · 直线进站" : "原精停"}`);
           lines.push(`  标签 ID/边长: ${dock.profile.marker_id}`
             + ` / ${dock.profile.marker_size} m`
             + ` · 目标 z=${dock.profile.target_z} m`);
@@ -3457,7 +3783,8 @@
           lines.push(`  交接朝向: ${dock.handover_yaw_deg}°`);
         }
         if (dock.return) {
-          lines.push(`  返航: ${dock.return.mode} · ${dock.return.speed_m_s} m/s`
+          const returnLabel = dock.return_mode === "line_v2" ? "V2 直线倒车" : dock.return.mode;
+          lines.push(`  返航: ${returnLabel} · ${dock.return.speed_m_s} m/s`
             + ` · 上限 ${dock.return.max_distance_m} m`
             + ` · 容差 ${dock.return.tolerance_m} m`
             + ` · 横向 ${dock.return.max_lateral_error_m} m`);
@@ -3548,6 +3875,22 @@
   // stale preview hash would either be refused by the server or, worse, hide
   // that the operator is queueing something else.  Changing the profile is
   // the operator's decision, so it is remembered and never auto-corrected.
+  el("wbCustomRoute").addEventListener("change", (event) => {
+    const active = event.target.checked;
+    if (active && !state.orderedNodes.length) {
+      state.orderedNodes = [el("wbStartNode").value, el("wbGoalNode").value];
+    }
+    for (const id of ["wbCustomNodes", "wbCustomAdd", "wbCustomCount"]) el(id).hidden = !active;
+    for (const id of ["wbStartField", "wbGoalField"]) el(id).hidden = active;
+    orderedRouteChanged(active);
+  });
+  el("wbCustomAdd").addEventListener("click", () => {
+    if (state.orderedNodes.length >= 20) return;
+    state.orderedNodes.push("");
+    orderedRouteChanged();
+    el("wbCustomNodes").lastElementChild.querySelector("select").focus();
+  });
+
   ["wbStartNode", "wbGoalNode", "wbMissionKind", "wbExecutionProfile"]
     .forEach((id) => {
       const node = el(id);
@@ -3574,6 +3917,10 @@
       // Plan 50: a V2 task is created only from a previewed route.  Without
       // its hash the server refuses (PREVIEW_STALE), and the operator
       // re-previews instead of queueing something unseen.
+      if (body.ordered_node_ids && (!state.plan?.safe || !state.plan?.preview_route_hash)) {
+        setMessage("请先预览自定义路线并通过静态检查", true);
+        return;
+      }
       if (!state.plan?.preview_route_hash && profile === "nav_line_stop_v2") {
         setMessage("请先预览路线：新版任务必须带预览 hash 才能创建", true);
         return;
@@ -3663,14 +4010,17 @@
     }
   });
 
-  // Plan 72 §6.2 B: six segments for every reverse-only NAV_DOCK mission.  Plan
-  // 79 adds a separate eight-segment list for the visual experiment; the list is
-  // chosen from the frozen return mode, not from the phase name.
+  // Plan 72 §6.2 B: one segment per real mission stage.  Plan 123 C06 adds the
+  // conveyor stage, so a mission that ran a belt task can never look like it
+  // went straight from "精停停车" to "倒车返航".  Plan 79 adds a separate list
+  // for the visual experiment; the list is chosen from the frozen return mode,
+  // not from the phase name.
   const DOCK_MISSION_STEPS = [
     { label: "粗导航", phases: ["NAVIGATING", "COARSE"] },
     { label: "等标签", phases: ["WAIT_MARKER", "DOCK_GATE_ALIGN"] },
     { label: "精停", phases: ["DOCKING"] },
     { label: "精停停车", phases: ["DOCK_STOP_CONFIRM"] },
+    { label: "传送带执行", phases: ["CONVEYOR_TASK"] },
     { label: "倒车返航", phases: ["RETURN_REVERSE"] },
     { label: "返航停车", phases: ["AT_DOCK", "RETURN_STOP_CONFIRM"] },
   ];
@@ -3679,6 +4029,7 @@
     { label: "等标签", phases: ["WAIT_MARKER", "DOCK_GATE_ALIGN"] },
     { label: "精停", phases: ["DOCKING"] },
     { label: "精停停车", phases: ["DOCK_STOP_CONFIRM"] },
+    { label: "传送带执行", phases: ["CONVEYOR_TASK"] },
     { label: "视觉倒退", phases: ["VISUAL_RETREAT"] },
     { label: "倒退停车", phases: ["RETREAT_STOP_CONFIRM"] },
     { label: "交接区转向", phases: ["RETURN_TURN"] },
@@ -3705,8 +4056,10 @@
     const lastIndex = steps.length - 1;
     const state = String(mission.state || "");
     const phase = String(mission.failure_phase || mission.phase || "");
-    const found = dockStepIndex(phase, steps);
-    const index = found < 0 ? 0 : found;
+    // -1 = the recorded phase is not one this build knows.  Marking step 1
+    // would silently rewrite history as "粗导航", so nothing is marked and the
+    // note says the phase is unknown instead.
+    const index = dockStepIndex(phase, steps);
     const complete = state === "SUCCEEDED"
       && dockStepIndex(mission.phase, steps) === lastIndex;
     const stopped = state === "FAILED" || state === "CANCELED";
@@ -3715,7 +4068,7 @@
     steps.forEach((step, position) => {
       const item = document.createElement("span");
       item.className = "mission-step";
-      if (complete || position < index) item.classList.add("is-done");
+      if (complete || (index >= 0 && position < index)) item.classList.add("is-done");
       if (!complete && position === index) item.classList.add("is-current");
       if (stopped && position === index) item.classList.add("is-failed");
       item.textContent = `${position + 1} ${step.label}`;
@@ -3729,12 +4082,17 @@
         : "整项成功（已回到交接点并停稳）";
     } else if (stopped) {
       note.classList.add("is-error");
-      note.textContent = `已中止于${steps[index].label}`
+      note.textContent = `已中止于${steps[index]?.label || "未知阶段"}`
         + (mission.reason_code ? `（${mission.reason_code}）` : "");
+    } else if (index < 0) {
+      note.classList.add("is-error");
+      note.textContent = `阶段无法识别（${phase || "空"}），本页与控制器版本可能不一致`;
     } else if (index === 3) {
       note.textContent = steps === DOCK_VISUAL_MISSION_STEPS
-        ? "精停已达标，仍待视觉倒退退回交接区；整项未完成"
-        : "精停已达标，仍待倒车返航；整项未完成";
+        ? "精停已达标，仍待传送带执行与视觉倒退；整项未完成"
+        : "精停已达标，仍待传送带执行与倒车返航；整项未完成";
+    } else if (index === 4) {
+      note.textContent = "正在执行传送带流程；完成且输出停止后才会倒车";
     } else if (state === "RUNNING") {
       note.textContent = `当前：${steps[index].label}`;
     }
@@ -3894,6 +4252,22 @@
     return `${number.toFixed(3)}s`;
   }
 
+  let clockSyncAvailable = false;
+  let clockSyncBusy = false;
+
+  function updateClockSyncButton() {
+    const button = el("wbSyncClock");
+    const auth = window.S100_AUTH;
+    button.hidden = !(auth?.loaded && auth.enabled && auth.role === "admin" && clockSyncAvailable);
+    button.disabled = button.hidden || clockSyncBusy;
+    el("wbClockSyncStatus").hidden = button.hidden;
+    button.title = "在车辆空闲且相关服务停止后校时";
+  }
+
+  function formatClock(epoch) {
+    return Number.isFinite(epoch) ? new Date(epoch * 1000).toLocaleString("zh-CN") : "--";
+  }
+
   async function refreshDiagnostics() {
     try {
       const [events, diagnostics] = await Promise.all([
@@ -3907,8 +4281,11 @@
       const load = resources.load || {};
       const mode = diagnostics.mode || {};
       const profiles = diagnostics.profiles?.profiles || [];
+      clockSyncAvailable = diagnostics.clock_sync?.available === true;
+      updateClockSyncButton();
       const lines = [
-        `板卡时间    ${new Date().toLocaleString("zh-CN")}`,
+        `板卡时间    ${formatClock(status.server_time)}`,
+        `电脑时间    ${formatClock(Date.now() / 1000)}`,
         `运行时长    ${formatDuration(resources.uptime_seconds)}`,
         `CPU / 负载  ${resources.cpu_count ?? "--"} 核 · ` +
           `${load["1m"] ?? "--"} / ${load["5m"] ?? "--"} / ${load["15m"] ?? "--"}`,
@@ -3959,6 +4336,27 @@
   }
 
   el("wbRefreshDiagnostics").addEventListener("click", refreshDiagnostics);
+  window.addEventListener("s100:auth", updateClockSyncButton);
+  el("wbSyncClock").addEventListener("click", async () => {
+    if (el("wbSyncClock").disabled) return;
+    if (!window.confirm(`将板卡和 RTC 校准到本电脑时间（当前：${formatClock(Date.now() / 1000)}）？请先确认电脑时间准确。`)) return;
+    const feedback = el("wbClockSyncStatus");
+    clockSyncBusy = true;
+    updateClockSyncButton();
+    feedback.textContent = "正在校时…";
+    try {
+      const result = await api("/api/v1/clock/sync", {
+        method: "POST", body: { epoch: Math.floor(Date.now() / 1000) },
+      });
+      feedback.textContent = `已校时并写入 RTC：${formatClock(result.server_time)}`;
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      clockSyncBusy = false;
+      updateClockSyncButton();
+      await refreshDiagnostics();
+    }
+  });
   el("wbLogout").addEventListener("click", async () => {
     try {
       await api("/api/v1/auth/logout", { method: "POST", body: {} });

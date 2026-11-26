@@ -13,6 +13,7 @@ import math
 import re
 from typing import Optional, Tuple
 
+from simple_follower_ros2.docking_debug import FORWARD_STRATEGY, LINE_STRATEGY
 from simple_follower_ros2.map_data import MapError
 from simple_follower_ros2.ordinary_arrival import (
     EXECUTION_PROFILE_NAV_LINE_STOP_V2,
@@ -149,9 +150,13 @@ class DockConfig:
     handover_yaw: Optional[float] = None
     wait_timeout_s: float = DOCK_WAIT_TIMEOUT_S
     return_policy: DockReturn = field(default_factory=DockReturn)
+    forward_strategy: str = FORWARD_STRATEGY
 
     def to_dict(self):
+        strategy = ({'forward_strategy': self.forward_strategy}
+                    if self.forward_strategy != FORWARD_STRATEGY else {})
         return {
+            **strategy,
             'profile_id': self.profile_id,
             'profile_revision': self.profile_revision,
             'handover_yaw': self.handover_yaw,
@@ -226,6 +231,7 @@ def dock_config_from_dict(data):
         handover_yaw=handover,
         wait_timeout_s=wait,
         return_policy=dock_return_from_dict(data.get('return')),
+        forward_strategy=data.get('forward_strategy', FORWARD_STRATEGY),
     )
 
 
@@ -408,6 +414,8 @@ def _validate_dock_config(node):
         raise TopologyError(f'普通节点 {node.id} 不能带码头配置')
     if dock.profile_id and dock.profile_revision is None:
         raise TopologyError(f'码头 {node.id} 绑定了 profile 但缺少 revision')
+    if dock.forward_strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
+        raise TopologyError(f'码头 {node.id} 的精停策略无效')
     if not _finite(dock.wait_timeout_s) or not (
             1.0 <= dock.wait_timeout_s <= 120.0):
         raise TopologyError(f'码头 {node.id} 等标签窗口必须在 1～120 s')
@@ -608,6 +616,28 @@ def hash_route_payload(payload):
     return _route_hash(data)
 
 
+def explicit_route(graph, nodes, start_node, goal_node, ordered_node_ids):
+    if (not isinstance(ordered_node_ids, list)
+            or not 2 <= len(ordered_node_ids) <= 20
+            or any(not isinstance(node_id, str) or not node_id
+                   for node_id in ordered_node_ids)):
+        raise TopologyError('自定义路线需要 2 至 20 个有效节点')
+    if (ordered_node_ids[0] != start_node
+            or ordered_node_ids[-1] != goal_node):
+        raise TopologyError('自定义路线首末节点与起终点不一致')
+    for node_id in ordered_node_ids:
+        if node_id not in nodes or not nodes[node_id].enabled:
+            raise TopologyError(f'节点不存在或未启用: {node_id}')
+    directed = {(edge.from_node, edge.to_node): edge.id
+                for edge in graph.edges if edge.enabled}
+    edge_ids = []
+    for pair in zip(ordered_node_ids, ordered_node_ids[1:]):
+        if pair not in directed:
+            raise TopologyError(f'缺少启用的有向边: {pair[0]} → {pair[1]}')
+        edge_ids.append(directed[pair])
+    return tuple(ordered_node_ids), tuple(edge_ids)
+
+
 def compile_route(graph, start_node, goal_node, active_map_id,
                   active_map_revision, grid=None,
                   robot_radius=DEFAULT_ROBOT_RADIUS,
@@ -615,7 +645,7 @@ def compile_route(graph, start_node, goal_node, active_map_id,
                   require_clearance=False, pilot_version=None,
                   arrival_policy=None, ordinary_config=None,
                   execution_profile=None, implementation_id=None,
-                  allow_test_evidence=False):
+                  allow_test_evidence=False, ordered_node_ids=None):
     """Compile one directed route into waypoints.
 
     ``execution_profile`` is plan 50's versioned switch: it expands to the
@@ -651,7 +681,11 @@ def compile_route(graph, start_node, goal_node, active_map_id,
         raise TopologyError('路线图与活动地图不一致')
     if graph.map_revision != active_map_revision:
         raise TopologyError('路线图 revision 与活动地图 revision 不一致')
-    node_ids, edge_ids = dijkstra(graph, start_node, goal_node)
+    if ordered_node_ids is None:
+        node_ids, edge_ids = dijkstra(graph, start_node, goal_node)
+    else:
+        node_ids, edge_ids = explicit_route(
+            graph, nodes, start_node, goal_node, ordered_node_ids)
 
     # A dock node's legacy approach_yaw/dock_mode are historical columns.  The
     # shared per-node stop policy must not read them as "fixed yaw"/"visual
@@ -802,21 +836,25 @@ def compile_route(graph, start_node, goal_node, active_map_id,
 
 
 def validate_route_geometry(grid, compiled, robot_radius=DEFAULT_ROBOT_RADIUS,
-                            clearance_margin=DEFAULT_CLEARANCE_MARGIN):
+                            clearance_margin=DEFAULT_CLEARANCE_MARGIN,
+                            spin_radius=None):
     radius = robot_radius + clearance_margin
-    cells = max(0, math.ceil(radius / grid.resolution))
+    node_radius = max(radius, spin_radius) if spin_radius is not None else radius
+    cells = max(0, math.ceil(node_radius / grid.resolution))
     span = (2 * cells + 1) * grid.resolution
     nodes = {
         point_index: point
         for point_index, point in enumerate(compiled.points)
     }
     for point_index, point in enumerate(compiled.points):
-        if not grid.circle_clear(point.x, point.y, radius):
+        if not grid.circle_clear(point.x, point.y, node_radius):
             raise TopologyError(
                 f'节点 {compiled.node_ids[point_index]} 旋转净空不足'
                 f'（检查 {2 * cells + 1}×{2 * cells + 1} 格 '
                 f'≈ {span:.2f}×{span:.2f} m；'
-                f'车体半径 {robot_radius:.2f} + 余量 {clearance_margin:.2f}）')
+                f'节点检查半径 {node_radius:.2f} m）')
+    cells = max(0, math.ceil(radius / grid.resolution))
+    span = (2 * cells + 1) * grid.resolution
     for index, (start_id, end_id) in enumerate(
             zip(compiled.node_ids, compiled.node_ids[1:])):
         start = nodes[index]

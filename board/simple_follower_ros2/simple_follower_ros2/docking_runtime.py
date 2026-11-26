@@ -38,10 +38,12 @@ from sensor_msgs.msg import CameraInfo, CompressedImage
 
 from simple_follower_ros2 import docking_controller, docking_geometry
 from simple_follower_ros2.docking_debug import (
-    DockingRun, EntryTracker, MIN_STABLE_FRAMES, SCHEMA_VERSION,
-    camera_readiness, evaluate_docking_entry, migrate_config,
+    DockingRun, EntryTracker, FORWARD_STRATEGY, LINE_BRAKE, LINE_STRATEGY,
+    MIN_STABLE_FRAMES, SCHEMA_VERSION, calibration_config_hash, camera_readiness,
+    evaluate_docking_entry, manual_near_entry, migrate_config,
     retreat_config_from_policy, validate_config)
 from simple_follower_ros2.waypoint_pilot import scan_has_obstacle
+from simple_follower_ros2.path_guidance import brake_bound
 
 
 PHASE_LABELS = {
@@ -121,6 +123,7 @@ class DockingRuntime:
         # (evaluate/health/geometry/result) must use this frozen snapshot, not
         # the live debug page settings.  ``None`` means the manual debug mode.
         self._mission = None
+        self._debug_dock = None
         #: True when *this mission* started the ArUco child; only that child is
         #: stopped when the mission ends (never an operator's own detector).
         self._mission_detector_started = False
@@ -171,7 +174,7 @@ class DockingRuntime:
         report three different revisions (plan 70 §5).
         """
 
-        mission = self._mission
+        mission = self._mission or self._debug_dock
         if mission is None:
             return self.settings.snapshot()
         return {
@@ -183,9 +186,10 @@ class DockingRuntime:
         }
 
     def _calibration_view(self):
-        if self._mission is None:
+        context = self._mission or self._debug_dock
+        if context is None:
             return self.settings.calibration_snapshot()
-        calibration = dict(self._mission.get('calibration') or {})
+        calibration = dict(context.get('calibration') or {})
         calibration.setdefault('status', 'none')
         calibration.setdefault('model', None)
         calibration.setdefault('points', [])
@@ -448,10 +452,20 @@ class DockingRuntime:
             block('SCAN_STALE', '雷达数据未就绪或已过期')
         else:
             try:
+                stop_distance = c['front_stop_distance']
+                run = self.run
+                if during_run and run is not None and run.strategy == LINE_STRATEGY:
+                    commanded = run.last['command'][0]
+                    measured = getattr(n, '_odom_vx', 0.) or 0.
+                    near_speed = run.config['v2_near_speed']
+                    speed = max(measured, commanded + LINE_BRAKE.a_brake_min * .20)
+                    extra = brake_bound(speed, LINE_BRAKE) - brake_bound(near_speed, LINE_BRAKE)
+                    if run.config['v2_far_speed'] > near_speed:
+                        stop_distance += max(0., extra)
                 if scan_has_obstacle(
                         scan.ranges, scan.angle_min, scan.angle_increment,
                         scan.range_min, scan.range_max, driving=True,
-                        drive_distance=c['front_stop_distance'],
+                        drive_distance=stop_distance,
                         rotate_distance=.25,
                         forward_half_angle=math.radians(40)):
                     block('OBSTACLE', '雷达前方停车范围内有障碍物')
@@ -472,16 +486,21 @@ class DockingRuntime:
                     if valid else None)
         if target_z is None:
             target_z = s['config']['target_distance']
-        if self._mission is not None:
+        frozen_direct_distance = False
+        context = self._mission or self._debug_dock
+        if context is not None:
             # The mission executes the target frozen at binding time, not a
             # value recomputed from today's calibration file.
-            frozen = self._mission.get('target_z')
+            frozen = context.get('target_z')
             if frozen is not None:
                 target_z = float(frozen)
-            valid = bool(self._mission.get('calibration_valid'))
+                frozen_direct_distance = self._mission is not None and math.isclose(
+                    target_z, s['config']['target_distance'], rel_tol=0., abs_tol=1e-9)
+            valid = bool(context.get('calibration_valid'))
             status = 'valid' if valid else 'none'
         return {
             'target_z': target_z,
+            'frozen_direct_distance': frozen_direct_distance,
             'validated_min_z': model.get('validated_min_z') if valid else None,
             'calibration_valid': valid,
             'calibration_status': status,
@@ -495,7 +514,8 @@ class DockingRuntime:
         stable = self.entry.stable(s['config'], time.monotonic()) or during_run
         return evaluate_docking_entry(
             s['config'], self.observation(), self.health(during_run),
-            self.geometry_info(), stable=stable, revision=s['revision'])
+            self.geometry_info(), stable=stable, revision=s['revision'],
+            require_entry_yaw=self._mission is not None)
 
     def reference(self):
         """Calibrated target projection: where the tag should sit in pixels."""
@@ -757,6 +777,7 @@ class DockingRuntime:
             'detector_fresh': now - self.detector_time < 5.,
             'detector_owned': self.child is not None or self._mission is not None,
             'mission_mode': self._mission is not None,
+            'debug_dock_id': (self._debug_dock or {}).get('node_id', ''),
             'detector_stopping': bool(self.stopping),
             'phase': self.phase,
             'phase_label': PHASE_LABELS.get(self.phase, self.phase),
@@ -840,6 +861,8 @@ class DockingRuntime:
             try:
                 if not idle:
                     raise ValueError('车辆忙碌，参数未应用')
+                if self._debug_dock is not None:
+                    raise ValueError('请先切回手动参数，再编辑已保存配置')
                 config, migrated = migrate_config(request['config'])
                 self.settings.save(config, request_id)
                 self._note_operation(request_id, 'applied',
@@ -853,12 +876,29 @@ class DockingRuntime:
             return
         if action == 'docking_calibration':
             try:
+                if self._debug_dock is not None:
+                    raise ValueError('所选码头使用绑定标定，请切回手动参数后标定')
                 self._calibration_command(json.loads(value))
             except (ValueError, KeyError, TypeError) as error:
                 # Calibration problems belong to the calibration card, not to
                 # the motion/phase message at the top of the page.
                 self.calibration_message = str(error)
                 self.node._warn(f'标定未生效：{error}')
+            return
+        if action == 'docking_select':
+            request = json.loads(value)
+            request_id = request['request_id']
+            try:
+                if not idle or n.estop_active:
+                    raise ValueError('车辆忙碌或处于急停，调试码头未切换')
+                dock_id = request['dock_id']
+                self._debug_dock = self._bound_debug_dock(dock_id) if dock_id else None
+                self.entry.reset()
+                self.sample = None
+                self.result = None
+                self._note_operation(request_id, 'applied', '调试码头已切换')
+            except ValueError as error:
+                self._note_operation(request_id, 'rejected', str(error))
             return
         if not idle:
             n._warn('车辆忙碌，精停调试操作未执行')
@@ -890,38 +930,100 @@ class DockingRuntime:
     # ------------------------------------------------------------------
     # Start, prepare, run
     # ------------------------------------------------------------------
+    def _bound_debug_dock(self, node_id):
+        from simple_follower_ros2.data_store import NotFound
+
+        store = self.node.site_store
+        active = store.active_map() if store is not None else None
+        if not active:
+            raise ValueError('请先激活拓扑地图')
+        graph = store.get_graph(active['id'], active['revision'])
+        node = next((node for node in graph.nodes if node.id == node_id
+                     and node.kind == 'dock'), None)
+        dock = node.docking if node else None
+        if dock is None or not dock.profile_id or dock.profile_revision is None:
+            raise ValueError('请先在拓扑编辑器绑定该码头的精停配置')
+        try:
+            profile = store.get_dock_profile(dock.profile_id, dock.profile_revision)
+        except NotFound as error:
+            raise ValueError('码头绑定版本不存在，请重新绑定') from error
+        calibration = profile.get('calibration') or {}
+        target = profile.get('target_z')
+        if profile['node_id'] != node_id or not isinstance(target, (int, float)) \
+                or not math.isfinite(target) or target <= 0.:
+            raise ValueError('码头绑定的停靠目标无效')
+        return self._mission_context({
+            'config': profile['params'], 'revision': profile['revision'],
+            'config_hash': profile['source_hash'], 'target_z': target,
+            'calibration_valid': calibration.get('status') == 'valid',
+            'calibration': calibration, 'node_id': node_id,
+            'forward_strategy': dock.forward_strategy,
+        }) | {'binding': (active['id'], active['revision'], graph.graph_revision,
+                          dock.profile_id, dock.profile_revision)}
+
+    def _line_pose(self):
+        try:
+            pose, stamp = self.node._lookup_pose(frame='odom_combined')
+            now = self.node.get_clock().now().nanoseconds / 1e9
+            values = (pose.x, pose.y, pose.yaw)
+            if 0. <= now - stamp <= .25 and all(map(math.isfinite, values)):
+                return values
+        except Exception:  # TF may be missing or stale during a driver restart.
+            return None
+        return None
+
     def _start(self, payload):
         n = self.node
         request_id = payload.get('request_id', '')
         revision = payload.get('revision')
+        strategy = payload.get('strategy', FORWARD_STRATEGY)
         # A manual start always leaves mission mode: the debug page owns its
         # own settings file and must never execute a stale task snapshot.
         self._mission = None
         self._retreat = None
         self.result = None
         evaluation = self.evaluate()
-        if revision != self.settings.snapshot()['revision']:
+        selected = self._debug_dock
+        if payload.get('dock_id', '') != (selected or {}).get('node_id', ''):
+            return self._reject('STALE_CONFIG', '调试码头已变化，请刷新确认',
+                                request_id, evaluation)
+        if selected is not None:
+            try:
+                if selected['binding'] != self._bound_debug_dock(selected['node_id'])['binding']:
+                    raise ValueError('码头绑定或活动地图已变化，请重新选择码头')
+            except ValueError as error:
+                return self._reject('STALE_CONFIG', str(error), request_id, evaluation)
+        if revision != self._settings_view()['revision']:
             return self._reject('STALE_CONFIG', '参数版本已变更，请刷新后确认',
                                 request_id, evaluation)
         if payload.get('confirm_motion') is not True:
             return self._reject('NO_CONFIRMATION', '请确认现场具备运动测试条件',
                                 request_id, evaluation)
+        if payload.get('allow_uncalibrated_near') is True:
+            evaluation = manual_near_entry(evaluation)
         if not evaluation['can_start']:
             blocker = evaluation['blockers'][0]
             return self._reject(blocker.get('code', 'NOT_READY'),
                                 blocker.get('message', '未满足启动条件'),
                                 request_id, evaluation)
+        if strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
+            return self._reject('UNKNOWN_STRATEGY', '未知精停策略',
+                                request_id, evaluation)
+        if strategy == LINE_STRATEGY and self._line_pose() is None:
+            return self._reject('LINE_ODOM_UNAVAILABLE', '精停 V2 缺少新鲜融合里程计位姿',
+                                request_id, evaluation)
         if not n._enter_fine():
             return self._reject('ENTER_FINE_FAILED', '未能进入控制状态',
                                 request_id, evaluation)
-        s = self.settings.snapshot()
+        s = self._settings_view()
         run_config = dict(s['config'])
         info = self.geometry_info()
         run_config['target_distance'] = float(info['target_z'])
         run_id = uuid.uuid4().hex[:12]
         self._run_generation += 1
         self._run_config = run_config
-        self.run = DockingRun(run_config, time.monotonic(), run_id=run_id)
+        self.run = DockingRun(run_config, time.monotonic(), run_id=run_id,
+                              strategy=strategy, require_entry_yaw=False)
         bridge = getattr(n, 'imu_bridge', None)
         if bridge is not None:
             bridge.begin_freeze()
@@ -940,7 +1042,11 @@ class DockingRuntime:
     # Mission entry (plan 72 P2)
     # ------------------------------------------------------------------
     def _mission_context(self, context):
+        strategy = context.get('forward_strategy', FORWARD_STRATEGY)
+        if strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
+            raise ValueError('未知精停策略')
         return {
+            'forward_strategy': strategy,
             'config': validate_config(dict(context.get('config') or {})),
             'revision': int(context.get('revision') or 0),
             'config_hash': str(context.get('config_hash') or ''),
@@ -1142,7 +1248,10 @@ class DockingRuntime:
         run_id = uuid.uuid4().hex[:12]
         self._run_generation += 1
         self._run_config = run_config
-        self.run = DockingRun(run_config, time.monotonic(), run_id=run_id)
+        strategy = self._mission.get('forward_strategy', FORWARD_STRATEGY)
+        self.run = DockingRun(run_config, time.monotonic(), run_id=run_id,
+                              strategy=strategy,
+                              require_entry_yaw=strategy != LINE_STRATEGY)
         # The freeze handshake belongs to the mission PREPARING phase and was
         # already requested there; re-requesting it here would add another ACK
         # wait immediately before the first non-zero command.
@@ -1236,6 +1345,8 @@ class DockingRuntime:
             self._record_event('prepared')
         sample = self.observation()
         evaluation = self.evaluate(during_run=run.moved)
+        if self._mission is None and (self._record or {}).get('manual_near_override'):
+            evaluation = manual_near_entry(evaluation)
         health_codes = {b.get('code') for b in
                         self.health(during_run=True)['blockers']}
         if not run.moved:
@@ -1263,7 +1374,9 @@ class DockingRuntime:
         motion = dict(vx=getattr(self.node, '_odom_vx', None),
                       wz=getattr(self.node, '_odom_wz', None),
                       age=(now-odom_at if odom_at is not None else float('inf')))
-        phase, v, w = run.step(sample, now, ready=not health_codes, view=view, motion=motion)
+        line_pose = self._line_pose() if run.strategy == LINE_STRATEGY else None
+        phase, v, w = run.step(sample, now, ready=not health_codes, view=view,
+                               motion=motion, line_pose=line_pose)
         self._record_progress(run, sample, now, (v, w),
                               terminal=phase in TERMINAL_PHASES)
         # The old sampled shadow planner can exceed a control tick on its
@@ -1271,6 +1384,8 @@ class DockingRuntime:
         # for explicit offline comparisons, outside the live velocity loop.
         if phase in TERMINAL_PHASES:
             message = MESSAGES.get(phase, phase)
+            if phase == 'outside_entry' and run.control.get('line_reason'):
+                message = run.last['detail']
             if phase == 'alignment_required' and run.last.get('detail'):
                 message += '；'+run.last['detail']
             if phase in ('stalled', 'timeout', 'alignment_required', 'too_close'):
@@ -1507,8 +1622,12 @@ class DockingRuntime:
             'config_revision': settings_snapshot['revision'],
             'config_hash': settings_snapshot['config_hash'],
             'forward_strategy': getattr(self.run, 'strategy', ''),
+            'debug_dock_id': (self._debug_dock or {}).get('node_id', '') if self._mission is None else '',
             'effective_target_z': info.get('target_z'),
             'calibration_status': info.get('calibration_status'),
+            'manual_near_override': any(
+                item['code'] == 'MANUAL_NEAR_OVERRIDE'
+                for item in evaluation['warnings']),
             'entry': {
                 'can_start': evaluation.get('can_start'),
                 'code': evaluation.get('code'),
@@ -1598,7 +1717,7 @@ class DockingRuntime:
             self._note_operation(request_id, 'applied', self.calibration_message)
         elif action == 'fit':
             model = self.settings.calibration.fit(
-                self.settings.snapshot()['config_hash'])
+                calibration_config_hash(self.settings.snapshot()['config']))
             if model.get('valid'):
                 self.calibration_message = (
                     f'标定有效：offset {model["offset_m"]:.3f} m，'
@@ -1644,6 +1763,7 @@ class DockingRuntime:
                    '-r', '/image:=/camera/color/image_raw',
                    '-r', '/camera_info:=/camera/color/camera_info']
         params = {'marker_id': c['marker_id'], 'marker_size': c['marker_size'],
+                  'detection_mode': 'DM_FAST',
                   'camera_frame': frame, 'reference_frame': frame,
                   'marker_frame': 'aruco_marker_frame',
                   'image_is_rectified': 'true'}

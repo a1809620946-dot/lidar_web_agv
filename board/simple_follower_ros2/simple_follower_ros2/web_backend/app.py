@@ -11,6 +11,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import time
 import uuid
@@ -18,6 +19,7 @@ import uuid
 from aiohttp import WSMsgType, web
 import yaml
 
+from simple_follower_ros2.docking_debug import FORWARD_STRATEGY, LINE_STRATEGY, manual_near_entry
 from simple_follower_ros2.teleop import (
     TeleopError,
     TeleopManager,
@@ -44,6 +46,7 @@ from simple_follower_ros2.web_backend.control import (
 )
 from simple_follower_ros2.web_backend.diagnostics import resource_snapshot
 from simple_follower_ros2.web_backend.docking_api import register_docking_api
+from simple_follower_ros2.web_backend.conveyor_api import register_conveyor_api
 from simple_follower_ros2.web_backend.modules import (
     ModuleControlError,
     SystemdGateway,
@@ -133,7 +136,7 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
                route_resolver=resolve_route_file, security=None,
                site_service=None, arbiter=None, map_buffer=None,
                autostart_modules=(), build='', docking_settings=None,
-               camera_preview=None, visual_feed=None):
+               camera_preview=None, visual_feed=None, conveyor_store=None):
     security = security or SecurityManager({})
     arbiter = arbiter or ControlArbiter()
     web_root = Path(__file__).resolve().parent.parent / 'web'
@@ -142,9 +145,13 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
     stations = stations or {}
     routes_dir = routes_dir or ''
     visual_clients = {'count': 0}
+    clock_helper = Path('/usr/local/sbin/s100-web-set-time')
+    clock_busy = False
+    active_mutations = 0
 
     @web.middleware
     async def security_middleware(request, handler):
+        nonlocal active_mutations
         path = request.path
         if (path in PUBLIC_PATHS or path.startswith('/static/')
                 or path == '/favicon.ico'):
@@ -171,6 +178,13 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
                 )
             except SecurityError as error:
                 return _json_error(str(error), error.status)
+            if clock_busy and path not in ('/api/emergency-stop', '/api/v1/estop'):
+                return _json_error('板卡正在校时，请稍候', 409)
+            active_mutations += 1
+            try:
+                return await handler(request)
+            finally:
+                active_mutations -= 1
         return await handler(request)
 
     app = web.Application(
@@ -386,6 +400,7 @@ a{{color:#244a39}}
         if blocked is not None:
             return blocked
         debug_revision = None
+        allow_uncalibrated_near = False
         if debug:
             if docking_settings is None:
                 return reject('精停调试未配置', 503)
@@ -393,10 +408,18 @@ a{{color:#244a39}}
                 body = await request.json()
                 if not isinstance(body, dict) or body.get('confirm_motion') is not True:
                     return reject('请确认现场具备运动测试条件', 400)
+                strategy = body.get('strategy', FORWARD_STRATEGY)
+                if strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
+                    return reject('未知精停策略', 400)
+                allow_uncalibrated_near = body.get('allow_uncalibrated_near', False)
+                if not isinstance(allow_uncalibrated_near, bool):
+                    return reject('近距调试确认必须为布尔值', 400)
                 debug_revision = body.get('revision')
-                if (isinstance(debug_revision, bool) or not isinstance(debug_revision, int)
-                        or debug_revision != docking_settings.snapshot()['revision']):
+                if isinstance(debug_revision, bool) or not isinstance(debug_revision, int):
                     return reject('参数版本已变化，请刷新确认', 409)
+                dock_id = body.get('dock_id', '')
+                if not isinstance(dock_id, str) or len(dock_id) > 64:
+                    return reject('码头 ID 无效', 400)
             except (ValueError, TypeError):
                 return reject('请求格式无效', 400)
         if teleop.snapshot()['claimed']:
@@ -404,11 +427,18 @@ a{{color:#244a39}}
         status = shared_status.get()
         if debug:
             runtime = status.get('docking') or {}
+            active_dock = runtime.get('debug_dock_id', '')
+            revision = (runtime.get('revision') if active_dock
+                        else docking_settings.snapshot()['revision'])
+            if dock_id != active_dock or debug_revision != revision:
+                return reject('调试码头或参数版本已变化，请刷新确认', 409)
             if time.time() - runtime.get('updated_at', 0) > 2.:
                 return reject('控制器状态已过期', 409)
             if status.get('state') not in ('IDLE', 'DOCKED'):
                 return reject('车辆未空闲', 409)
-            if not runtime or runtime.get('start_blocked'):
+            near_allowed = (allow_uncalibrated_near
+                            and manual_near_entry(runtime.get('entry') or {}).get('can_start'))
+            if not runtime or (runtime.get('start_blocked') and not near_allowed):
                 return reject(runtime.get('start_blocked') or '等待调试状态', 409)
         if status['estop_active']:
             return reject('急停已锁定，请先复位', 423)
@@ -430,10 +460,17 @@ a{{color:#244a39}}
             return error
         if debug:
             request_id = uuid.uuid4().hex[:12]
-            command = submit('docking_start', json.dumps({
+            start_payload = {
                 'revision': debug_revision,
                 'confirm_motion': True,
-                'request_id': request_id}))
+                'allow_uncalibrated_near': allow_uncalibrated_near,
+                'request_id': request_id}
+            if strategy == LINE_STRATEGY:
+                start_payload['strategy'] = strategy
+            if dock_id:
+                start_payload['dock_id'] = dock_id
+            command = submit('docking_start', json.dumps(
+                start_payload, separators=(',', ':')))
         else:
             command = submit('fine')
         if isinstance(command, web.Response):
@@ -739,6 +776,9 @@ a{{color:#244a39}}
                     await close_with_error(*blocked, close_code=4003)
                     return socket
 
+            if clock_busy:
+                await close_with_error('clock_busy', '板卡正在校时', 4003)
+                return socket
             try:
                 lease = arbiter.claim('teleop', client_id, ttl=30)
             except ControlError as error:
@@ -878,7 +918,7 @@ a{{color:#244a39}}
         response = web.json_response({
             'ok': True,
             'enabled': True,
-            **session.public(),
+            **security.session_payload(session),
         })
         response.set_cookie(
             security.cookie_name,
@@ -903,7 +943,7 @@ a{{color:#244a39}}
         return web.json_response({
             'ok': True,
             'enabled': security.enabled,
-            **session.public(),
+            **security.session_payload(session),
         })
 
     async def list_maps(request):
@@ -1397,12 +1437,61 @@ a{{color:#244a39}}
                     if visual_feed is not None else None),
             },
             'status': shared_status.get(),
+            'clock_sync': {'available': security.enabled and clock_helper.is_file()},
             'mode': site_service.modes.snapshot(),
             'control': arbiter.snapshot(),
             'profiles': await asyncio.to_thread(site_service.profiles),
             'autostart_modules': list(autostart_modules),
             'build': build,
         })
+
+    async def sync_clock(request):
+        nonlocal clock_busy
+        blocked = require(request, 'admin')
+        if blocked is not None:
+            return blocked
+        if not security.enabled:
+            return _json_error('请先启用管理员登录，再使用网页校时', 403)
+        if not clock_helper.is_file():
+            return _json_error('板端校时组件未安装', 503)
+        if request.content_length is None or request.content_length > 256:
+            return _json_error('校时请求大小无效', 400)
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return _json_error('校时请求格式无效', 400)
+        epoch = body.get('epoch') if isinstance(body, dict) else None
+        if type(epoch) is not int or not 1700000000 <= epoch <= 4102444800:
+            return _json_error('电脑时间无效，请先核对日期和时间', 400)
+        status = shared_status.get()
+        if (clock_busy or active_mutations != 1 or status.get('state') != 'IDLE'
+                or status.get('mode') != 'IDLE' or status.get('mission_id')
+                or status.get('route_active') or status.get('base_available')
+                or arbiter.snapshot().get('owner') or teleop.snapshot()['claimed']
+                or (status.get('docking') or {}).get('active') or command_bus.pending()):
+            return _json_error('请先退出控制模式、停止任务及底盘和定位服务', 409)
+
+        async def set_clock():
+            nonlocal clock_busy
+            try:
+                return await asyncio.to_thread(
+                    subprocess.run, ['/usr/bin/sudo', '-n', clock_helper.as_posix()],
+                    input=f'{epoch}\n', text=True, capture_output=True, timeout=20)
+            finally:
+                clock_busy = False
+
+        clock_busy = True
+        try:
+            result = await asyncio.shield(asyncio.create_task(set_clock()))
+        except (OSError, subprocess.TimeoutExpired):
+            return _json_error('无法确认校时结果，请刷新并核对板卡时间', 503)
+        if result.returncode == 3:
+            return _json_error('请先停止底盘、相机、雷达和导航相关服务，再校时', 409)
+        if result.returncode == 5:
+            return _json_error('系统时间已处理，但写入 RTC 失败；请检查硬件时钟', 503)
+        if result.returncode != 0:
+            return _json_error('校时失败，请检查板端校时组件和授权', 503)
+        return web.json_response({'ok': True, 'server_time': time.time()})
 
     async def export_snapshot(request):
         blocked = require(request, 'admin')
@@ -1493,6 +1582,7 @@ a{{color:#244a39}}
         '/api/v1/profiles/{profile}/stop', stop_profile)
     app.router.add_get('/api/v1/events', get_events)
     app.router.add_get('/api/v1/diagnostics', diagnostics)
+    app.router.add_post('/api/v1/clock/sync', sync_clock)
     app.router.add_get('/api/v1/export', export_snapshot)
     app.router.add_post('/api/v1/backup', backup_snapshot)
     app.router.add_post(
@@ -1521,5 +1611,8 @@ a{{color:#244a39}}
     register_docking_api(app, shared_status, docking_settings, camera_preview,
                          require, submit, accepted, fine_docking,
                          site_service=site_service)
+    if conveyor_store is not None:
+        register_conveyor_api(app, shared_status, conveyor_store,
+                              require, submit, accepted)
     app.router.add_static('/static', web_root, show_index=False)
     return app

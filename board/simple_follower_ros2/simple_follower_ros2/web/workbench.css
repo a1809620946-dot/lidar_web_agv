@@ -634,6 +634,45 @@
   display: none;
 }
 
+#wbPoseAngles {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#wbPoseDegrees {
+  width: 6em;
+}
+
+#wbBoxTools {
+  margin-bottom: 8px;
+}
+
+.custom-route {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line, #c9d3cb);
+}
+
+.custom-route-nodes {
+  padding-inline-start: 24px;
+}
+
+.custom-route-nodes li {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr) repeat(3, auto);
+  gap: 6px;
+  align-items: center;
+  max-width: 620px;
+  margin-block: 6px;
+}
+
+.custom-route-nodes select {
+  min-width: 0;
+  width: 100%;
+}
+
 .align-gate {
   display: flex;
   gap: 10px;

@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from threading import Event, Thread
 from typing import Protocol
 
-if __package__:
-    from .conveyor_control import ChassisMotionGuard, InterlockedOutputs
-else:
-    from conveyor_control import ChassisMotionGuard, InterlockedOutputs
+from simple_follower_ros2.conveyor_control import (
+    ChassisMotionGuard, DO_BACKWARD, DO_FORWARD, DO_TASK_GREEN, DO_TASK_RED,
+    InterlockedOutputs,
+)
 
 
 @dataclass(frozen=True)
@@ -30,10 +30,10 @@ OUTPUTS = (
     OutputChannel(1, 19, "X2", 4, "D6"),
     OutputChannel(2, 21, "X2", 6, "D7"),
     OutputChannel(3, 23, "X2", 8, "D8"),
-    OutputChannel(4, 35, "X1", 2, "D1", "toward vehicle rear"),
-    OutputChannel(5, 37, "X1", 4, "D2", "toward vehicle front"),
-    OutputChannel(6, 40, "X1", 6, "D3"),
-    OutputChannel(7, 38, "X1", 8, "D4"),
+    OutputChannel(DO_TASK_GREEN, 35, "X1", 2, "D1", "green lamp"),
+    OutputChannel(DO_TASK_RED, 37, "X1", 4, "D2", "red lamp"),
+    OutputChannel(DO_BACKWARD, 40, "X1", 6, "D3", "conveyor reverse"),
+    OutputChannel(DO_FORWARD, 38, "X1", 8, "D4", "conveyor forward"),
 )
 
 
@@ -226,6 +226,7 @@ def _draw(
     outputs: InterlockedOutputs,
     monitor: RosMotionMonitor,
     message: str = "",
+    map_test: bool = False,
 ) -> None:
     import curses
 
@@ -245,7 +246,7 @@ def _draw(
     for index, item in enumerate(OUTPUTS):
         enabled = outputs.states[item.channel]
         state = "ON " if enabled else "OFF"
-        role = f"  {item.role}" if item.role else ""
+        role = f"  {item.role}" if item.role and not map_test else ""
         label = (
             f"  {item.channel + 1}. DO{item.channel}  {state}   "
             f"{item.connector}-Pin{item.connector_pin}  {item.led}  "
@@ -255,7 +256,10 @@ def _draw(
         line(3 + index, label, attr)
 
     line(12, "")
-    line(13, "1-8: toggle    X: all OFF    Q: quit")
+    if map_test:
+        line(13, "1-8: select    Enter: toggle    X: all OFF    Q: quit")
+    else:
+        line(13, "1-8: toggle    X: all OFF    Q: quit")
     if message:
         line(15, message, curses.A_BOLD)
     blocked, fault = monitor.status()
@@ -263,8 +267,12 @@ def _draw(
     line(16, f"Chassis interlock: {state}", curses.A_BOLD)
     if fault:
         line(17, fault, curses.A_BOLD)
-    line(18, "DO4: vehicle rear; DO5: vehicle front (interlocked).")
-    line(19, "Moving chassis locks all outputs; max 7 ON. No all-on command.")
+    if map_test:
+        line(18, "IO mapping test: one output at a time.")
+    else:
+        line(18, f"DO{DO_BACKWARD}/DO{DO_FORWARD}: conveyor (interlocked).")
+    limit = "" if map_test else " Max 7 ON."
+    line(19, "Moving chassis locks all outputs." + limit)
     line(20, "DO3 / D8 may turn on during boot until GPIO initialization.")
     stdscr.refresh()
 
@@ -273,6 +281,7 @@ def _run_tui(
     stdscr,
     outputs: InterlockedOutputs,
     monitor: RosMotionMonitor,
+    map_test: bool = False,
 ) -> None:
     import curses
 
@@ -280,16 +289,38 @@ def _run_tui(
     stdscr.keypad(True)
     stdscr.timeout(100)
     message = "All outputs initialized OFF."
+    selected = None
     while True:
         monitor.enforce()
-        _draw(stdscr, outputs, monitor, message)
-        message = ""
+        _draw(stdscr, outputs, monitor, message, map_test)
+        if not map_test:
+            message = ""
         key = stdscr.getch()
         if key in (ord("q"), ord("Q"), 27):
             return
         if key in (ord("x"), ord("X")):
             outputs.all_off()
+            selected = None
             message = "All outputs OFF."
+        elif map_test:
+            if ord("1") <= key <= ord("8"):
+                selected = key - ord("1")
+                message = f"DO{selected} selected. Press Enter to toggle."
+            elif selected is not None and key in (
+                ord("\n"), ord("\r"), curses.KEY_ENTER
+            ):
+                channel = selected
+                selected = None
+                enable = not outputs.states[channel]
+                if enable and any(outputs.states.values()):
+                    message = "Press X to turn off the active output before switching."
+                    continue
+                try:
+                    outputs.set_output(channel, enable)
+                    state = "ON" if outputs.states[channel] else "OFF"
+                    message = f"DO{channel} is {state}."
+                except RuntimeError as exc:
+                    message = str(exc)
         elif ord("1") <= key <= ord("8"):
             channel = key - ord("1")
             try:
@@ -307,6 +338,11 @@ def main() -> None:
         action="store_true",
         help="show the TUI without importing or changing hardware GPIO",
     )
+    parser.add_argument(
+        "--map-test",
+        action="store_true",
+        help="select and manually toggle one DO at a time to verify wiring",
+    )
     args = parser.parse_args()
 
     def on_exit_signal(signum, _frame):
@@ -321,9 +357,23 @@ def main() -> None:
         import os
 
         lock_path = "/run/lock/s100-conveyor-io.lock"
-        descriptor = os.open(
-            lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
-        )
+        flags = os.O_RDWR | os.O_NOFOLLOW
+        # Linux rejects O_CREAT on another user's file in sticky /run/lock.
+        try:
+            descriptor = os.open(lock_path, flags)
+        except FileNotFoundError:
+            try:
+                descriptor = os.open(
+                    lock_path, flags | os.O_CREAT | os.O_EXCL, 0o600
+                )
+            except FileExistsError:
+                descriptor = os.open(lock_path, flags)
+            else:
+                if os.geteuid() == 0 and "SUDO_UID" in os.environ:
+                    os.fchown(
+                        descriptor, int(os.environ["SUDO_UID"]),
+                        int(os.environ["SUDO_GID"])
+                    )
         owner_lock = os.fdopen(descriptor, "w")
         try:
             fcntl.flock(owner_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -356,7 +406,7 @@ def main() -> None:
         )
         import curses
 
-        curses.wrapper(_run_tui, outputs, monitor)
+        curses.wrapper(_run_tui, outputs, monitor, args.map_test)
     finally:
         try:
             if monitor is not None:

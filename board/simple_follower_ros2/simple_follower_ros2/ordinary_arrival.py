@@ -1283,6 +1283,7 @@ class LineStopConfig:
     backup_checkpoint_id: Optional[str] = None
     source_path: str = ''
     schema_version: int = SCHEMA_VERSION_V2
+    allow_graph_stops: bool = False
 
     # -- serialization -------------------------------------------------
     def to_dict(self):
@@ -1305,6 +1306,7 @@ class LineStopConfig:
             'permissions': {
                 'ordinary_node_ids': list(self.ordinary_node_ids),
                 'spin_node_ids': list(self.spin_node_ids),
+                **({'allow_graph_stops': True} if self.allow_graph_stops else {}),
             },
             'evidence': dict(self.evidence),
             'backup_checkpoint_id': self.backup_checkpoint_id,
@@ -1395,9 +1397,9 @@ class LineStopConfig:
         if not self.enabled:
             reasons.append((FAIL_CONFIG_INVALID,
                             'V2 配置未启用（enabled=false）'))
-        if not self.ordinary_node_ids:
+        if not self.ordinary_node_ids and not self.allow_graph_stops:
             reasons.append((FAIL_CONFIG_INVALID, '普通节点清单为空'))
-        if not self.spin_node_ids:
+        if not self.spin_node_ids and not self.allow_graph_stops:
             reasons.append((FAIL_CONFIG_INVALID, '转动净空节点清单为空'))
         missing = [key for key in _REQUIRED_MEASUREMENTS
                    if self.measurements.get(key) in (None, '')]
@@ -1489,10 +1491,14 @@ class LineStopConfig:
                 reference_offset(self.measurements) or (0.0, 0.0, 0.0)),
         }
 
+    def allows_ordinary_node(self, node_id):
+        return node_id in self.ordinary_node_ids or self.allow_graph_stops
+
+    def allows_spin_node(self, node_id):
+        return node_id in self.spin_node_ids or self.allow_graph_stops
+
     def node_spin_allowed(self, node_id):
-        return bool(self.enabled
-                    and node_id in self.ordinary_node_ids
-                    and node_id in self.spin_node_ids)
+        return bool(self.enabled and self.allows_spin_node(node_id))
 
 
 def _optional_number(data, key):
@@ -1618,13 +1624,19 @@ def line_stop_config_from_dict(data, source_path=''):
         raise OrdinaryStopError(
             FAIL_CONFIG_INVALID, 'permissions 必须是对象')
     unknown_permissions = sorted(
-        set(permissions) - {'ordinary_node_ids', 'spin_node_ids'})
+        set(permissions) - {'ordinary_node_ids', 'spin_node_ids',
+                            'allow_graph_stops'})
     if unknown_permissions:
         raise OrdinaryStopError(
             FAIL_CONFIG_INVALID,
             'permissions 包含未知字段: ' + ', '.join(unknown_permissions))
     ordinary_nodes = _node_list(permissions, 'ordinary_node_ids')
     spin_nodes = _node_list(permissions, 'spin_node_ids')
+    allow_graph_stops = permissions.get('allow_graph_stops', False)
+    if (not isinstance(allow_graph_stops, bool)
+            or (allow_graph_stops and not evidence.get('test_only'))):
+        raise OrdinaryStopError(
+            FAIL_CONFIG_INVALID, 'allow_graph_stops 仅允许在测试配置中启用')
     binding = _parse_control_binding(data)
     guidance_data = data.get('guidance_params')
     stop_data = data.get('stop_params')
@@ -1662,6 +1674,7 @@ def line_stop_config_from_dict(data, source_path=''):
         measurements=parsed_measurements,
         ordinary_node_ids=ordinary_nodes,
         spin_node_ids=spin_nodes,
+        allow_graph_stops=allow_graph_stops,
         evidence={key: evidence.get(key) for key in sorted(evidence)},
         control_binding=binding,
         effective=effective,
@@ -1749,11 +1762,11 @@ def validate_line_route(config, *, map_id, map_revision, graph_revision,
         # The start anchor is not an arrival point (it has no confirmed stop),
         # but the departure rotation happens at it, so it needs spin clearance.
         is_stop = position > 0
-        if is_stop and str(node_id) not in config.ordinary_node_ids:
+        if is_stop and not config.allows_ordinary_node(str(node_id)):
             raise OrdinaryStopError(
                 FAIL_TURN_NOT_ALLOWED,
                 f'节点 {node_id} 未列入已确认的普通停车节点清单')
-        if str(node_id) not in config.spin_node_ids:
+        if not config.allows_spin_node(str(node_id)):
             raise OrdinaryStopError(
                 FAIL_TURN_NOT_ALLOWED, f'节点 {node_id} 未核查原地转动净空')
         if fact.get('approach_yaw') is not None:
@@ -1906,10 +1919,10 @@ def validate_line_snapshot(snapshot, points, node_ids, config,
         if getattr(point, 'spin_allowed', False) is not True:
             raise OrdinaryStopError(
                 FAIL_TURN_NOT_ALLOWED, f'节点 {node_id} 缺少原地转动许可')
-        if node_id not in config.ordinary_node_ids:
+        if not config.allows_ordinary_node(node_id):
             raise OrdinaryStopError(
                 FAIL_TURN_NOT_ALLOWED, f'节点 {node_id} 不在普通停车节点清单')
-        if node_id not in config.spin_node_ids:
+        if not config.allows_spin_node(node_id):
             raise OrdinaryStopError(
                 FAIL_TURN_NOT_ALLOWED, f'节点 {node_id} 未核查转动净空')
     _check_segment_lengths(points, config)

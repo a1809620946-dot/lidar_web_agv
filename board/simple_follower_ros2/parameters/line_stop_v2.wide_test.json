@@ -95,6 +95,7 @@
     "load_kg": null
   },
   "permissions": {
+    "allow_graph_stops": true,
     "ordinary_node_ids": [
       "n1",
       "n10",
