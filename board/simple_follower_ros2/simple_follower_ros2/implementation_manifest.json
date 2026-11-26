@@ -1,8 +1,8 @@
 {
   "schema": "s100.implementation/1",
-  "built_at": "2026-11-26T15:51:10+08:00",
-  "implementation_id": "impl-0b086b7ef1834514",
-  "source_digest": "0b086b7ef1834514f66a6e217375e1286780d2861bd24c9c36d6076eeb829043",
+  "built_at": "2026-11-26T16:29:28+08:00",
+  "implementation_id": "impl-0754284bc74d47dc",
+  "source_digest": "0754284bc74d47dcbecc4cb730dcff216af5fbd70955827ec91291c15d04c32c",
   "files": [
     {
       "path": "__init__.py",
@@ -261,8 +261,8 @@
     },
     {
       "path": "station_web.py",
-      "sha256": "3bd698eb54826dee8db43b958ebc1a335a6b5353e8c5ff546d69253e59114fed",
-      "bytes": 18405
+      "sha256": "c047572eba4b6f347c922f03de5ebc553ad1162310729632e864b2213fd42af5",
+      "bytes": 19021
     },
     {
       "path": "teleop.py",
@@ -386,8 +386,8 @@
     },
     {
       "path": "web/index.html",
-      "sha256": "a7701fee9a61f8604dc16b7561ee152378bb8fdeec8419c78d3a666071b5c31d",
-      "bytes": 12984
+      "sha256": "333726af735b791751365cb85e30c368c02ea51f16413d4007d8fb29aba93243",
+      "bytes": 12977
     },
     {
       "path": "web/live.js",
@@ -431,8 +431,8 @@
     },
     {
       "path": "web/workbench.js",
-      "sha256": "aaa873a96f3071a292ca717a18f9f25e26ac6a79253b990dd1e5b7ba99485247",
-      "bytes": 175510
+      "sha256": "4a06cce52947d66955325a97efffb21d2bd0fe74fd4fda7e6db636e34560b61a",
+      "bytes": 177557
     },
     {
       "path": "web_backend/__init__.py",
@@ -441,8 +441,8 @@
     },
     {
       "path": "web_backend/app.py",
-      "sha256": "5ba5f35cdf435390962c3e2491b5eaebf61010367e6b1446c5db09987330a2ce",
-      "bytes": 66691
+      "sha256": "ca6d675acfaea693cd70f32ffecdc171ec8b45394bd40487d90ee12feca7ac2a",
+      "bytes": 68313
     },
     {
       "path": "web_backend/camera.py",

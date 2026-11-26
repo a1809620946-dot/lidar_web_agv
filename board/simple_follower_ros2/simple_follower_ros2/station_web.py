@@ -11,6 +11,7 @@ Detector failure never terminates the Web service.
 import asyncio
 import os
 import signal
+import ssl
 import threading
 import time
 from pathlib import Path
@@ -251,7 +252,7 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
                  site_service, arbiter, stop_event, ready_event, host, port,
                  docking_settings, camera_preview, visual_feed,
                  conveyor_store):
-    runner = web.AppRunner(create_app(
+    app = create_app(
         command_bus,
         shared_status,
         scan_buffer,
@@ -270,10 +271,24 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
         camera_preview=camera_preview,
         visual_feed=visual_feed,
         conveyor_store=conveyor_store,
-    ))
+    )
+    tls = None
+    tls_dir = Path('/etc/s100/clock-tls')
+    if (tls_dir / 'cert.pem').is_file() and (tls_dir / 'key.pem').is_file():
+        try:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(tls_dir / 'cert.pem', tls_dir / 'key.pem')
+        except (OSError, ssl.SSLError) as error:
+            print(f'[station_web] Clock HTTPS certificate: {error}', flush=True)
+            tls = None
+    if tls is not None:
+        app['clock_https_port'] = 8443
+    runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, host, port)
     await site.start()
+    if tls is not None:
+        await web.TCPSite(runner, host, 8443, ssl_context=tls).start()
     ready_event.set()
     print(f'[station_web] Open http://192.168.100.1:{port}', flush=True)
     threading.Thread(

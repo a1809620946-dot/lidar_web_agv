@@ -146,7 +146,9 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
     routes_dir = routes_dir or ''
     visual_clients = {'count': 0}
     clock_helper = Path('/usr/local/sbin/s100-web-set-time')
+    clock_password_helper = Path('/usr/sbin/unix_chkpwd')
     clock_busy = False
+    clock_retry_at = 0.
     active_mutations = 0
 
     @web.middleware
@@ -1437,7 +1439,9 @@ a{{color:#244a39}}
                     if visual_feed is not None else None),
             },
             'status': shared_status.get(),
-            'clock_sync': {'available': security.enabled and clock_helper.is_file()},
+            'clock_sync': {'available': clock_helper.is_file()
+                                       and clock_password_helper.is_file(),
+                           'https_port': request.app.get('clock_https_port')},
             'mode': site_service.modes.snapshot(),
             'control': arbiter.snapshot(),
             'profiles': await asyncio.to_thread(site_service.profiles),
@@ -1446,45 +1450,65 @@ a{{color:#244a39}}
         })
 
     async def sync_clock(request):
-        nonlocal clock_busy
+        nonlocal clock_busy, clock_retry_at
         blocked = require(request, 'admin')
         if blocked is not None:
             return blocked
-        if not security.enabled:
-            return _json_error('请先启用管理员登录，再使用网页校时', 403)
-        if not clock_helper.is_file():
+        if not request.secure:
+            return _json_error('请通过 HTTPS 打开校时页面', 403)
+        if request.headers.get('Origin') != f'https://{request.host}':
+            return _json_error('校时请求来源无效', 403)
+        if not clock_helper.is_file() or not clock_password_helper.is_file():
             return _json_error('板端校时组件未安装', 503)
-        if request.content_length is None or request.content_length > 256:
+        if not request.content_length or request.content_length > 1024:
             return _json_error('校时请求大小无效', 400)
         try:
             body = await request.json()
         except (ValueError, TypeError):
             return _json_error('校时请求格式无效', 400)
         epoch = body.get('epoch') if isinstance(body, dict) else None
+        password = body.get('password') if isinstance(body, dict) else None
         if type(epoch) is not int or not 1700000000 <= epoch <= 4102444800:
             return _json_error('电脑时间无效，请先核对日期和时间', 400)
-        status = shared_status.get()
-        if (clock_busy or active_mutations != 1 or status.get('state') != 'IDLE'
-                or status.get('mode') != 'IDLE' or status.get('mission_id')
-                or status.get('route_active') or status.get('base_available')
-                or arbiter.snapshot().get('owner') or teleop.snapshot()['claimed']
-                or (status.get('docking') or {}).get('active') or command_bus.pending()):
-            return _json_error('请先退出控制模式、停止任务及底盘和定位服务', 409)
+        if (not isinstance(password, str) or not password or len(password) > 128
+                or '\x00' in password or any(0xD800 <= ord(char) <= 0xDFFF
+                                             for char in password)):
+            return _json_error('请输入板卡管理员密码', 400)
+        if time.monotonic() < clock_retry_at:
+            return _json_error('请稍等几秒再试', 429)
+        if clock_busy or active_mutations != 1:
+            return _json_error('板卡有操作正在处理，请稍后再试', 409)
+        clock_busy = True
 
         async def set_clock():
-            nonlocal clock_busy
+            nonlocal clock_busy, clock_retry_at
             try:
-                return await asyncio.to_thread(
+                verified = await asyncio.to_thread(
+                    subprocess.run, [clock_password_helper.as_posix(), 'wheeltec', 'nonull'],
+                    input=password.encode('utf-8') + b'\0', capture_output=True, timeout=8)
+                if verified.returncode != 0:
+                    clock_retry_at = time.monotonic() + 3.
+                    return None, _json_error('板卡管理员密码错误', 401)
+                status = shared_status.get()
+                if (status.get('state') not in ('IDLE', 'DOCKED')
+                        or status.get('mode') != 'IDLE' or status.get('mission_id')
+                        or status.get('route_active') or status.get('base_available')
+                        or arbiter.snapshot().get('owner') or teleop.snapshot()['claimed']
+                        or (status.get('docking') or {}).get('active') or command_bus.pending()):
+                    return None, _json_error('请先退出运行模式并停止底盘、定位和传感器服务，再校时', 409)
+                result = await asyncio.to_thread(
                     subprocess.run, ['/usr/bin/sudo', '-n', clock_helper.as_posix()],
                     input=f'{epoch}\n', text=True, capture_output=True, timeout=20)
+                return result, None
             finally:
                 clock_busy = False
 
-        clock_busy = True
         try:
-            result = await asyncio.shield(asyncio.create_task(set_clock()))
+            result, rejection = await asyncio.shield(asyncio.create_task(set_clock()))
         except (OSError, subprocess.TimeoutExpired):
             return _json_error('无法确认校时结果，请刷新并核对板卡时间', 503)
+        if rejection is not None:
+            return rejection
         if result.returncode == 3:
             return _json_error('请先停止底盘、相机、雷达和导航相关服务，再校时', 409)
         if result.returncode == 5:

@@ -316,6 +316,17 @@
           <pre id="wbResources" class="plan-output">加载中</pre>
           <button class="compact-button" id="wbRefreshDiagnostics" type="button">刷新</button>
           <button class="compact-button" id="wbSyncClock" type="button" hidden disabled>用电脑时间校时</button>
+          <dialog id="wbClockDialog">
+            <form id="wbClockForm">
+              <h3>校准板卡时间</h3>
+              <p id="wbClockTarget"></p>
+              <label>板卡管理员密码 <input id="wbClockPassword" type="password" autocomplete="off" required maxlength="128"></label>
+              <div class="button-row">
+                <button class="compact-button primary" type="submit">确认校时</button>
+                <button class="compact-button" id="wbClockCancel" type="button">取消</button>
+              </div>
+            </form>
+          </dialog>
           <button class="compact-button" id="wbLogout" type="button" hidden>退出登录</button>
           <p class="hint" id="wbClockSyncStatus" role="status" hidden></p>
         </div>
@@ -4254,12 +4265,13 @@
 
   let clockSyncAvailable = false;
   let clockSyncBusy = false;
+  let clockHttpsPort = null;
 
   function updateClockSyncButton() {
     const button = el("wbSyncClock");
     const auth = window.S100_AUTH;
-    button.hidden = !(auth?.loaded && auth.enabled && auth.role === "admin" && clockSyncAvailable);
-    button.disabled = button.hidden || clockSyncBusy;
+    button.hidden = !(auth?.loaded && auth.role === "admin");
+    button.disabled = button.hidden || clockSyncBusy || !clockSyncAvailable;
     el("wbClockSyncStatus").hidden = button.hidden;
     button.title = "在车辆空闲且相关服务停止后校时";
   }
@@ -4281,7 +4293,10 @@
       const load = resources.load || {};
       const mode = diagnostics.mode || {};
       const profiles = diagnostics.profiles?.profiles || [];
-      clockSyncAvailable = diagnostics.clock_sync?.available === true;
+      clockHttpsPort = diagnostics.clock_sync?.https_port;
+      clockSyncAvailable = diagnostics.clock_sync?.available === true
+        && (location.protocol === "https:" || Number.isInteger(clockHttpsPort));
+      if (!clockSyncAvailable) el("wbClockSyncStatus").textContent = "板端校时组件尚未就绪。";
       updateClockSyncButton();
       const lines = [
         `板卡时间    ${formatClock(status.server_time)}`,
@@ -4337,16 +4352,35 @@
 
   el("wbRefreshDiagnostics").addEventListener("click", refreshDiagnostics);
   window.addEventListener("s100:auth", updateClockSyncButton);
-  el("wbSyncClock").addEventListener("click", async () => {
+  el("wbSyncClock").addEventListener("click", () => {
     if (el("wbSyncClock").disabled) return;
-    if (!window.confirm(`将板卡和 RTC 校准到本电脑时间（当前：${formatClock(Date.now() / 1000)}）？请先确认电脑时间准确。`)) return;
+    if (location.protocol !== "https:") {
+      const securePage = new URL(location.href);
+      securePage.protocol = "https:";
+      securePage.port = String(clockHttpsPort);
+      securePage.searchParams.set("view", "clock");
+      securePage.hash = "map";
+      location.assign(securePage.href);
+      return;
+    }
+    el("wbClockPassword").value = "";
+    el("wbClockTarget").textContent = `以电脑当前时间校时并写入 RTC。电脑时间 ${formatClock(Date.now() / 1000)}`;
+    el("wbClockDialog").showModal();
+  });
+  el("wbClockCancel").addEventListener("click", () => el("wbClockDialog").close());
+  el("wbClockDialog").addEventListener("close", () => { el("wbClockPassword").value = ""; });
+  el("wbClockForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (clockSyncBusy) return;
+    const password = el("wbClockPassword").value;
+    el("wbClockDialog").close();
     const feedback = el("wbClockSyncStatus");
     clockSyncBusy = true;
     updateClockSyncButton();
     feedback.textContent = "正在校时…";
     try {
       const result = await api("/api/v1/clock/sync", {
-        method: "POST", body: { epoch: Math.floor(Date.now() / 1000) },
+        method: "POST", body: { epoch: Math.floor(Date.now() / 1000), password },
       });
       feedback.textContent = `已校时并写入 RTC：${formatClock(result.server_time)}`;
     } catch (error) {
@@ -4357,6 +4391,17 @@
       await refreshDiagnostics();
     }
   });
+  if (location.protocol === "https:" && new URLSearchParams(location.search).get("view") === "clock") {
+    const openClockDialog = async () => {
+      if (!window.S100_AUTH?.loaded) return;
+      window.removeEventListener("s100:auth", openClockDialog);
+      setTab("diagnostics");
+      await refreshDiagnostics();
+      el("wbSyncClock").click();
+    };
+    window.addEventListener("s100:auth", openClockDialog);
+    openClockDialog();
+  }
   el("wbLogout").addEventListener("click", async () => {
     try {
       await api("/api/v1/auth/logout", { method: "POST", body: {} });
