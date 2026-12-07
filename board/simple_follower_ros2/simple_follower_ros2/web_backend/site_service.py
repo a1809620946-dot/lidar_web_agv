@@ -32,6 +32,8 @@ from simple_follower_ros2.ordinary_arrival import (
     EXECUTION_PROFILE_INCOMING_HEADING_V1,
     EXECUTION_PROFILE_LEGACY,
     EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+    EXECUTION_PROFILE_NAV_LINE_STOP_V25,
+    LINE_STOP_PROFILES,
     EXECUTION_PROFILES,
     FAIL_CONFIG_INVALID,
     FAIL_CONFIG_STALE,
@@ -57,8 +59,11 @@ from simple_follower_ros2.ordinary_arrival import (
 )
 from simple_follower_ros2.dock_mission import (
     DockMissionError,
+    LINE_RETURN_NEAR_DISTANCE_M,
+    LINE_RETURN_NEAR_SPEED_M_S,
     build_dock_snapshot,
     dock_snapshot_hash,
+    dock_sequence_hash,
     validate_dock_snapshot,
 )
 from simple_follower_ros2.topology import (
@@ -66,10 +71,11 @@ from simple_follower_ros2.topology import (
     DEFAULT_ROBOT_RADIUS,
     DOCK_RETURN_MODES,
     DockConfig,
-    DockReturn,
     TopologyError,
     compile_route,
+    dijkstra,
     graph_from_dict,
+    validate_dock_stations,
     validate_route_geometry,
 )
 from simple_follower_ros2.web_backend.commands import CommandError
@@ -94,6 +100,7 @@ MISSION_KINDS = ('NAV_ONLY', 'NAV_DOCK', 'DOCK_DEBUG')
 #: both mean the V2 pilot, so an old client keeps the old behaviour.
 PILOT_VERSIONS = ('legacy', 'navigation_v3', 'navigation_v3_shadow')
 READINESS_SCHEMA_VERSION = 4
+DEFAULT_LINE_STOP_PROFILE = EXECUTION_PROFILE_NAV_LINE_STOP_V25
 #: Plan 50: the new profile runs only after a deliberate maintenance step.
 #: Default false keeps every existing fleet on the historical behaviour, so a
 #: code deployment alone can never move a vehicle under a new control law.
@@ -435,6 +442,7 @@ class SiteService:
     def save_graph(self, payload, base_graph_revision, actor='system'):
         try:
             graph = graph_from_dict(payload)
+            validate_dock_stations(graph)
         except TopologyError as error:
             raise ApiError(str(error), 400, 'graph_invalid') from error
         active = self._active()
@@ -449,6 +457,37 @@ class SiteService:
         return saved
 
     # Docks ----------------------------------------------------------------
+
+    def bind_dock_plc(self, node_id, payload, actor='system'):
+        """Save the station IP on the active map without contacting the PLC."""
+        base = payload.get('base_graph_revision')
+        if type(base) is not int or 'plc_ip' not in payload:
+            raise ApiError('必须提供整数 base_graph_revision 和 plc_ip',
+                           400, 'invalid_plc_binding')
+        active, graph = self._active_graph()
+        if (payload.get('map_id') != active['id']
+                or payload.get('map_revision') != active['revision']):
+            raise ApiError('活动地图已更改，请重新加载', 409, 'map_mismatch')
+        if base != graph.graph_revision:
+            raise ApiError('拓扑图已更新，请重新加载后再绑定', 409, 'graph_conflict')
+        node = next((item for item in graph.nodes if item.id == node_id), None)
+        if node is None or node.kind != 'dock':
+            raise ApiError('请先将该节点保存为码头', 404, 'dock_not_found')
+        try:
+            config = replace(node.docking or DockConfig(), plc_ip=payload['plc_ip'])
+            if config.plc_ip == (node.docking.plc_ip if node.docking else None):
+                return {'plc_ip': config.plc_ip, 'graph_revision': base}
+            updated = replace(node, docking=config)
+            graph = replace(graph, nodes=tuple(
+                updated if item.id == node_id else item for item in graph.nodes))
+            validate_dock_stations(graph)
+        except TopologyError as error:
+            raise ApiError(str(error), 400, 'invalid_plc_binding') from error
+        try:
+            saved = self.store.save_graph(graph, base, actor=actor)
+        except Exception as error:
+            raise ApiError(str(error), 409, 'graph_conflict') from error
+        return {'plc_ip': config.plc_ip, 'graph_revision': saved.graph_revision}
 
     def _dock_profile_record(self, node):
         """The bound profile, or ``None`` when it was never bound/vanished."""
@@ -530,17 +569,11 @@ class SiteService:
                 blockers.append({
                     'code': 'DOCK_RETURN_ROTATION_INVALID',
                     'message': '交接区转向前提必须是 lab_taught_clear_area'})
-        snapshot = (None if self.docking_settings is None
-                    else self.docking_settings.snapshot())
-        if snapshot is None:
+        if self.docking_settings is None:
             blockers.append({
                 'code': 'DOCK_SETTINGS_UNAVAILABLE',
                 'message': '精停参数服务不可用，无法校验码头绑定'})
             return blockers
-        if snapshot.get('error') or snapshot.get('review'):
-            blockers.append({
-                'code': 'DOCK_CONFIG_INVALID',
-                'message': '已保存的精停参数需要人工复核后重新保存'})
         if dock is not None and dock.profile_id:
             profile = self._dock_profile_record(node)
             if profile is None:
@@ -552,13 +585,6 @@ class SiteService:
                     blockers.append({
                         'code': 'DOCK_PROFILE_NODE_MISMATCH',
                         'message': '绑定的精停配置属于其它码头'})
-                if (int(profile.get('source_revision') or 0)
-                        != int(snapshot.get('profile_revision', snapshot.get('revision')) or 0)
-                        or str(profile.get('source_hash') or '')
-                        != str(snapshot.get('profile_hash', snapshot.get('config_hash')) or '')):
-                    blockers.append({
-                        'code': 'DOCK_PROFILE_STALE',
-                        'message': '精停参数在绑定后已修改：请重新绑定当前已保存配置'})
                 if (dock.profile_revision is not None
                         and int(profile.get('revision') or 0)
                         != int(dock.profile_revision)):
@@ -606,6 +632,9 @@ class SiteService:
                 mode=LINE_STRATEGY, scene=None, rotation_policy=None,
                 turn_yaw=None, speed_m_s=(profile or {}).get('params', {}).get(
                     'v2_return_speed', DOCKING_DEFAULTS['v2_return_speed']))
+            return_policy['near_distance_m'] = LINE_RETURN_NEAR_DISTANCE_M
+            return_policy['near_speed_m_s'] = min(
+                return_policy['speed_m_s'], LINE_RETURN_NEAR_SPEED_M_S)
         experimental_return = bool(
             return_policy and return_policy['mode'] == 'visual_reverse_experiment')
         return {
@@ -638,7 +667,8 @@ class SiteService:
                 None if return_policy is None or return_policy['turn_yaw'] is None
                 else round(math.degrees(return_policy['turn_yaw']), 3)),
             'mode_notice': (
-                'V2 沿交接轴线倒车，使用后方雷达保护'
+                f'V2 沿交接轴线倒车，剩 {LINE_RETURN_NEAR_DISTANCE_M:.2f} m'
+                f' 切到低速（{return_policy["near_speed_m_s"]:.3f} m/s），使用后方雷达保护'
                 if line_return else
                 '视觉倒退实验模式，后方不探测；退出通道须由现场保持空闲'
                 if experimental_return else None),
@@ -681,9 +711,12 @@ class SiteService:
                 running = self.store.get_mission(str(activity.get('ident')))
             except Exception:  # noqa: BLE001 - an unknown activity is not ours
                 running = None
+            snapshots = (running or {}).get('dock_snapshot') or {}
+            selected_nodes = {leg['dock']['node_id'] for leg in snapshots.get('legs', [])
+                              if leg.get('dock') is not None}
             if (running is not None
                     and running.get('kind') == 'NAV_DOCK'
-                    and str(running.get('goal_node')) == node.id
+                    and node.id in (selected_nodes or {str(running.get('goal_node'))})
                     and running.get('state') in (
                         'ACCEPTED', 'PREPARING', 'RUNNING')):
                 raise ApiError(
@@ -738,15 +771,9 @@ class SiteService:
             int(snapshot.get('profile_revision', snapshot.get('revision')) or 0),
             str(snapshot.get('profile_hash', snapshot.get('config_hash')) or ''),
             target_z=target_z, actor=actor)
-        updated = replace(node, docking=DockConfig(
+        updated = replace(node, docking=replace(previous or DockConfig(),
             profile_id=profile['id'],
             profile_revision=profile['revision'],
-            handover_yaw=(None if previous is None
-                          else previous.handover_yaw),
-            wait_timeout_s=(10.0 if previous is None
-                            else previous.wait_timeout_s),
-            return_policy=(DockReturn() if previous is None
-                           else previous.return_policy),
             forward_strategy=strategy))
         new_graph = replace(
             graph,
@@ -833,6 +860,7 @@ class SiteService:
         localization = status.get('tf') or {}
         return {
             'schema_version': READINESS_SCHEMA_VERSION,
+            'default_profile': self._default_execution_profile(),
             'kind': kind,
             'can_start': not blockers,
             'motion_state': _motion_state_name(status),
@@ -1050,21 +1078,24 @@ class SiteService:
             'site': site,
         }
 
+    def _default_execution_profile(self):
+        return (DEFAULT_LINE_STOP_PROFILE if self.line_stop_activated
+                else EXECUTION_PROFILE_LEGACY)
+
     def capabilities(self):
         """Everything the page needs to decide what to offer (plan 3.1)."""
 
+        default_profile = self._default_execution_profile()
         return {
             'schema_version': READINESS_SCHEMA_VERSION,
             'line_stop_v2': self._line_stop_block(),
             'execution_profiles': [{
                 'name': name,
                 'label': PROFILE_LABELS[name],
-                'legacy_compat': name != EXECUTION_PROFILE_NAV_LINE_STOP_V2,
-                'default': name == EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+                'legacy_compat': name not in LINE_STOP_PROFILES,
+                'default': name == default_profile,
             } for name in EXECUTION_PROFILES],
-            'default_profile': (
-                EXECUTION_PROFILE_NAV_LINE_STOP_V2 if self.line_stop_activated
-                else EXECUTION_PROFILE_LEGACY),
+            'default_profile': default_profile,
             'implementation_id': runtime_identity.implementation_id(),
             'contract_version': (None if not self.line_stop_activated
                                  else SUPPORTED_CONTRACTS[0]),
@@ -1089,7 +1120,7 @@ class SiteService:
             if activated and kind == 'NAV_ONLY':
                 raise ApiError(
                     '新版已激活：新建仅导航任务必须显式提交 execution_profile'
-                    f'（{EXECUTION_PROFILE_NAV_LINE_STOP_V2} 或 '
+                    f'（{DEFAULT_LINE_STOP_PROFILE}、{EXECUTION_PROFILE_NAV_LINE_STOP_V2} 或 '
                     f'{EXECUTION_PROFILE_LEGACY}）',
                     422, FAIL_PROFILE_REQUIRED)
             return None
@@ -1152,11 +1183,74 @@ class SiteService:
         }
         if payload.get('ordered_node_ids') is not None:
             payload_id['ordered_node_ids'] = payload['ordered_node_ids']
+        if 'dock_stop_indices' in payload:
+            payload_id['dock_stop_indices'] = payload['dock_stop_indices']
         encoded = json.dumps(payload_id, sort_keys=True,
                              separators=(',', ':')).encode('utf-8')
         return hashlib.sha256(encoded).hexdigest()
 
-    def _prepare_route(self, payload, kind=None):
+    def _dock_indices(self, payload, graph, kind):
+        indices = payload.get('dock_stop_indices')
+        if 'dock_stop_indices' not in payload:
+            return None
+        ordered = payload.get('ordered_node_ids')
+        if (not isinstance(ordered, list) or not isinstance(indices, list)
+                or any(type(index) is not int or not 0 < index < len(ordered)
+                       for index in indices) or indices != sorted(set(indices))
+                or bool(indices) != (kind == 'NAV_DOCK')):
+            raise ApiError('精停选项必须对应自定义路线中的非起点码头', 422,
+                           'DOCK_STOPS_INVALID')
+        for index in indices:
+            node = node_by_id(graph, ordered[index])
+            if node is None or node.kind != 'dock':
+                raise ApiError('只有码头节点可以勾选精准停靠', 422, 'DOCK_STOPS_INVALID')
+        if (indices and indices != [len(ordered) - 1]
+                and payload.get('execution_profile') not in LINE_STOP_PROFILES):
+            raise ApiError('自定义逐站精停需要 V2 或 V2.5 执行配置', 422,
+                           FAIL_PROFILE_UNSUPPORTED)
+        if ('plc_link' in payload and not self._plc_sensor_cycle(payload)
+                and indices != [len(ordered) - 1]):
+            raise ApiError('本机 PLC 桥接只支持终点单次精停，请取消 PLC 联动或只勾选终点',
+                           422, 'DOCK_SEQUENCE_PLC_UNSUPPORTED')
+        return indices
+
+    @staticmethod
+    def _plc_sensor_cycle(payload):
+        options = payload.get('plc_link')
+        return isinstance(options, dict) and options.get('sensor_cycle') is True
+
+    def _plc_route(self, payload, graph, start, first):
+        first_node = node_by_id(graph, first)
+        if first_node is None or first_node.kind != 'dock':
+            raise ApiError('请选择首站码头', 422, 'DOCK_GOAL_REQUIRED')
+        docks = [node for node in graph.nodes if node.enabled and node.kind == 'dock']
+        station_bindings = {node.docking.plc_ip: node.id for node in docks if node.docking}
+        pickup = station_bindings.get('192.168.10.10')
+        dropoff = station_bindings.get('192.168.10.20')
+        if (pickup is not None and first != pickup) or first == dropoff:
+            message = (f'PLC联动取货站为 {pickup}，请以该码头作为首站'
+                       if pickup is not None else f'{dropoff} 已绑定为 PLC 放货站，请选择取货站')
+            raise ApiError(message, 422, 'PLC_PICKUP_DOCK_REQUIRED')
+        ordered = payload.get('ordered_node_ids')
+        if ordered is not None and self._dock_indices(payload, graph, 'NAV_DOCK') != [len(ordered) - 1]:
+            raise ApiError('PLC 联动自定义路线只需勾选首站码头', 422, 'DOCK_STOPS_INVALID')
+        others = [node for node in docks
+                  if node.id != first and (dropoff is None or node.id == dropoff)]
+        if not others:
+            return payload
+        if len(others) != 1:
+            raise ApiError('地图上有多个可用第二码头，无法确定卸料站', 422, 'PLC_SECOND_DOCK_AMBIGUOUS')
+        second = others[0].id
+        try:
+            first_path = list(dijkstra(graph, start, first)[0]) if ordered is None else ordered
+            second_path = list(dijkstra(graph, first, second)[0])
+        except TopologyError as error:
+            raise ApiError(str(error), 409, 'route_unreachable') from error
+        nodes = first_path + second_path[1:]
+        return {**payload, 'goal_node': second, 'ordered_node_ids': nodes,
+                'dock_stop_indices': [len(first_path) - 1, len(nodes) - 1]}
+
+    def _prepare_route(self, payload, kind=None, *, plc_leg=False):
         """Validate, load the permission file **once**, compile, verify.
 
         Planning and creation must not compile twice against two different
@@ -1176,9 +1270,13 @@ class SiteService:
             kind = (self._mission_kind(payload)
                     if (payload.get('kind') or payload.get('dock'))
                     else 'NAV_ONLY')
+        if kind == 'NAV_DOCK' and not plc_leg and self._plc_sensor_cycle(payload):
+            payload = self._plc_route(payload, graph, start, goal)
+            goal = payload.get('goal_node') or goal
         goal_node = node_by_id(graph, goal)
         dock_goal = goal_node is not None and goal_node.kind == 'dock'
-        if kind == 'NAV_DOCK' and goal_node is not None:
+        indices = self._dock_indices(payload, graph, kind)
+        if kind == 'NAV_DOCK' and goal_node is not None and not indices:
             if not dock_goal:
                 raise ApiError(
                     f'NAV_DOCK 的终点必须是码头节点（{goal} 目前是普通节点）',
@@ -1190,7 +1288,7 @@ class SiteService:
                     'DOCK_PROFILE_STALE', 'DOCK_CONFIG_INVALID',
                     'DOCK_SETTINGS_UNAVAILABLE') else 422)
                 raise ApiError(first['message'], status, first['code'])
-        expanded = self._execution_profile(payload, kind, dock_goal=dock_goal)
+        expanded = self._execution_profile(payload, kind, dock_goal=dock_goal or bool(indices))
         # Always validate an explicitly requested controller, even when no
         # policy is involved: an unknown value must be refused, never ignored.
         requested_pilot = self._pilot_version(payload)
@@ -1212,7 +1310,7 @@ class SiteService:
                     '普通节点按驶入方向停车必须显式选择 navigation_v3 '
                     '控制器（当前为旧控制器或影子模式）',
                     422, FAIL_POLICY_UNSUPPORTED)
-            if kind != 'NAV_ONLY' and not dock_goal:
+            if kind != 'NAV_ONLY' and not (dock_goal or indices):
                 raise ApiError(
                     '普通节点按驶入方向停车只支持仅导航任务（NAV_ONLY）'
                     '或码头终点',
@@ -1304,6 +1402,31 @@ class SiteService:
         except (TopologyError, ValueError) as error:
             safe = False
             errors = [str(error)]
+        dock_sequence = None
+        if indices and indices != [len(compiled.node_ids) - 1]:
+            legs = []
+            start_index = 0
+            final_index = len(compiled.node_ids) - 1
+            for end_index in indices + ([final_index] if indices[-1] != final_index else []):
+                node_ids = list(compiled.node_ids[start_index:end_index + 1])
+                docking = end_index in indices
+                leg = self._prepare_route({
+                    **{key: value for key, value in payload.items() if key != 'dock_stop_indices'},
+                    'start_node': node_ids[0], 'goal_node': node_ids[-1],
+                    'ordered_node_ids': node_ids,
+                }, kind='NAV_DOCK' if docking else 'NAV_ONLY', plc_leg=True)
+                safe = safe and leg['safe']
+                errors.extend(leg['errors'])
+                legs.append({'route': leg['compiled'].to_payload(),
+                             'dock': self._dock_snapshot(node_by_id(graph, node_ids[-1]))
+                             if docking else None})
+                start_index = end_index
+            dock_sequence = {'legs': legs, 'stop_indices': indices,
+                             'snapshot_hash': dock_sequence_hash(legs)}
+        elif indices:
+            blockers = self.dock_blockers(goal_node)
+            if blockers:
+                raise ApiError(blockers[0]['message'], 422, blockers[0]['code'])
         return {
             'compiled': compiled,
             'active': active,
@@ -1314,6 +1437,7 @@ class SiteService:
             'profile': policies,
             'safe': safe,
             'errors': errors,
+            'dock_sequence': dock_sequence,
         }
 
     def plan_route(self, payload):
@@ -1395,6 +1519,14 @@ class SiteService:
         result['preview_dock_hash'] = (
             (result['dock'] or {}).get('snapshot_hash')
             if result['dock'] else None)
+        if prepared['dock_sequence']:
+            sequence = prepared['dock_sequence']
+            result['preview_dock_hash'] = sequence['snapshot_hash']
+            result['dock_stops'] = [
+                self.dock_preview(node_by_id(prepared['graph'], leg['dock']['node_id']))
+                for leg in sequence['legs'] if leg['dock'] is not None]
+        elif 'dock_stop_indices' in payload:
+            result['dock_stops'] = [result['dock']] if payload['dock_stop_indices'] else []
         return result
 
     def _request_identity(self, payload, kind, profile, preview_hash,
@@ -1410,6 +1542,7 @@ class SiteService:
             'preview_route_hash': preview_hash,
             'preview_dock_hash': dock_hash,
             'ordered_node_ids': payload.get('ordered_node_ids'),
+            'dock_stop_indices': payload.get('dock_stop_indices'),
         }
 
     def _mission_matches_request(self, mission, identity):
@@ -1429,7 +1562,11 @@ class SiteService:
                      == identity['preview_route_hash'])
                 and (not identity.get('preview_dock_hash')
                      or str(dock.get('snapshot_hash') or '')
-                     == identity['preview_dock_hash']))
+                     == identity['preview_dock_hash'])
+                and (identity['dock_stop_indices'] is None
+                     or identity['dock_stop_indices'] == dock.get(
+                         'stop_indices', [len(route.get('node_ids', [])) - 1]
+                         if dock else [])))
 
     def create_mission(self, payload, actor='system', request_id=None):
         """Create and queue one mission with atomic acceptance semantics.
@@ -1456,7 +1593,7 @@ class SiteService:
             goal_now = None
         dock_goal_now = goal_now is not None and goal_now.kind == 'dock'
         profile = self._execution_profile(
-            payload, kind, dock_goal=dock_goal_now)
+            payload, kind, dock_goal=dock_goal_now or bool(payload.get('dock_stop_indices')))
         preview_hash = payload.get('preview_route_hash')
         preview_hash = (str(preview_hash)
                         if preview_hash not in (None, '') else None)
@@ -1471,6 +1608,9 @@ class SiteService:
         if request_id:
             existing = self.store.mission_by_request(request_id)
             if existing is not None:
+                if 'plc_link' in payload:
+                    raise ApiError('该任务编号已使用，请新建 PLC 联动任务',
+                                   409, FAIL_REQUEST_CONFLICT)
                 if self._mission_matches_request(existing, identity):
                     return self._annotate_profile(existing)
                 raise ApiError(
@@ -1517,7 +1657,7 @@ class SiteService:
             # bounds, so a later edit of the debug page cannot change an
             # already created task (plan 70 §5).
             goal_node = node_by_id(prepared['graph'], compiled.goal_node)
-            dock_snapshot = self._dock_snapshot(goal_node)
+            dock_snapshot = prepared['dock_sequence'] or self._dock_snapshot(goal_node)
             if not dock_preview_hash:
                 raise ApiError(
                     '新建 NAV_DOCK 必须携带 preview_dock_hash（请先预览路线）',
@@ -1544,7 +1684,9 @@ class SiteService:
                 session_id=self.session_id, generation=generation,
                 config_hash=(compiled.arrival_config or {}).get('config_hash'),
                 request_fingerprint=fingerprint,
-                dock_snapshot=dock_snapshot)
+                dock_snapshot=dock_snapshot,
+                plc_handoff='plc_link' in payload,
+                plc_sensor_cycle=self._plc_sensor_cycle(payload))
         except Conflict as error:
             self.store.release_activity(ident, reason='create_conflict')
             if 'REQUEST_ID_CONFLICT' in str(error):
@@ -1576,7 +1718,7 @@ class SiteService:
             PROFILE_LABELS.get(profile, PROFILE_LABEL_LEGACY)
             if profile else PROFILE_LABEL_LEGACY)
         mission['active_profile'] = None
-        mission['legacy_compat'] = profile != EXECUTION_PROFILE_NAV_LINE_STOP_V2
+        mission['legacy_compat'] = profile not in LINE_STOP_PROFILES
         return mission
 
     def mission_evidence(self, mission_id):

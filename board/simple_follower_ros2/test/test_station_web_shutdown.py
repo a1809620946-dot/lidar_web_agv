@@ -1,9 +1,11 @@
 """Regression tests for signal-safe station-web shutdown."""
 
 import ast
+import os
 import pathlib
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 
 SOURCE = (pathlib.Path(__file__).resolve().parents[1]
@@ -45,6 +47,11 @@ class _Controller:
         self.shutdown_calls = 0
         self.in_spin = False
         self.docking = SimpleNamespace(close=lambda: None)
+        # Plan 123: the composition root now owns the conveyor GPIO process and
+        # its final "all outputs off" step.  Both are fakes here; the shutdown
+        # ordering is what this test proves.
+        self.conveyor_outputs = None
+        self.conveyor_store = None
 
     def spin_some(self, _timeout):
         self.spin_calls += 1
@@ -58,6 +65,9 @@ class _Controller:
         return {}
 
     def destroy_node(self):
+        pass
+
+    def _all_conveyor_off(self):
         pass
 
 
@@ -85,7 +95,8 @@ def _run_main_control_section(controller, event, handlers):
     namespace = dict.fromkeys((
         'command_bus', 'scan_buffer', 'pose_buffer', 'map_buffer',
         'teleop_manager', 'systemd_gateway', 'security', 'site_service',
-        'arbiter', 'host', 'port', 'docking_settings', 'camera_preview'), None)
+        'arbiter', 'host', 'port', 'docking_settings', 'camera_preview',
+        'conveyor_store', 'conveyor_hardware'), None)
     namespace.update({
         'controller': controller,
         'stop_event': event,
@@ -116,6 +127,84 @@ def _run_main_control_section(controller, event, handlers):
     ast.fix_missing_locations(module)
     exec(compile(module, str(SOURCE), 'exec'), namespace)
     namespace['_run']()
+
+
+def _load_conveyor_gate():
+    """Extract the GPIO-disable gate from the production source.
+
+    ``station_web`` imports rclpy, so it cannot be imported on the PC; the gate
+    is a pure function over ``os.environ`` and one flag-file path, so executing
+    exactly those AST nodes keeps the test on the production code.
+    """
+
+    tree = ast.parse(SOURCE.read_text(encoding='utf-8'))
+    wanted = {'_conveyor_io_disabled_reason',
+              'CONVEYOR_IO_ENABLE_ENV', 'CONVEYOR_IO_DISABLE_FLAG'}
+    nodes = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in wanted:
+            nodes.append(node)
+        elif isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id in wanted
+                for target in node.targets):
+            nodes.append(node)
+    module = ast.Module(body=nodes, type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {}
+    exec(compile(module, str(SOURCE), 'exec'), namespace)
+    return namespace
+
+
+class _FlagPath:
+    def __init__(self, exists):
+        self._exists = exists
+
+    def __truediv__(self, _name):
+        return self
+
+    def exists(self):
+        return self._exists
+
+
+class _FakePath:
+    """Stand-in for ``pathlib.Path`` with a controllable flag file."""
+
+    def __init__(self, flag_exists):
+        self._flag_exists = flag_exists
+
+    def home(self):
+        return self
+
+    def __truediv__(self, _name):
+        return _FlagPath(self._flag_exists)
+
+
+class ConveyorIoGateTests(unittest.TestCase):
+    def reason(self, *, env=None, flag_exists=False):
+        namespace = _load_conveyor_gate()
+        namespace['os'] = os
+        namespace['Path'] = _FakePath(flag_exists)
+        name = namespace['CONVEYOR_IO_ENABLE_ENV']
+        with mock.patch.dict(os.environ, env or {}, clear=False):
+            if env is None:
+                os.environ.pop(name, None)
+            return namespace['_conveyor_io_disabled_reason']()
+
+    def test_environment_switch_can_disable_and_enable(self):
+        for value in ('0', 'off', 'false', 'no', 'disabled', ' OFF '):
+            with self.subTest(value=value):
+                self.assertTrue(self.reason(
+                    env={'STATION_CONVEYOR_IO': value}))
+        for value in ('1', 'on', 'true', 'yes', 'enabled'):
+            with self.subTest(value=value):
+                self.assertEqual(self.reason(
+                    env={'STATION_CONVEYOR_IO': value}), '')
+
+    def test_flag_file_disables_without_a_unit_change(self):
+        reason = self.reason(flag_exists=True)
+        self.assertIn('静态部署', reason)
+        self.assertIn('conveyor_io_disabled', reason)
+        self.assertEqual(self.reason(flag_exists=False), '')
 
 
 class StationWebShutdownTests(unittest.TestCase):

@@ -234,6 +234,67 @@ class DockMissionTest(unittest.TestCase):
         self.assertTrue(done)
         self.assertEqual(mission.phase, 'RETURN_STOP_CONFIRM')
 
+    def line_return_mission(self, length):
+        profile = make_profile(
+            params=dict(dm.DOCKING_DEFAULTS, v2_return_speed=0.20))
+        mission = self.start_docking(
+            self.make_mission(profile=profile, forward_strategy=dm.LINE_STRATEGY),
+            inbound=((0.0, 0.0), (length / 2, 0.0), (length, 0.0)))
+        ok, code, _ = mission.begin_return(
+            2.0, (1.2 + length, 0.0, 0.0), (10.0 + length, 5.0, 0.0))
+        self.assertTrue(ok, code)
+        return mission
+
+    def test_short_line_return_limits_launch_speed_before_the_near_zone(self):
+        # Actual n3 chord length is 0.3338 m, just outside the 0.30 m near zone.
+        distance = 0.3338
+        mission = self.line_return_mission(distance)
+        first = mission.return_step(
+            2.0, (1.2 + distance, 0.0, 0.0), (10.0 + distance, 5.0, 0.0),
+            measured_vx=0.0)
+        commanded = -first['v']
+        self.assertGreater(commanded, dm.LINE_RETURN_NEAR_SPEED_M_S)
+        self.assertLess(commanded, 0.10)
+        extra_braking = (dm.brake_bound(commanded, dm.LINE_BRAKE)
+                         - dm.brake_bound(dm.LINE_RETURN_NEAR_SPEED_M_S, dm.LINE_BRAKE))
+        self.assertLessEqual(extra_braking, distance - 0.30 + 1e-9)
+
+    def test_long_line_return_can_still_cruise(self):
+        # n2 has a longer return that admits the configured cruising speed.
+        mission = self.line_return_mission(0.601)
+        result = mission.return_step(
+            2.0, (1.801, 0.0, 0.0), (10.601, 5.0, 0.0), measured_vx=0.0)
+        self.assertAlmostEqual(result['v'], -0.20)
+        self.assertFalse(result['done'])
+
+    def test_line_return_braking_at_a_distance_does_not_finish_the_mission(self):
+        mission = self.line_return_mission(0.3338)
+        result = mission.return_step(
+            2.1, (1.495, 0.0, 0.0), (10.295, 5.0, 0.0), measured_vx=-0.23)
+        self.assertEqual((result['v'], result['w']), (0.0, 0.0))
+        self.assertFalse(result['done'])
+        self.assertEqual(mission.phase, 'RETURN_REVERSE')
+
+        # A safer envelope alone does not release a brake while still fast.
+        braking = mission.return_step(
+            2.2, (1.45, 0.0, 0.0), (10.25, 5.0, 0.0), measured_vx=-0.10)
+        self.assertEqual(braking['v'], 0.0)
+        self.assertFalse(braking['done'])
+
+        near = mission.return_step(
+            2.5, (1.444, 0.0, 0.0), (10.244, 5.0, 0.0), measured_vx=-0.01)
+        self.assertAlmostEqual(near['v'], -0.03)
+        self.assertFalse(near['done'])
+
+        for remaining in (0.16, 0.08, 0.024):
+            result = mission.return_step(
+                3.0, (1.2 + remaining, 0.0, 0.0), (10.0 + remaining, 5.0, 0.0),
+                measured_vx=-0.03)
+        self.assertTrue(result['done'])
+        self.assertEqual(mission.phase, 'RETURN_STOP_CONFIRM')
+        stopped = mission.verify_return_pose((1.224, 0.0, 0.0), (10.024, 5.0, 0.0))
+        self.assertTrue(stopped[0], stopped[2])
+
     def test_corridor_deviation_stops_the_return(self):
         mission = self.start_docking(mission=self.make_mission())
         mission.begin_return(2.0, (1.57, 0.0, 0.0), (10.4, 5.0, 0.0))

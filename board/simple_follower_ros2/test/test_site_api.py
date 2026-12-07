@@ -153,6 +153,55 @@ class SiteAdapterTest(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(again.status, 409)
 
+    async def test_dock_plc_binding_is_saved_per_node_on_the_active_map(self):
+        response = await self.client.get('/api/v1/graph')
+        graph = (await response.json())['graph']
+        for node in graph['nodes']:
+            node['kind'] = 'dock'
+        response = await self.client.put('/api/v1/graph', json={
+            'base_graph_revision': 1, 'graph': graph,
+        })
+        self.assertEqual(response.status, 200)
+        graph = (await response.json())['graph']
+        body = {
+            'map_id': graph['map_id'], 'map_revision': graph['map_revision'],
+            'base_graph_revision': graph['graph_revision'],
+        }
+
+        async def bind(node_id, address, **changes):
+            return await self.client.put(
+                f'/api/v1/docks/{node_id}/plc-binding',
+                json={**body, 'plc_ip': address, **changes})
+
+        self.assertEqual((await bind('a', '192.168.1.999')).status, 400)
+        self.assertEqual((await bind('a', '192.168.1.31', map_id='old')).status, 409)
+        first = await bind('a', ' 192.168.1.31 ')
+        self.assertEqual(first.status, 200)
+        self.assertEqual(await first.json(), {
+            'plc_ip': '192.168.1.31', 'graph_revision': 3,
+        })
+        self.assertEqual((await bind('b', '192.168.1.32')).status, 409)
+        body['base_graph_revision'] = 3
+        self.assertEqual((await bind('b', '192.168.1.31')).status, 400)
+        self.assertEqual((await bind('b', '192.168.1.32')).status, 200)
+
+        response = await self.client.get('/api/v1/graph')
+        graph = (await response.json())['graph']
+        self.assertEqual([n['docking']['plc_ip'] for n in graph['nodes']],
+                         ['192.168.1.31', '192.168.1.32'])
+        graph['nodes'].append({'id': 'c', 'kind': 'dock', 'x': 5.0, 'y': 1.0})
+        response = await self.client.put('/api/v1/graph', json={
+            'base_graph_revision': 4, 'graph': graph,
+        })
+        self.assertEqual(response.status, 400)
+        self.assertIn('最多配置 2 个', (await response.json())['message'])
+
+        self.assertEqual((await bind('b', '', base_graph_revision=4)).status, 200)
+        response = await self.client.get('/api/v1/graph')
+        graph = (await response.json())['graph']
+        self.assertNotIn('plc_ip', graph['nodes'][1]['docking'])
+        self.assertEqual(graph['nodes'][0]['docking']['plc_ip'], '192.168.1.31')
+
     async def test_mission_create_and_initial_pose(self):
         response = await self.client.post('/api/v1/missions', json={
             'start_node': 'a', 'goal_node': 'b', 'kind': 'NAV_ONLY'})

@@ -1,0 +1,1 @@
+{"implementation": "impl-2c612d79f37ecb4e", "profile": ["dock-n2", 13], "target_m": 0.14, "near_mission": "READY", "radar_gate": "OBSTACLE", "manual_gate": "TARGET_NEAR_UNVALIDATED", "ramp_cm_s": [3.0, 2.5, 2.0], "module": "/home/wheeltec/wheeltec_ros2/src/simple_follower_ros2/simple_follower_ros2/docking_debug.py"}

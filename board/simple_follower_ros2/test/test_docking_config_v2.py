@@ -63,6 +63,25 @@ def test_v2_file_keeps_revision_and_hash(tmp_path):
     assert DockingSettings(path).snapshot()['revision'] == 8
 
 
+def test_power_settings_migrate_and_keep_the_formal_profile_revision(tmp_path):
+    path = tmp_path / 'docking_debug.json'
+    legacy = {key: value for key, value in DEFAULTS.items()
+              if not key.startswith('v2_')}
+    legacy.update(max_linear=.02, final_max_linear=.02)
+    path.write_text(json.dumps({'revision': 7, 'config': legacy}), 'utf-8')
+    settings = DockingSettings(path)
+    original = settings.snapshot()
+    assert original['config']['v2_far_speed'] == .02
+    assert original['config']['v2_near_speed'] == .02
+    assert original['profile_revision'] == 7
+    settings.save({**original['config'], 'v2_far_speed': .20}, 'speed')
+    updated = DockingSettings(path).snapshot()
+    assert updated['revision'] == 8
+    assert updated['config_hash'] != original['config_hash']
+    assert updated['profile_revision'] == 7
+    assert updated['profile_hash'] == original['profile_hash']
+
+
 def test_relationship_validation():
     with pytest.raises(ValueError):
         validate_config({**DEFAULTS, 'target_distance': .95,
@@ -116,6 +135,21 @@ def test_evaluation_reports_fov_margin_and_near_limit():
         stable=True)
     assert 'TARGET_NEAR_UNVALIDATED' not in [
         item['code'] for item in calibrated['blockers']]
+
+
+def test_manual_entry_yaw_warns_but_other_entry_checks_still_apply():
+    config = {**DEFAULTS, 'entry_max_yaw_deg': 15., 'target_yaw_deg': -2.5}
+    observation = {'age': .05, 'distance': .51, 'lateral': 0.,
+                   'yaw_deg': 13.4, 'margin': .4}
+    formal = evaluate_docking_entry(config, observation)
+    manual = evaluate_docking_entry(config, observation, require_entry_yaw=False)
+    assert formal['code'] == 'ENTRY_YAW_EXCEEDED'
+    assert manual['can_start']
+    warning = next(w for w in manual['warnings'] if w['code'] == 'DEBUG_ENTRY_YAW')
+    assert warning['measured'] == pytest.approx(15.9)
+    observation['margin'] = .001
+    assert evaluate_docking_entry(
+        config, observation, require_entry_yaw=False)['code'] == 'ENTRY_FOV_MARGIN'
 
 
 def test_entry_tracker_needs_distinct_frames_and_duration():

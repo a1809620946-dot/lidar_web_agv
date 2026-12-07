@@ -815,6 +815,17 @@ class DockBindingServiceTest(unittest.TestCase):
         self.assertEqual(node.docking.profile_id, 'dock-c')
         self.assertEqual(node.docking.profile_revision, 1)
 
+    def test_rebinding_dock_profile_preserves_station_ip(self):
+        binding = self.service.bind_dock_plc('c', {
+            'map_id': self.map['id'], 'map_revision': self.map['revision'],
+            'base_graph_revision': 1, 'plc_ip': '192.168.1.31',
+        })
+        result = self.bind(base_graph_revision=binding['graph_revision'])
+        dock = next(node.docking for node in result['graph'].nodes if node.id == 'c')
+        self.assertEqual(dock.plc_ip, '192.168.1.31')
+        self.assertEqual(dock.profile_id, 'dock-c')
+        self.assertEqual(dock.handover_yaw, 0.5)
+
     def test_bound_dock_preview_is_ready(self):
         self.bind()
         plan = self.service.plan_route({
@@ -823,6 +834,66 @@ class DockBindingServiceTest(unittest.TestCase):
         self.assertEqual(plan['dock']['profile']['id'], 'dock-c')
         self.assertEqual(plan['dock']['handover_yaw'], 0.5)
         self.assertEqual(plan['dock']['return']['mode'], 'reverse_only')
+
+    def test_custom_route_freezes_each_selected_dock(self):
+        from test_line_stop_contract import measured_config
+        from simple_follower_ros2 import implementation_id
+        from simple_follower_ros2.ordinary_arrival import line_stop_config_from_dict
+
+        self.bind()
+        active = self.store.get_graph(self.map['id'], self.map['revision'])
+        nodes = tuple(
+            Node('b', 'dock', 'B', node.x, node.y, docking=DockConfig(handover_yaw=0.))
+            if node.id == 'b' else node for node in active.nodes)
+        graph = self.store.save_graph(GraphSnapshot(
+            active.map_id, active.map_revision, active.graph_revision, nodes, active.edges),
+            active.graph_revision)
+        self.settings.bump()
+        self.settings.config.update(marker_id=583, target_distance=.31)
+        graph = self.service.bind_dock_profile('b', {
+            'base_graph_revision': graph.graph_revision,
+            'expected_source_revision': self.settings.revision,
+            'expected_source_hash': self.settings.config_hash,
+        }, 'tester')['graph']
+        data = measured_config(identity={
+            'map_id': graph.map_id, 'map_revision': graph.map_revision,
+            'graph_revision': graph.graph_revision,
+            'implementation_id': implementation_id.implementation_id(),
+        }, permissions={'ordinary_node_ids': ['a', 'b', 'c'], 'spin_node_ids': ['a', 'b', 'c']})
+        self.service.line_stop_activated = True
+        self.service.ordinary_config = lambda: line_stop_config_from_dict(data)
+        request = {
+            'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK',
+            'ordered_node_ids': ['a', 'b', 'c'], 'dock_stop_indices': [1, 2],
+            'execution_profile': 'nav_line_stop_v25',
+        }
+        preview = self.service.plan_route(request)
+        self.assertTrue(preview['safe'], preview['errors'])
+        self.assertEqual([dock['node_id'] for dock in preview['dock_stops']], ['b', 'c'])
+        self.assertEqual([dock['profile']['marker_id'] for dock in preview['dock_stops']], [583, 582])
+        with self.assertRaises(ApiError) as error:
+            self.service.plan_route(dict(request, plc_link={'seconds': 5}))
+        self.assertEqual(error.exception.code, 'DOCK_SEQUENCE_PLC_UNSUPPORTED')
+        single_stop = self.service.plan_route(dict(request, dock_stop_indices=[1]))
+        self.assertNotEqual(single_stop['preview_dock_hash'], preview['preview_dock_hash'])
+        request.update(preview_route_hash=preview['preview_route_hash'],
+                       preview_dock_hash=preview['preview_dock_hash'], request_id='two-docks')
+        mission = self.service.create_mission(request)
+        self.assertEqual([leg['route']['node_ids'] for leg in mission['dock_snapshot']['legs']],
+                         [['a', 'b'], ['b', 'c']])
+        self.assertEqual(self.service.create_mission(request)['id'], mission['id'])
+
+    def test_v2_binding_is_frozen_in_the_preview(self):
+        result = self.bind(forward_strategy='line_v2')
+        node = next(node for node in result['graph'].nodes if node.id == 'c')
+        self.assertEqual(node.docking.to_dict()['forward_strategy'], 'line_v2')
+        snapshot = self.service._dock_snapshot(node)
+        self.assertEqual(snapshot['profile']['forward_strategy'], 'line_v2')
+        self.assertIn('v2_near_speed', snapshot['profile']['params'])
+        plan = self.service.plan_route({
+            'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
+        self.assertEqual(plan['dock']['forward_strategy'], 'line_v2')
+        self.assertEqual(plan['dock']['snapshot_hash'], snapshot['snapshot_hash'])
 
     def visual_graph(self):
         policy = DockReturn(
@@ -872,13 +943,15 @@ class DockBindingServiceTest(unittest.TestCase):
         self.assertEqual(error.exception.code, 'DOCK_SETTINGS_STALE')
         self.assertEqual(error.exception.status, 409)
 
-    def test_config_change_after_binding_requires_rebinding(self):
-        self.bind()
+    def test_manual_config_changes_do_not_invalidate_bound_dock(self):
+        original = self.bind()['profile']
         self.settings.bump()
-        with self.assertRaises(ApiError) as error:
-            self.service.plan_route({
-                'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
-        self.assertEqual(error.exception.code, 'DOCK_PROFILE_STALE')
+        self.settings.config.update(marker_id=583, target_distance=.31)
+        plan = self.service.plan_route({
+            'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
+        self.assertTrue(plan['dock']['ready'])
+        self.assertEqual(plan['dock']['profile']['marker_id'], original['params']['marker_id'])
+        self.assertEqual(plan['dock']['profile']['target_z'], original['target_z'])
 
     def test_untrained_handover_is_reported(self):
         graph = GraphSnapshot(

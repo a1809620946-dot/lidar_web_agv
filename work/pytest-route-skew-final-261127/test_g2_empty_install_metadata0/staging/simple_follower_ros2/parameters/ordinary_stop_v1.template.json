@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "enabled": false,
+  "config_id": "TEMPLATE-NOT-APPROVED",
+  "map_id": "replace-with-active-map-id",
+  "map_revision": 0,
+  "graph_revision": 0,
+  "robot_geometry_hash": "unmeasured",
+  "clearance_evidence_id": "unmeasured",
+  "ordinary_node_ids": [],
+  "spin_node_ids": [],
+  "robot_radius_m": null,
+  "clearance_margin_m": null,
+  "notes": "模板，不是现场许可。复制到板端运行数据目录后由现场核查人员填写：1) map_id/map_revision/graph_revision 必须与活动图一致；2) ordinary_node_ids 只填写已确认用途为普通停车点的节点；3) spin_node_ids 只填写已实测整机扫掠净空（车体、传送带、后脚轮、附件 + 位置不确定度 + 安全余量）的节点，且必须覆盖普通节点清单与起点；4) robot_geometry_hash / clearance_evidence_id 指向本次量测证据；5) robot_radius_m / clearance_margin_m 为本次实测值，模板留空表示未测。enabled=false 或文件缺失时旧任务照常，新策略拒绝启动。运动参数不在本文件内，唯一来源为 ordinary_arrival.OrdinaryStopParams，并计入 config_hash。"
+}

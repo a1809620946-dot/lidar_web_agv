@@ -6,6 +6,8 @@ returns the operation id.  The *verdict* (started / rejected / failed) comes
 back through the status snapshot, never from the ``202`` itself.
 """
 
+import json
+
 from aiohttp import web
 
 from simple_follower_ros2.conveyor_manual import manual_payload
@@ -31,7 +33,8 @@ def _save_blocked_reason(status):
     return ''
 
 
-def register_conveyor_api(app, shared_status, store, require, submit, accepted):
+def register_conveyor_api(app, shared_status, store, require, submit, accepted,
+                          allow_belt=None, handoff_id=None):
     async def task_config(_request):
         try:
             config = store.load()
@@ -95,6 +98,9 @@ def register_conveyor_api(app, shared_status, store, require, submit, accepted):
                 {'ok': False,
                  'message': '动作只能是 forward、backward 或 stop'}, status=400)
         status = shared_status.get()
+        if allow_belt is not None and not allow_belt(body, status):
+            return web.json_response({'ok': False, 'message': 'PLC 联动占用传送带'},
+                                     status=409)
         conveyor = status.get('conveyor') or {}
         if not conveyor.get('available'):
             return web.json_response(
@@ -107,7 +113,11 @@ def register_conveyor_api(app, shared_status, store, require, submit, accepted):
         except ValueError as error:
             return web.json_response(
                 {'ok': False, 'message': str(error)}, status=400)
-        command = submit('conveyor_manual', value)
+        if handoff_id is not None and body.get('mission_id') and body['mission_id'] == handoff_id():
+            command = submit('plc_handoff_belt', json.dumps(
+                {'pulse': value, 'mission_id': body['mission_id']}))
+        else:
+            command = submit('conveyor_manual', value)
         if isinstance(command, web.Response):
             return command
         return accepted(command, conveyor_action=action)

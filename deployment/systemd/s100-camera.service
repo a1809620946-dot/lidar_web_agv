@@ -9,7 +9,7 @@ User=wheeltec
 WorkingDirectory=/home/wheeltec/wheeltec_ros2
 Environment=PYTHONUNBUFFERED=1
 Environment=RCUTILS_COLORIZED_OUTPUT=0
-ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && exec ros2 launch turn_on_wheeltec_robot wheeltec_camera.launch.py'
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && exec ros2 launch turn_on_wheeltec_robot wheeltec_camera.launch.py camera_mode:=astra'
 Restart=on-failure
 RestartSec=3
 KillSignal=SIGINT

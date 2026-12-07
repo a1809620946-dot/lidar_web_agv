@@ -1,0 +1,20 @@
+{
+  "schema": "s100.conveyor-task/1",
+  "steps": [
+    {
+      "action": "backward",
+      "unit": "seconds",
+      "value": 3.0
+    },
+    {
+      "action": "stop",
+      "unit": "seconds",
+      "value": 3.0
+    },
+    {
+      "action": "forward",
+      "unit": "seconds",
+      "value": 3.0
+    }
+  ]
+}

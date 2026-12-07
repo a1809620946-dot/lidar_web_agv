@@ -42,15 +42,19 @@ ARRIVAL_POLICIES = (POLICY_INCOMING_HEADING_V1, POLICY_INCOMING_HEADING_V2)
 #: stable name.  ``legacy_v1`` is the explicit *compatibility* choice and is
 #: labelled as "not accepted under this version" everywhere.
 EXECUTION_PROFILE_NAV_LINE_STOP_V2 = 'nav_line_stop_v2'
+EXECUTION_PROFILE_NAV_LINE_STOP_V25 = 'nav_line_stop_v25'
+LINE_STOP_PROFILES = (EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+                      EXECUTION_PROFILE_NAV_LINE_STOP_V25)
 EXECUTION_PROFILE_INCOMING_HEADING_V1 = 'incoming_heading_v1'
 EXECUTION_PROFILE_LEGACY = 'legacy_v1'
 EXECUTION_PROFILES = (
-    EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+    *LINE_STOP_PROFILES,
     EXECUTION_PROFILE_INCOMING_HEADING_V1,
     EXECUTION_PROFILE_LEGACY,
 )
 PROFILE_LABELS = {
     EXECUTION_PROFILE_NAV_LINE_STOP_V2: '路径引导与正向停车 V2',
+    EXECUTION_PROFILE_NAV_LINE_STOP_V25: '路径引导与正向停车 V2.5',
     EXECUTION_PROFILE_INCOMING_HEADING_V1: '旧版按驶入方向停车 V1（兼容，未按本版验收）',
     EXECUTION_PROFILE_LEGACY: '旧模式：仅按原条件到达（未按本版验收）',
 }
@@ -64,6 +68,7 @@ CONFIG_ENV = 'STATION_ORDINARY_STOP_CONFIG'
 SCHEMA_VERSION = 1
 
 ROLE_START_ANCHOR = 'start_anchor'
+ROLE_PASS_THROUGH = 'pass_through'
 ROLE_ORDINARY_STOP = 'ordinary_stop'
 YAW_SOURCE_NONE = 'none'
 YAW_SOURCE_INCOMING = 'incoming_edge'
@@ -997,7 +1002,7 @@ def expand_execution_profile(name):
     text = name.strip().lower()
     if not text:
         return None
-    if text == EXECUTION_PROFILE_NAV_LINE_STOP_V2:
+    if text in LINE_STOP_PROFILES:
         return {
             'execution_profile': text,
             'label': PROFILE_LABELS[text],
@@ -1784,15 +1789,26 @@ def validate_line_route(config, *, map_id, map_revision, graph_revision,
     return True
 
 
+def straight_through(previous, point, following):
+    # Only merge adjacent edges on the same axis and in the same direction.
+    before = incoming_yaw((previous.x, previous.y), (point.x, point.y))
+    after = incoming_yaw((point.x, point.y), (following.x, following.y))
+    if before is None or after is None:
+        return False
+    angle = math.atan2(math.sin(before - after), math.cos(before - after))
+    return abs(angle) <= 1e-6
+
+
 def _check_segment_lengths(points, config):
     """Preview-time capability check: ``SEGMENT_TOO_SHORT`` before motion."""
 
     from simple_follower_ros2.path_guidance import segment_capability
     params = config.guidance
     reports = []
-    for index in range(1, len(points)):
-        start = points[index - 1]
-        goal = points[index]
+    start = points[0]
+    for goal in points[1:]:
+        if getattr(goal, 'stop_role', None) == ROLE_PASS_THROUGH:
+            continue
         length = math.hypot(goal.x - start.x, goal.y - start.y)
         report = segment_capability(
             length, params, v_enter=params.approach_v_max)
@@ -1805,6 +1821,7 @@ def _check_segment_lengths(points, config):
                 f'边 {report["from_node"]}->{report["to_node"]} 长度'
                 f' {length:.3f} m 不足以完成捕获与制动'
                 f'（需要 {report["needed_short_m"]:.3f} m）')
+        start = goal
     return reports
 
 
@@ -1834,7 +1851,7 @@ def bind_line_stop_config(config, map_id, map_revision, graph_revision,
 
 def validate_line_snapshot(snapshot, points, node_ids, config,
                            implementation_id=None,
-                           allow_test_evidence=False):
+                           allow_test_evidence=False, execution_profile=None):
     """Re-check a frozen V2 route at execution time.
 
     Checks contract/profile/policy echo, the config hash, the implementation
@@ -1897,7 +1914,14 @@ def validate_line_snapshot(snapshot, points, node_ids, config,
         if getattr(point, 'node_id', None) != node_id:
             raise OrdinaryStopError(
                 FAIL_CONFIG_INVALID, f'第 {index + 1} 点节点顺序与快照不一致')
-        if getattr(point, 'stop_role', None) != ROLE_ORDINARY_STOP:
+        role = getattr(point, 'stop_role', None)
+        if role == ROLE_PASS_THROUGH:
+            if (execution_profile != EXECUTION_PROFILE_NAV_LINE_STOP_V25
+                    or index == len(points) - 1
+                    or not straight_through(points[index - 1], point, points[index + 1])):
+                raise OrdinaryStopError(
+                    FAIL_CONFIG_INVALID, f'节点 {node_id} 的连续通过条件无效')
+        elif role != ROLE_ORDINARY_STOP:
             raise OrdinaryStopError(
                 FAIL_CONFIG_INVALID, f'节点 {node_id} 不是普通停车点')
         if getattr(point, 'yaw_source', None) != YAW_SOURCE_INCOMING:

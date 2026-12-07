@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "enabled": true,
+  "config_id": "TEST-20261103-r4-n2n3",
+  "map_id": "site_20261103_1426",
+  "map_revision": 1,
+  "graph_revision": 4,
+  "robot_geometry_hash": "TEST-REPO-DEFAULT-0.22",
+  "clearance_evidence_id": "TEST-ONLY-NOT-MEASURED",
+  "ordinary_node_ids": [
+    "n2",
+    "n3"
+  ],
+  "spin_node_ids": [
+    "n2",
+    "n3"
+  ],
+  "robot_radius_m": 0.22,
+  "clearance_margin_m": 0.05,
+  "notes": "【测试用临时许可，不是现场验收】只开 n2/n3 两个直边节点，半径与余量取仓库默认值（与旧路线静态检查当前用的 0.22+0.05 相同），净空与车体包络尚未实测，clearance_evidence_id 标记为 TEST-ONLY-NOT-MEASURED。实车验证必须补：整机扫掠净空实测、节点正向标线、外部轴线量测（径向≤5cm/角度≤3°）。扩大节点范围前先量测；任何字段改动都会改变 config_hash。"
+}

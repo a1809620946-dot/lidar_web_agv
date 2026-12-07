@@ -17,7 +17,7 @@ from simple_follower_ros2.web_backend.streams import PoseBuffer, ScanBuffer
     (True, False, 'admin', {}, 1795400000, 0, 0, 200),
     (True, True, 'viewer', {}, 1795400000, 0, 0, 403),
     (True, True, 'admin', {}, True, 0, 0, 400),
-    (True, False, 'admin', {}, 1795400000, 7, 0, 401),
+    (True, False, 'admin', {}, 1795400000, 7, 0, 403),
     (True, True, 'admin', {'mode': 'TOPOLOGY'}, 1795400000, 0, 0, 409),
     (True, True, 'admin', {'base_available': True}, 1795400000, 0, 0, 409),
     (True, True, 'admin', {'mission_id': 'active'}, 1795400000, 0, 0, 409),

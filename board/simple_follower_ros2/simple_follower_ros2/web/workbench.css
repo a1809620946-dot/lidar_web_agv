@@ -238,6 +238,16 @@
   min-width: 90px;
 }
 
+.mission-plc-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #dcecf5;
+  color: #194b69;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .readiness-badge {
   display: inline-block;
   margin: 0 0 6px;
@@ -671,6 +681,12 @@
 .custom-route-nodes select {
   min-width: 0;
   width: 100%;
+}
+
+.custom-route-nodes li > label {
+  grid-column: 2 / -1;
+  grid-row: 2;
+  justify-self: start;
 }
 
 .align-gate {

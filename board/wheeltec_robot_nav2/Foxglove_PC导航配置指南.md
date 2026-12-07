@@ -392,3 +392,5 @@ AMCL 受限参数来处理通信故障，不要删除正在使用的 /dev/shm/fa
 - 底盘aarch64二进制确认InvSqrt从float位置执行8字节long读取，存在类型/对象边界缺陷；串口读取2s超时位于ROS回调之前且忽略返回字节数。两项尚未改底盘，也不是已证明的n4失败原因，应在长任务验收前处理。
 - 地图上方区域排除对照仍存在近似等分的厘米级候选，当前n1静止视角不足以证明凹陷变化为主因；未改图或参数。
 - 本轮独立证据：`lidar_web/docs/evidence/plan106_20261112_tf_capture_sensor_audit/`。网页初始位姿确认因station重载清除，下一次任务前按原流程人工发布。
+- 2026-11-30 建图模式用 `/odom` 的轮速积分位姿作为 SLAM 的里程计先验。仅建图进程发布 `mapping_odom -> odom_combined`，按融合里程计时间戳插值轮速位姿，使网页仍可读取 `map -> base_footprint`。建图无需手动 IMU 校准。
+- 板卡以 `s100-slam.service.d/90-wheel-odom.conf` 加载独立建图发布目录。下一次常规整包升级确认包含此修复后，可移除此覆盖。切换前的位姿图备份在板卡 `/home/wheeltec/mapping-recovery-20261130/`。静止出图和 TF 已验证，行驶转弯需现场复验。

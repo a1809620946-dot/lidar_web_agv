@@ -35,6 +35,10 @@ COMMAND_ACTIONS = frozenset((
     'docking_detector',
     'docking_calibration',
     'conveyor_manual',
+    'plc_handoff_belt',
+    'plc_handoff_finish',
+    'plc_second_pick_ack',
+    'plc_handoff_abort',
     'conveyor_lamp_test',
     'conveyor_stop',
     'cancel',
@@ -173,7 +177,8 @@ class CommandBus:
         """
 
         action = _validate_action(action)
-        if action in ('docking_config', 'docking_calibration', 'docking_start'):
+        if action in ('docking_config', 'docking_calibration', 'docking_start',
+                      'plc_handoff_belt'):
             if not isinstance(value, str) or len(value) > 4096:
                 raise InvalidCommand('精停参数必须为不超过 4096 字符的 JSON')
         elif action == 'conveyor_manual':
@@ -229,7 +234,8 @@ class CommandBus:
         """
 
         kept = deque(item for item in self._normal
-                     if item.action != 'conveyor_manual')
+                     if item.action not in ('conveyor_manual', 'plc_handoff_belt',
+                                            'plc_handoff_finish', 'plc_second_pick_ack'))
         dropped = len(self._normal) - len(kept)
         if dropped:
             self._normal = kept

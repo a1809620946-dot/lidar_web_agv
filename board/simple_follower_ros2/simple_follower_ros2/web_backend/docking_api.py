@@ -57,7 +57,9 @@ def register_docking_api(app, shared_status, settings, preview, require,
                 docks = [{'id': node.id, 'label': node.label,
                           'ready': bool(node.docking and node.docking.profile_id
                                         and node.docking.profile_revision is not None),
-                          'strategy': node.docking.forward_strategy if node.docking else ''}
+                          'strategy': node.docking.forward_strategy if node.docking else '',
+                          'profile_id': node.docking.profile_id if node.docking else None,
+                          'profile_revision': node.docking.profile_revision if node.docking else None}
                          for node in graph.nodes if node.kind == 'dock']
             except ApiError:
                 pass

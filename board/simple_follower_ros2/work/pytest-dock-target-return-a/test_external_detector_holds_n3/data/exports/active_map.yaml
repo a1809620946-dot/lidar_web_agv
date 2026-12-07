@@ -1,0 +1,12 @@
+image: "C:\\Users\\ZSY\\Desktop\\agv\u5F00\u53D1\\S100_AGV\\board\\simple_follower_ros2\\\
+  work\\pytest-dock-target-return-a\\test_external_detector_holds_n3\\data\\maps\\\
+  warehouse\\1\\map.pgm"
+mode: trinary
+resolution: 1.0
+origin:
+- 0.0
+- 0.0
+- 0.0
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25

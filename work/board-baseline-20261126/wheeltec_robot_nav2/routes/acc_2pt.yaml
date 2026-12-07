@@ -1,0 +1,5 @@
+frame_id: map
+route: acc_2pt
+points:
+- {x: 2.576,  y: -3.412,  yaw: 1.346}
+- {x: 0.9104, y: -1.3653, yaw: -0.2913}

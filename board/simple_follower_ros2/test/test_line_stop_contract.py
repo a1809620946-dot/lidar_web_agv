@@ -24,6 +24,8 @@ from simple_follower_ros2.data_store import SiteStore
 from simple_follower_ros2.ordinary_arrival import (
     EXECUTION_PROFILE_LEGACY,
     EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+    EXECUTION_PROFILE_NAV_LINE_STOP_V25,
+    validate_line_snapshot,
     FAIL_APPROACH_NOT_CAPTURED,
     FAIL_BRAKING_UNVERIFIED,
     FAIL_CONTRACT_UNSUPPORTED,
@@ -34,6 +36,8 @@ from simple_follower_ros2.ordinary_arrival import (
     FAIL_PROFILE_UNSUPPORTED,
     FAIL_REQUEST_CONFLICT,
     FAIL_SEGMENT_TOO_SHORT,
+    FAIL_TURN_NOT_ALLOWED,
+    OrdinaryStopError,
     line_stop_config_from_dict,
 )
 from simple_follower_ros2.topology import (
@@ -196,6 +200,62 @@ class TestLineStopContract:
         body = {'start_node': 'n1', 'goal_node': 'n3', 'kind': 'NAV_ONLY'}
         body.update(payload)
         return self.service.plan_route(body)
+
+    def test_ordered_route_is_frozen_and_requires_a_current_preview(self):
+        body = {'start_node': 'n1', 'goal_node': 'n3', 'kind': 'NAV_ONLY',
+                'execution_profile': EXECUTION_PROFILE_LEGACY,
+                'ordered_node_ids': ['n1', 'n2', 'n3', 'n4', 'n3']}
+        plan = self.service.plan_route(body)
+        assert plan['safe'] is True
+        assert list(plan['route']['node_ids']) == body['ordered_node_ids']
+        assert list(plan['route']['edge_ids']) == ['e12', 'e23', 'e34', 'e43']
+        with pytest.raises(ApiError) as missing:
+            self.service.create_mission(body)
+        assert missing.value.code == FAIL_PREVIEW_STALE
+        with pytest.raises(ApiError) as disconnected:
+            self.service.plan_route({**body, 'ordered_node_ids': ['n1', 'n3']})
+        assert disconnected.value.code == 'route_unreachable'
+        body['preview_route_hash'] = plan['preview_route_hash']
+        with pytest.raises(ApiError) as stale:
+            self.service.create_mission({**body, 'ordered_node_ids': ['n1', 'n2', 'n3']})
+        assert stale.value.code == FAIL_PREVIEW_STALE
+        assert self.command_bus.pending() == 0
+        mission = self.service.create_mission({**body, 'request_id': 'ordered-route'})
+        assert mission['route']['node_ids'] == body['ordered_node_ids']
+        assert self.service.create_mission({**body, 'request_id': 'ordered-route'})['id'] == mission['id']
+        with pytest.raises(ApiError) as conflict:
+            self.service.create_mission({**body, 'request_id': 'ordered-route',
+                                         'ordered_node_ids': ['n1', 'n2', 'n3']})
+        assert conflict.value.code == FAIL_REQUEST_CONFLICT
+
+    def test_graph_stop_opt_in_admits_new_node_without_bypassing_geometry(self, monkeypatch):
+        data = measured_config(evidence={'test_only': True})
+        self.write_config(data)
+        self.activate(monkeypatch)
+        self.service.allow_test_evidence = True
+        request = {'goal_node': 'n4', 'execution_profile': EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+                   'ordered_node_ids': ['n1', 'n2', 'n3', 'n4']}
+        with pytest.raises(ApiError) as locked:
+            self.preview(**request)
+        assert locked.value.code == FAIL_TURN_NOT_ALLOWED
+        data['permissions']['allow_graph_stops'] = True
+        self.write_config(data)
+        plan = self.preview(**request)
+        assert plan['safe'] and plan['permissions']['allow_graph_stops']
+        assert plan['arrival_points'][-1]['spin_allowed']
+        mission = self.service.create_mission({**request, 'start_node': 'n1',
+            'kind': 'NAV_ONLY', 'preview_route_hash': plan['preview_route_hash']})
+        assert mission['route']['node_ids'][-1] == 'n4'
+        grid = self.store.read_grid(self.map['id'], self.map['revision'])
+        original_clear = type(grid).circle_clear
+        monkeypatch.setattr(type(grid), 'circle_clear', lambda self, x, y, radius:
+                            x < 6 or radius < 0.45)
+        blocked = self.preview(**request)
+        assert not blocked['safe'] and 'n4' in blocked['errors'][0]
+        monkeypatch.setattr(type(grid), 'circle_clear', original_clear)
+        data['evidence']['test_only'] = False
+        with pytest.raises(OrdinaryStopError):
+            line_stop_config_from_dict(data)
 
     # -- staged / site readiness --------------------------------------
     def test_staged_capability_is_not_ready_and_refuses_creation(self):
@@ -565,3 +625,27 @@ def test_line_stop_config_hash_is_sensitive_to_measurements():
     tuned = line_stop_config_from_dict(
         measured_config(guidance_params={'k_cross': 5.0}))
     assert tuned.config_hash() != base.config_hash()
+
+
+def test_v25_preview_only_merges_automatic_collinear_waypoints():
+    raw = measured_config()
+    raw['permissions']['ordinary_node_ids'] = ['n1', 'n2', 'n3']
+    raw['permissions']['spin_node_ids'] = ['n1', 'n2', 'n3']
+    config = line_stop_config_from_dict(raw)
+    for y, ordered, want in [(0., None, 'pass_through'),
+                             (0., ['n1', 'n2', 'n3'], 'ordinary_stop'),
+                             (1., None, 'ordinary_stop')]:
+        graph = GraphSnapshot('warehouse', 1, 1,
+                              (Node('n1'), Node('n2', x=2.), Node('n3', x=4., y=y)),
+                              (Edge('e1', 'n1', 'n2'), Edge('e2', 'n2', 'n3')))
+        route = compile_route(graph, 'n1', 'n3', 'warehouse', 1, ordinary_config=config,
+                              implementation_id=config.implementation_id,
+                              execution_profile=EXECUTION_PROFILE_NAV_LINE_STOP_V25,
+                              ordered_node_ids=ordered)
+        assert route.points[1].stop_role == want
+        assert route.points[-1].stop_role == 'ordinary_stop'
+        args = (route.arrival_config, route.points, route.node_ids, config)
+        assert validate_line_snapshot(*args, execution_profile=route.execution_profile)
+        if want == 'pass_through':
+            with pytest.raises(OrdinaryStopError, match='连续通过条件无效'):
+                validate_line_snapshot(*args, execution_profile=EXECUTION_PROFILE_NAV_LINE_STOP_V2)

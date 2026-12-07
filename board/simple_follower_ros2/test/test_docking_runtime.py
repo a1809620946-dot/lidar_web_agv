@@ -161,10 +161,11 @@ def prime(r, clock, frames=6, start=100., step=.15, distance=.8):
         r.observe(marker(stamp=clock[0], distance=distance))
 
 
-def start(r, request_id='op-1', confirm=True):
+def start(r, request_id='op-1', confirm=True, allow_uncalibrated_near=False):
     r.command('docking_start', json.dumps({
         'revision': r.settings.snapshot()['revision'],
-        'confirm_motion': confirm, 'request_id': request_id}))
+        'confirm_motion': confirm, 'request_id': request_id,
+        'allow_uncalibrated_near': allow_uncalibrated_near}))
 
 
 def test_run_identity_is_the_restored_early_servo(runtime):
@@ -179,6 +180,23 @@ def test_run_identity_is_the_restored_early_servo(runtime):
     assert r.snapshot()['run']['forward_strategy'] == \
         'legacy_lateral_servo_20261112'
     assert r._record['forward_strategy'] == 'legacy_lateral_servo_20261112'
+
+
+def test_manual_line_v2_start_dispatch_and_odom_loss(runtime):
+    r, n, _, velocities, _, clock, _, _ = runtime
+    r.child, r.child_config = NS(poll=lambda: None), dict(DEFAULTS)
+    prime(r, clock)
+    n._odom_vx, n._odom_wz, n._odom_mono = 0., 0., clock[0]
+    n._lookup_pose = lambda *, frame: (NS(x=0., y=0., yaw=0.), clock[0] - .02)
+    r.command('docking_start', json.dumps({
+        'revision': r.settings.snapshot()['revision'], 'confirm_motion': True,
+        'request_id': 'v2-test', 'strategy': 'line_v2'}))
+    r.tick()
+    assert velocities[-1].linear.x > 0.
+    assert r.snapshot()['run']['forward_strategy'] == 'line_v2'
+    n._lookup_pose = lambda *, frame: (NS(x=0., y=0., yaw=0.), clock[0] - .5)
+    r.tick()
+    assert velocities[-1].linear.x == velocities[-1].angular.z == 0.
 
 
 def test_idle_observation_projection_and_optical_normal_angle(runtime):
@@ -241,6 +259,60 @@ def test_unstable_entry_is_rejected_before_any_motion(runtime):
     assert 'ENTRY_UNSTABLE' in codes
 
 
+def test_manual_near_override_keeps_entry_and_obstacle_checks(runtime):
+    r, n, _, velocities, _, clock, _, _ = runtime
+    config = {**DEFAULTS, 'target_distance': .127, 'final_zone': .10}
+    r.settings.save(config, 'near-config')
+    r.child, r.child_config = NS(poll=lambda: None), config
+    prime(r, clock)
+    assert r.evaluate()['code'] == 'TARGET_NEAR_UNVALIDATED'
+    start(r)
+    assert r.run is None and not velocities
+    n.last_scan.ranges = [.2]
+    start(r, allow_uncalibrated_near=True)
+    assert r.run is None and not velocities
+    n.last_scan.ranges = [2.]
+    start(r, allow_uncalibrated_near=True)
+    assert r.run is not None and r._record['manual_near_override']
+    assert velocities[-1].linear.x == 0
+    r.tick()
+    assert velocities[-1].linear.x > 0
+    r.cancel()
+    start(r)
+    assert r.run is None
+
+
+@pytest.mark.parametrize('target_gap, obstacle, blocker', [
+    (0., False, None),
+    (0., True, 'OBSTACLE'),
+    (.04, False, 'CALIBRATION_REQUIRED'),
+])
+def test_mission_bound_near_distance_preserves_required_entry_gates(
+        runtime, target_gap, obstacle, blocker):
+    r, n, _, velocities, _, clock, *_ = runtime
+    config = {**DEFAULTS, 'target_distance': .14, 'target_gap': target_gap, 'final_zone': .10}
+    context = dict(config=config, target_z=.14, mission_id='task-n2', node_id='n2')
+    r.set_mission_context(context)
+    prime(r, clock)
+    n.last_scan_mono = clock[0]
+    if obstacle:
+        n.last_scan.ranges = [.2]
+    evaluation = r.evaluate()
+    if blocker is not None:
+        assert blocker in {item['code'] for item in evaluation['blockers']}
+        started, _ = r.start_for_mission(context)
+        assert not started and not velocities
+        return
+    assert evaluation['can_start']
+    assert 'MISSION_NEAR_DIRECT_DISTANCE' in {item['code'] for item in evaluation['warnings']}
+    started, _ = r.start_for_mission(context)
+    assert started and r.run.config['target_distance'] == .14
+    assert velocities[-1].linear.x == 0.
+    r.tick()
+    assert r.run.last['phase'] == 'approaching'
+    assert velocities[-1].linear.x > 0.
+
+
 def test_start_tick_config_busy_stop_and_result_retention(runtime):
     r, n, _, velocities, stops, clock, _, _ = runtime
     r.child, r.child_config = NS(poll=lambda: None), dict(DEFAULTS)
@@ -293,6 +365,31 @@ def test_late_sensor_loss_stops_the_moving_run(runtime):
     r.tick()
     assert velocities[-1].linear.x == 0
     assert stops[-1]['reason_code'] == 'CAMERA_NOT_READY'
+
+
+def test_lidar_obstacle_stops_manual_approach_after_orientation_jump(runtime):
+    r, n, _, velocities, stops, clock, *_ = runtime
+    r.child, r.child_config = NS(poll=lambda: None), dict(DEFAULTS)
+    prime(r, clock)
+    start(r)
+    r.tick()
+    assert velocities[-1].linear.x > 0.
+
+    clock[0] += .05
+    n.last_scan_mono = clock[0]
+    n._odom_vx, n._odom_wz, n._odom_mono = .02, 0., clock[0]
+    r.observe(marker(stamp=clock[0] - .01, distance=.799))
+    r.sample['yaw_deg'] = 4.3
+    r.tick()
+    assert r.run.last_stamp == r.sample['stamp']
+    assert velocities[-1].linear.x > 0.
+
+    clock[0] += .05
+    n.last_scan.ranges = [.2]
+    n.last_scan_mono = clock[0]
+    r.tick()
+    assert velocities[-1].linear.x == velocities[-1].angular.z == 0.
+    assert stops[-1]['reason_code'] == 'OBSTACLE'
 
 
 def test_freeze_timeout_rejects_run(runtime):
@@ -451,6 +548,7 @@ def test_detector_launch_uses_saved_size_and_real_camera_frame(
     assert '/aruco_single/marker' not in remaps
     assert 'marker_size:=0.15' in argv
     assert 'marker_id:=582' in argv
+    assert 'detection_mode:=DM_FAST' in argv
     assert 'camera_frame:=camera_optical' in argv
     assert 'reference_frame:=camera_optical' in argv
     assert kwargs.get('shell', False) is False
@@ -599,3 +697,26 @@ def test_candidate_planner_does_not_compete_with_mission_control(runtime, monkey
     r.observe(marker(stamp=clock[0] - .01))
     r._update_shadow(r.observation(), clock[0], (.02, 0.))
     assert bool(calls) is (not mission)
+
+
+def test_debug_dock_uses_pinned_profile_and_rejects_stale_graph(runtime):
+    r, node, _, velocities, _, _, _, _ = runtime
+    dock = NS(profile_id='dock-a-r1', profile_revision=1, forward_strategy='line_v2')
+    graph = NS(nodes=[NS(id='dock-a', kind='dock', docking=dock)], graph_revision=2)
+    profile = {'node_id': 'dock-a', 'revision': 1, 'source_hash': 'bound',
+               'params': {**DEFAULTS, 'marker_id': 583, 'v2_return_speed': .07},
+               'target_z': .23}
+    node.site_store = NS(active_map=lambda: {'id': 'active', 'revision': 1},
+                         get_graph=lambda *_: graph,
+                         get_dock_profile=lambda *_: profile)
+    r.command('docking_select', json.dumps({'dock_id': 'dock-a', 'request_id': 'selection'}))
+    assert r.operation['state'] == 'applied'
+    assert r._settings_view()['config']['marker_id'] == 583
+    assert r._settings_view()['config']['v2_return_speed'] == .07
+    assert r.geometry_info()['target_z'] == .23
+    graph.graph_revision += 1
+    r.command('docking_start', {'dock_id': 'dock-a', 'revision': 1,
+                                'confirm_motion': True, 'strategy': 'line_v2'})
+    assert r.operation['state'] == 'rejected'
+    assert r.result['code'] == 'STALE_CONFIG'
+    assert not velocities

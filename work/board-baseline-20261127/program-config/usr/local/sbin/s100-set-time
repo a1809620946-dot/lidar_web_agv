@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+epoch="${1:-}"
+if [[ ! "$epoch" =~ ^[0-9]{10}$ ]]; then
+  printf '%s\n' 'invalid epoch' >&2
+  exit 2
+fi
+if (( epoch < 1700000000 || epoch > 4102444800 )); then
+  printf '%s\n' 'epoch outside accepted range' >&2
+  exit 2
+fi
+
+current=$(date +%s)
+delta=$((epoch - current))
+absolute_delta=${delta#-}
+mode=within-tolerance
+if (( absolute_delta > 2 )); then
+  systemctl stop chrony.service
+  date -u -s "@$epoch" >/dev/null
+  systemctl start chrony.service
+  mode=stepped
+fi
+hwclock --systohc --utc
+
+install -d -m 0755 /var/lib/s100-time-sync
+printf '%s\n' "$epoch" >/var/lib/s100-time-sync/last-sync-epoch
+date -Ins >/var/lib/s100-time-sync/last-sync-local
+logger -t s100-time-sync "clock updated from paired PC"
+printf 'mode=%s delta=%ss board_time=%s rtc_time=%s\n' \
+  "$mode" "$delta" "$(date -Ins)" "$(hwclock --show)"

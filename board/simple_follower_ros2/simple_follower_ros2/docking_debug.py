@@ -32,7 +32,9 @@ from typing import NamedTuple
 from simple_follower_ros2 import docking_geometry as geometry
 from simple_follower_ros2 import docking_legacy_servo
 from simple_follower_ros2 import docking_pose_control
-from simple_follower_ros2.navigation_controller import SegmentConfig, track_segment
+from simple_follower_ros2.navigation_controller import (
+    FAIL_BEHIND, FAIL_CORRIDOR, FAIL_INVALID, FAIL_PAST_GOAL, SegmentConfig, track_segment,
+)
 from simple_follower_ros2.path_guidance import GuidanceParams
 
 
@@ -45,6 +47,7 @@ ORIENTATION_HOLD_SECONDS = .20
 ORIENTATION_HOLD_COOLDOWN = .30
 ORIENTATION_HOLD_MAX_JUMP_DEG = 6.
 ORIENTATION_HOLD_MAX_POSITION_SHIFT = .01
+LINE_REACQUIRE_WINDOW_S = .6
 STOPPED_RANGE_WINDOW = 5
 STOPPED_RANGE_JITTER = .001
 APPROACH_DECELERATION_ZONE = .10
@@ -60,7 +63,27 @@ FORWARD_STRATEGY = docking_legacy_servo.POLICY
 LINE_STRATEGY = 'line_v2'
 LINE_MAX_ENTRY_OFFSET = .05
 LINE_MAX_ENTRY_ANGLE = math.radians(10.)
+LINE_CORRIDOR_M = .05
+LINE_OVERRUN_M = .03
 LINE_BRAKE = GuidanceParams()
+
+
+def line_entry_metrics(sample, config):
+    """The two checks for creating a V2 approach line from this observation."""
+    lateral = sample['lateral'] - config['target_lateral']
+    remaining = sample['distance'] - config['target_distance']
+    correction = math.atan2(-lateral, remaining)
+    return {
+        'lateral_error_m': lateral, 'lateral_limit_m': LINE_MAX_ENTRY_OFFSET,
+        'correction_rad': correction, 'correction_limit_rad': LINE_MAX_ENTRY_ANGLE,
+        'lateral_exceeded': abs(lateral) > LINE_MAX_ENTRY_OFFSET,
+        'correction_exceeded': abs(correction) > LINE_MAX_ENTRY_ANGLE,
+    }
+
+
+def _line_limit_detail(label, measured, limit, scale, unit):
+    return (f'{label} {abs(measured) * scale:.2f} {unit}'
+            f'（上限 {limit * scale:.2f} {unit}）')
 
 #: Plan 112 S2+S3 (plan 111 section 3.5 / H03): a planning failure before the
 #: target distance band first stops the chassis and re-evaluates while stopped
@@ -112,7 +135,7 @@ FIELDS = {
         0., -15., 15., .5, '相机轴线相对车体右偏', 'marker', '°'),
 
     'entry_max_range': FieldSpec(
-        1.00, .20, 1.00, .01, '最远启动距离 ρ（相机→标签）', 'entry', 'm'),
+        1.00, .20, 1.20, .01, '最远启动距离 ρ（相机→标签）', 'entry', 'm'),
     'entry_max_lateral': FieldSpec(
         .20, .02, .30, .005, '最大入口横向偏差', 'entry', 'm'),
     'entry_max_yaw_deg': FieldSpec(
@@ -751,6 +774,7 @@ class DockingRun:
         self.control = {}
         self._quality_reference = None
         self._quality_pending = None
+        self._line_reacquire_samples = deque(maxlen=64)
         self._quality_count = 0
         self._quality_hold = None
         self._quality_hold_count = 0
@@ -874,11 +898,36 @@ class DockingRun:
             all(isinstance(motion.get(k), (int, float)) and math.isfinite(motion[k])
                 for k in ('vx', 'wz', 'age')) and 0 <= motion['age'] <= .1
             and abs(motion['vx']) <= .001 and abs(motion['wz']) <= .003))
-        if pending['frames'] >= 3 and now-pending['since'] >= .2 and stationary:
+        stable = pending['frames'] >= 3 and now-pending['since'] >= .2 and stationary
+        if (not check_orientation and self.strategy == LINE_STRATEGY
+                and sample['distance'] > self.config['target_distance'] + self.config['v2_near_distance']
+                and ref[0]['distance'] > self.config['target_distance'] + self.config['v2_near_distance']):
+            stable = self._line_position_reacquired(sample, now, motion)
+        else:
+            self._line_reacquire_samples.clear()
+        if stable:
             self._quality_reference = (dict(sample), now)
             self._quality_pending = None
+            self._line_reacquire_samples.clear()
             return 'accepted'
         return 'orientation_jump_wait' if check_orientation else 'position_jump_wait'
+
+    def _line_position_reacquired(self, sample, now, motion):
+        """Confirm fresh far-range samples while stopped, ignoring outliers."""
+        samples = self._line_reacquire_samples
+        if self._stationary_feedback(motion) is not True:
+            samples.clear()
+            return False
+        while samples and now - samples[0][0] > LINE_REACQUIRE_WINDOW_S:
+            samples.popleft()
+        if samples and sample['stamp'] <= samples[-1][1]['stamp']:
+            return False
+        samples.append((now, sample))
+        matching = [at for at, candidate in samples
+                    if math.hypot(sample['lateral'] - candidate['lateral'],
+                                  sample['distance'] - candidate['distance'])
+                    <= ORIENTATION_HOLD_MAX_POSITION_SHIFT]
+        return len(matching) >= 3 and now - matching[0] >= .2
 
     @staticmethod
     def _stationary_feedback(motion):
@@ -1094,9 +1143,18 @@ class DockingRun:
         lateral = sample['lateral'] - c['target_lateral']
         if self._line_segment is None:
             x, y, yaw = pose
-            correction = math.atan2(-lateral, remaining)
-            if abs(lateral) > LINE_MAX_ENTRY_OFFSET or abs(correction) > LINE_MAX_ENTRY_ANGLE:
-                self.control['line_reason'] = 'entry_alignment'
+            entry = line_entry_metrics(sample, c)
+            correction = entry['correction_rad']
+            if entry['lateral_exceeded'] or entry['correction_exceeded']:
+                exceeded = []
+                if entry['lateral_exceeded']:
+                    exceeded.append(_line_limit_detail(
+                        '横向偏差', lateral, entry['lateral_limit_m'], 100., 'cm'))
+                if entry['correction_exceeded']:
+                    exceeded.append(_line_limit_detail(
+                        '进站修正角', correction, entry['correction_limit_rad'], 180. / math.pi, '°'))
+                self.control.update(line_reason='entry_alignment', line_entry=entry,
+                                    line_detail='，'.join(exceeded))
                 return 'outside_entry', 0., 0.
             heading = yaw + correction
             length = math.hypot(remaining, lateral)
@@ -1121,15 +1179,25 @@ class DockingRun:
         segment = track_segment(pose, start, end, SegmentConfig(
             lookahead_m=.18, max_linear_m_s=speed,
             max_angular_rad_s=c['max_angular'], approach_radius_m=0.,
-            corridor_m=.05))
+            corridor_m=LINE_CORRIDOR_M))
         self.control.update(
             line_cross_m=segment.cross_track_m,
             line_heading_error_deg=math.degrees(segment.heading_error_rad),
             line_remaining_m=length-segment.along_m, visual_remaining_m=remaining,
             line_speed_limit_m_s=speed,
             line_phase='near' if remaining <= near_distance else 'far')
-        if segment.failed or segment.along_m > length + .03:
-            self.control['line_reason'] = segment.reason or 'past_expected_stop'
+        if segment.failed or segment.along_m > length + LINE_OVERRUN_M:
+            reason = segment.reason or 'past_expected_stop'
+            if reason == FAIL_CORRIDOR:
+                detail = _line_limit_detail(
+                    '偏离进站直线', segment.cross_track_m, LINE_CORRIDOR_M, 100., 'cm')
+            elif reason == 'past_expected_stop':
+                detail = _line_limit_detail(
+                    '超过预计停点', segment.along_m - length, LINE_OVERRUN_M, 100., 'cm')
+            else:
+                detail = {FAIL_INVALID: '进站位姿或直线无效', FAIL_PAST_GOAL: '已越过跟踪线段',
+                          FAIL_BEHIND: '跟踪点位于车身后方'}.get(reason, reason)
+            self.control.update(line_reason=reason, line_detail=detail)
             return 'outside_entry', 0., 0.
         # Near the dock, add a bounded visual trim to the odometry heading.
         trim = (1. - min(1., remaining / near_distance)) * (
@@ -1308,7 +1376,7 @@ class DockingRun:
         self._reset_stability()
         if result in ('too_close', 'alignment_required', 'outside_entry'):
             if line_mode and self.control.get('line_reason'):
-                self._set(result, '直线进站偏差超限，请重新对准码头')
+                self._set(result, f'直线进站中止，{self.control["line_detail"]}')
                 return result, 0., 0.
             self._set(result, '')
             return result, 0., 0.

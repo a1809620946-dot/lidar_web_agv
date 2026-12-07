@@ -173,6 +173,14 @@
             <label>Y<input id="wbNodeY" type="number" step="0.01" required></label>
             <label>终点朝向 yaw<input id="wbNodeYaw" type="number" step="0.01"></label>
             <div id="wbDockFields" class="dock-fields" hidden>
+              <label>站台 PLC IP
+                <input id="wbDockPlcIp" type="text" autocomplete="off"
+                       placeholder="输入站台 IPv4 地址">
+              </label>
+              <div class="button-row">
+                <button class="compact-button" id="wbDockPlcBind" type="button">保存 PLC 绑定</button>
+              </div>
+              <p id="wbDockPlcStatus" class="hint"></p>
               <label>绑定时使用的正式精停策略
                 <select id="wbDockForwardStrategy">
                   <option value="legacy_lateral_servo_20261112">原精停</option>
@@ -273,10 +281,11 @@
           </select></label>
           <label>执行配置<select id="wbExecutionProfile">
             <option value="nav_line_stop_v2">路径引导与正向停车 V2</option>
+            <option value="nav_line_stop_v25">路径引导与正向停车 V2.5</option>
             <option value="legacy_v1">旧模式：仅按原条件到达（未按本版验收）</option>
           </select></label>
           <button class="compact-button primary" id="wbPlanRoute" type="button">预览路线</button>
-          <button class="compact-button" id="wbCreateMission" type="button">创建并启动</button>
+          <button class="compact-button" id="wbCreateMission" type="button">创建并启动普通任务</button>
           <button class="compact-button" id="wbCancelMission" type="button">取消当前任务</button>
         </div>
         <div class="custom-route">
@@ -292,6 +301,16 @@
         <p id="wbArrivalState" class="hint" hidden></p>
         <p id="wbMissionGate" class="hint error" hidden></p>
         <p id="wbDockMissionHint" class="hint" hidden></p>
+        <div class="custom-route">
+          <div class="button-row">
+            <button class="compact-button primary" id="wbStartPlcMission" type="button" disabled>启动 PLC 联动流程</button>
+            <button class="compact-button" id="wbPlcCancel" type="button" hidden>取消 PLC 联动</button>
+            <button class="compact-button" id="wbPlcConfirmStop" type="button" hidden>确认站台已停止</button>
+          </div>
+          <p id="wbPlcStatus" class="hint" aria-live="polite"></p>
+          <p id="wbPlcJob" class="hint" aria-live="polite" hidden></p>
+          <p id="wbPlcHint" class="hint"></p>
+        </div>
         <pre id="wbPlan" class="plan-output">选择起点和终点后预览。</pre>
       </div>
       <div class="workbench-card">
@@ -342,6 +361,7 @@
     profile: null,
     graph: null,
     orderedNodes: [],
+    orderedDockStops: [],
     map: null,
     maps: [],
     image: null,
@@ -411,6 +431,22 @@
   let dragState = null;
   let connectDrag = null;
   let drawQueued = false;
+  let plcLink = null;
+  let plcRefreshing = false;
+  let missionSubmitting = false;
+  let savedNodeIds = new WeakMap();
+  let plcBinding = false;
+  const PLC_WAITING = ["WAITING_ARRIVAL", "WAITING_STATION"];
+  const PLC_HANDOFF = ["STARTING_AGV", "PLC_START_ACKED", "TRANSFERRING", "RETURNING", "STOPPING"];
+  const PLC_PHASE_LABELS = {
+    QUEUEING: "创建任务", WAITING_ARRIVAL: "等待到站",
+    WAITING_STATION: "到站停稳，等待站台", STARTING_AGV: "PLC 启动送料",
+    PLC_START_ACKED: "40002 写入已应答",
+    AWAITING_LOAD: "车载带已停，等待写入 40003",
+    TRANSFERRING: "站台送料", RETURNING: "倒车返航", STOPPING: "站台停止",
+    AWAITING_RESET: "回码头停稳，等待寄存器清零", COMPLETED: "联动完成",
+    CANCELED: "联动取消", FAILED: "联动失败", STOP_UNCONFIRMED: "停机待确认",
+  };
 
   const el = (id) => document.getElementById(id);
 
@@ -450,7 +486,10 @@
         refreshProfiles();
         updateMappingPanel();
         if (state.mapping.loaded) renderLiveMap();
-      } else if (tab === "missions") refreshMissions();
+      } else if (tab === "missions") {
+        refreshMissions();
+        refreshPlcLink();
+      }
       else if (tab === "diagnostics") refreshDiagnostics();
     }
     syncVisualSubscription();
@@ -509,11 +548,39 @@
   // before the operator hits a controller-side TF error.
   function updateMissionGate() {
     const button = el("wbCreateMission");
+    const plcButton = el("wbStartPlcMission");
     const hint = el("wbMissionGate");
     if (!button || !hint) return;
     const status = state.status || {};
     const blocked = Boolean(status.pose_required) && !status.pose_confirmed;
-    button.disabled = blocked || !state.active;
+    const plcBusy = ["QUEUEING", ...PLC_WAITING, ...PLC_HANDOFF, "AWAITING_LOAD", "STOP_UNCONFIRMED", "AWAITING_RESET"]
+      .includes(plcLink?.job?.phase);
+    const vehicleLocked = plcLink?.vehicle_locked ?? plcBusy;
+    button.disabled = blocked || !state.active || missionSubmitting || vehicleLocked;
+    const indices = selectedDockIndices();
+    const custom = el("wbCustomRoute").checked;
+    const singleFinal = !custom
+      || (indices.length === 1 && indices[0] === state.orderedNodes.length - 1);
+    const { pickup, dropoff } = plcDockBindings();
+    const routeGoal = goalDockNode();
+    const plcGoal = custom ? routeGoal : pickup || routeGoal;
+    const plcHint = el("wbPlcHint");
+    if (plcHint) {
+      plcHint.textContent = pickup
+        ? `取货站 ${pickup.id}${dropoff ? ` → 放货站 ${dropoff.id}` : ""}。点击后核对路线并确认发车。`
+        : "请选择取货码头作为终点，或在拓扑中绑定首站 PLC。";
+    }
+    const role = window.S100_AUTH?.role || "admin";
+    const plcBlock = !["admin", "operator"].includes(role) ? "当前账号只有只读权限"
+      : plcGoal?.kind !== "dock" || plcGoal.id === dropoff?.id ? "请选择 PLC 取货码头"
+        : custom && pickup && routeGoal?.id !== pickup.id ? `自定义路线终点请选择取货站 ${pickup.id}`
+        : !singleFinal ? "自定义路线只需勾选最后一个节点作为首站码头"
+        : !plcLink?.online ? "请启动 PC 中转"
+        : !plcLink?.station?.plc_online ? "站台 PLC 未连接"
+        : plcLink.sensor_cycle_supported !== true ? "板卡尚未启用 PLC 联动流程"
+        : plcBusy ? "上一笔 PLC 联动尚未结束" : "";
+    plcButton.disabled = button.disabled || Boolean(plcBlock);
+    plcButton.title = plcBlock;
     const text = !state.active
       ? "没有活动地图：先在「建图与地图」激活一张图。"
       : (blocked
@@ -2147,10 +2214,16 @@
     context.restore();
   }
 
+  function useSavedGraph(graph) {
+    state.graph = graph;
+    savedNodeIds = new WeakMap(graph.nodes.filter((node) => node.kind === "dock")
+      .map((node) => [node, node.id]));
+  }
+
   async function loadGraph() {
     try {
       const payload = await api("/api/v1/graph");
-      state.graph = payload.graph;
+      useSavedGraph(payload.graph);
       box.undo = null;
       addGuide = null;
       clearBoxSelection();
@@ -2467,6 +2540,7 @@
   // expands it, so a preview and the queued task cannot disagree.
   const PROFILE_LABELS = {
     nav_line_stop_v2: "路径引导与正向停车 V2",
+    nav_line_stop_v25: "路径引导与正向停车 V2.5",
     legacy_v1: "旧模式：仅按原条件到达（未按本版验收）",
     incoming_heading_v1: "旧版按驶入方向停车 V1（兼容，未按本版验收）",
   };
@@ -2486,11 +2560,25 @@
       if (select.selectedIndex < 0) select.value = "";
       select.addEventListener("change", () => {
         state.orderedNodes[index] = select.value;
-        orderedRouteChanged(false);
+        state.orderedDockStops[index] = false;
+        orderedRouteChanged();
       });
       const label = document.createElement("span");
       label.textContent = position;
       row.append(label, select);
+      const dock = state.graph?.nodes.find(node => node.id === nodeId && node.kind === "dock");
+      if (index > 0 && dock) {
+        const choice = document.createElement("label");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = Boolean(state.orderedDockStops[index]);
+        check.addEventListener("change", () => {
+          state.orderedDockStops[index] = check.checked;
+          orderedRouteChanged(false);
+        });
+        choice.append(check, " 精准停靠");
+        row.append(choice);
+      }
       for (const [title, text, offset] of [["上移", "↑", -1], ["下移", "↓", 1], ["移除", "×", 0]]) {
         const button = document.createElement("button");
         button.className = "compact-button";
@@ -2504,7 +2592,14 @@
           if (offset) {
             [state.orderedNodes[index], state.orderedNodes[next]] =
               [state.orderedNodes[next], state.orderedNodes[index]];
-          } else state.orderedNodes.splice(index, 1);
+            [state.orderedDockStops[index], state.orderedDockStops[next]] =
+              [state.orderedDockStops[next], state.orderedDockStops[index]];
+            state.orderedDockStops[0] = false;
+          } else {
+            state.orderedNodes.splice(index, 1);
+            state.orderedDockStops.splice(index, 1);
+            state.orderedDockStops[0] = false;
+          }
           orderedRouteChanged();
         });
         row.append(button);
@@ -2520,16 +2615,23 @@
     refreshReadiness();
   }
 
-  function missionRequest() {
-    const kind = el("wbMissionKind")?.value || "NAV_ONLY";
+  function missionRequest(linked = false) {
+    const kind = linked ? "NAV_DOCK" : el("wbMissionKind")?.value || "NAV_ONLY";
     const ordered = el("wbCustomRoute").checked ? [...state.orderedNodes] : null;
+    const pickup = linked ? plcDockBindings().pickup : null;
     return {
       start_node: ordered ? ordered[0] : el("wbStartNode").value,
-      goal_node: ordered ? ordered.at(-1) : el("wbGoalNode").value,
+      goal_node: ordered ? ordered.at(-1) : (pickup?.id || el("wbGoalNode").value),
       kind,
       execution_profile: el("wbExecutionProfile")?.value || "legacy_v1",
-      ...(ordered ? { ordered_node_ids: ordered } : {}),
+      ...(ordered ? { ordered_node_ids: ordered, dock_stop_indices: selectedDockIndices() } : {}),
+      ...(linked ? { plc_link: { seconds: 15, sensor_cycle: true } } : {}),
     };
+  }
+
+  function selectedDockIndices() {
+    return state.orderedNodes.flatMap((id, index) => index > 0 && state.orderedDockStops[index]
+      && state.graph?.nodes.some(node => node.id === id && node.kind === "dock") ? [index] : []);
   }
 
   function goalDockNode() {
@@ -2537,34 +2639,41 @@
     return (state.graph?.nodes || []).find((node) => node.id === id) || null;
   }
 
-  // Only a dock endpoint offers NAV_DOCK.  This is a UI gate on top of the
-  // server rule, never a replacement: the server still refuses a mismatched
-  // kind with a specific error code.
+  function plcDockBindings() {
+    const docks = (state.graph?.nodes || []).filter(node => node.enabled && node.kind === "dock");
+    return {
+      pickup: docks.find(node => dockConfigOf(node)?.plc_ip === "192.168.10.10"),
+      dropoff: docks.find(node => dockConfigOf(node)?.plc_ip === "192.168.10.20"),
+    };
+  }
+
   function updateMissionKindGate() {
     const select = el("wbMissionKind");
     if (!select) return;
+    const custom = el("wbCustomRoute").checked;
     const goal = goalDockNode();
-    const isDock = Boolean(goal && goal.kind === "dock");
+    const stops = custom ? selectedDockIndices().map(index =>
+      state.graph.nodes.find(node => node.id === state.orderedNodes[index]))
+      : goal?.kind === "dock" ? [goal] : [];
+    select.disabled = custom;
     const option = select.querySelector('option[value="NAV_DOCK"]');
-    if (option) option.disabled = !isDock;
-    if (!isDock && select.value === "NAV_DOCK") select.value = "NAV_ONLY";
+    if (option) option.disabled = !stops.length;
+    if (custom || !stops.length) select.value = stops.length ? "NAV_DOCK" : "NAV_ONLY";
+    renderPlcLink();
     const hint = el("wbDockMissionHint");
     if (!hint) return;
-    if (!isDock) {
-      hint.hidden = true;
+    if (!stops.length) {
+      hint.hidden = !custom;
+      hint.classList.remove("error");
+      if (custom) hint.textContent = "勾选路线中码头的「精准停靠」，可在同一任务中逐站停靠。";
       return;
     }
-    const dock = goal.docking || null;
-    const missing = [];
-    if (!dock || !dock.profile_id) missing.push("未绑定精停配置");
-    if (!dock || dock.handover_yaw === null
-        || dock.handover_yaw === undefined) missing.push("未示教交接朝向");
+    const ready = node => node.docking?.profile_id && node.docking?.handover_yaw != null;
     hint.hidden = false;
-    hint.classList.toggle("error", missing.length > 0);
-    hint.textContent = missing.length
-      ? `码头 ${goal.id}：${missing.join("、")}；NAV_DOCK 预览会被拒绝`
-      : `码头 ${goal.id}：已绑定 ${dock.profile_id} rev${dock.profile_revision}，`
-        + "可预览并创建 NAV_DOCK";
+    hint.classList.toggle("error", stops.some(node => !ready(node)));
+    hint.textContent = stops.map(node => ready(node)
+      ? `${node.id}：${node.docking.profile_id} rev${node.docking.profile_revision}`
+      : `${node.id}：请绑定精停配置并示教交接朝向`).join(" → ");
   }
 
   function lineStopCapability() {
@@ -2599,20 +2708,19 @@
     const capability = lineStopCapability();
     const ready = Boolean(capability?.ready);
     const testOnly = Boolean(capability?.test_only_evidence);
-    const newOption = select.querySelector('option[value="nav_line_stop_v2"]');
-    if (newOption) {
-      newOption.disabled = !ready;
-      newOption.textContent = ready
-        ? PROFILE_LABELS.nav_line_stop_v2 + (testOnly ? "（测试配置）" : "")
-        : `${PROFILE_LABELS.nav_line_stop_v2}（未就绪）`;
+    for (const profile of ["nav_line_stop_v2", "nav_line_stop_v25"]) {
+      const option = select.querySelector(`option[value="${profile}"]`);
+      option.disabled = !ready;
+      option.textContent = PROFILE_LABELS[profile]
+        + (!ready ? "（未就绪）" : testOnly ? "（测试配置）" : "");
     }
     if (!state.profileTouched) {
       // Only the *initial* default follows readiness; afterwards the operator
       // owns the choice.
       select.value = (ready && capability?.activated)
-        ? "nav_line_stop_v2" : "legacy_v1";
+        ? (state.readiness?.default_profile || "nav_line_stop_v25") : "legacy_v1";
     }
-    const selectedV2 = select.value === "nav_line_stop_v2";
+    const selectedV2 = ["nav_line_stop_v2", "nav_line_stop_v25"].includes(select.value);
     const site = capability?.site;
     const why = selectedV2 && ready
       ? `${testOnly ? "测试配置，尚未完成现场实测验收。" : ""}`
@@ -2623,7 +2731,7 @@
     hint.hidden = !why;
     const gate = el("wbMissionGate");
     if (gate) {
-      const blocked = select.value === "nav_line_stop_v2" && !ready;
+      const blocked = selectedV2 && !ready;
       gate.hidden = !blocked;
       if (blocked) {
         gate.textContent = "新版未就绪，不能开始：请先完成现场实测与激活，"
@@ -3114,11 +3222,23 @@
       ? node.docking : null;
   }
 
+  function syncDockPlcFields(node) {
+    const savedDock = node.kind === "dock" && savedNodeIds.get(node) === node.id;
+    const ip = dockConfigOf(node)?.plc_ip;
+    el("wbDockPlcIp").value = ip || "";
+    el("wbDockPlcIp").disabled = !savedDock || plcBinding;
+    el("wbDockPlcBind").disabled = !savedDock || plcBinding;
+    el("wbDockPlcStatus").textContent = savedDock
+      ? (ip ? `已绑定 ${ip}。留空并保存可解除绑定。` : "未绑定。保存后可在 Bridge 查看。")
+      : "请先将此节点保存为码头。每张地图最多配置两个码头。";
+  }
+
   function syncDockFields(node) {
     const dock = dockConfigOf(node);
     const isDock = el("wbNodeKind").value === "dock";
     el("wbDockFields").hidden = !isDock;
     if (!isDock) return;
+    syncDockPlcFields(node);
     const binding = el("wbDockBinding");
     el("wbDockForwardStrategy").value = dock?.forward_strategy || "legacy_lateral_servo_20261112";
     if (dock && dock.profile_id) {
@@ -3189,6 +3309,7 @@
     return {
       profile_id: existing.profile_id || null,
       profile_revision: existing.profile_revision || null,
+      ...(existing.plc_ip ? { plc_ip: existing.plc_ip } : {}),
       ...(existing.forward_strategy ? { forward_strategy: existing.forward_strategy } : {}),
       handover_yaw: el("wbDockHandover").value === ""
         ? null : Number(el("wbDockHandover").value),
@@ -3322,6 +3443,61 @@
       `已记录当前朝向 ${Number(pose.yaw).toFixed(3)} rad；应用并保存后生效`);
   });
 
+  el("wbDockPlcIp").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    el("wbDockPlcBind").click();
+  });
+
+  el("wbDockPlcBind").addEventListener("click", async () => {
+    const node = state.selected?.type === "node" && state.selected.node;
+    if (plcBinding || node?.kind !== "dock" || savedNodeIds.get(node) !== node.id) return;
+    const graph = state.graph;
+    const nodeId = node.id;
+    const input = el("wbDockPlcIp");
+    const ip = input.value.trim();
+    plcBinding = true;
+    input.disabled = el("wbDockPlcBind").disabled = true;
+    try {
+      const result = await api(`/api/v1/docks/${encodeURIComponent(nodeId)}/plc-binding`, {
+        method: "PUT",
+        body: {
+          map_id: graph.map_id,
+          map_revision: graph.map_revision,
+          base_graph_revision: graph.graph_revision,
+          plc_ip: ip,
+        },
+      });
+      if (state.graph !== graph) return;
+      graph.graph_revision = result.graph_revision;
+      if (node.kind === "dock") {
+        if (result.plc_ip) {
+          node.docking = { ...dockConfigOf(node), plc_ip: result.plc_ip };
+        } else if (node.docking) {
+          delete node.docking.plc_ip;
+        }
+      }
+      clearPlan("站台 PLC 绑定已更新，请重新预览路线。");
+      updateMissionGate();
+      drawGraph();
+      setMessage(result.plc_ip
+        ? `码头 ${nodeId} 已绑定站台 PLC ${result.plc_ip}`
+        : `码头 ${nodeId} 的站台 PLC 绑定已解除`);
+    } catch (error) {
+      setMessage(error.message, true);
+    } finally {
+      plcBinding = false;
+      const selectedNode = state.selected?.type === "node" && state.selected.node;
+      if (selectedNode && el("wbNodeKind").value === "dock") {
+        const entered = input.value;
+        syncDockPlcFields(selectedNode);
+        if (selectedNode === node && entered.trim() !== (selectedNode.docking?.plc_ip || "")) {
+          input.value = entered;
+        }
+      }
+    }
+  });
+
   el("wbDockBind").addEventListener("click", async () => {
     if (state.selected?.type !== "node") return;
     const node = state.selected.node;
@@ -3347,7 +3523,7 @@
           base_graph_revision: state.graph.graph_revision,
         },
       });
-      state.graph = result.graph;
+      useSavedGraph(result.graph);
       box.undo = null;
       clearBoxSelection();
       const saved = (state.graph.nodes || [])
@@ -3489,7 +3665,7 @@
           },
         },
       });
-      state.graph = saved.graph;
+      useSavedGraph(saved.graph);
       setMessage(`图已保存为 revision ${saved.graph.graph_revision}`);
       await loadGraph();
     } catch (error) {
@@ -3747,6 +3923,10 @@
         }
         lines.push("各点停车朝向（起点只作锚点）：");
         for (const point of result.arrival_points || []) {
+          if (point.stop_role === "pass_through") {
+            lines.push(`  ${point.node_id}: 共线连续通过`);
+            continue;
+          }
           const heading = point.stop_role === "start_anchor"
             ? "不验朝向"
             : `${Number(point.yaw_deg).toFixed(1)}°（${point.yaw_source}）`;
@@ -3777,8 +3957,7 @@
             + ` a=${control.a_brake_min_m_s2} m/s² · ${source}`);
         }
       }
-      if (result.dock) {
-        const dock = result.dock;
+      for (const dock of result.dock_stops || (result.dock ? [result.dock] : [])) {
         lines.push(`码头 ${dock.node_id}: `
           + (dock.ready ? "配置就绪" : "配置未就绪"));
         if (dock.profile) {
@@ -3890,6 +4069,7 @@
     const active = event.target.checked;
     if (active && !state.orderedNodes.length) {
       state.orderedNodes = [el("wbStartNode").value, el("wbGoalNode").value];
+      state.orderedDockStops = [false, el("wbMissionKind").value === "NAV_DOCK"];
     }
     for (const id of ["wbCustomNodes", "wbCustomAdd", "wbCustomCount"]) el(id).hidden = !active;
     for (const id of ["wbStartField", "wbGoalField"]) el(id).hidden = active;
@@ -3898,6 +4078,7 @@
   el("wbCustomAdd").addEventListener("click", () => {
     if (state.orderedNodes.length >= 20) return;
     state.orderedNodes.push("");
+    state.orderedDockStops.push(false);
     orderedRouteChanged();
     el("wbCustomNodes").lastElementChild.querySelector("select").focus();
   });
@@ -3920,34 +4101,66 @@
       });
     });
 
-  el("wbCreateMission").addEventListener("click", async () => {
+  async function startMission(linked) {
+    if (missionSubmitting) return;
+    missionSubmitting = true;
+    updateMissionGate();
     try {
-      const body = missionRequest();
+      const body = missionRequest(linked);
       const kind = body.kind;
       const profile = body.execution_profile;
+      let plan = state.plan;
+      if (linked) {
+        const revision = state.planRevision || 0;
+        plan = await api("/api/v1/routes/plan", { method: "POST", body });
+        if (revision !== (state.planRevision || 0)
+            || JSON.stringify(body) !== JSON.stringify(missionRequest(true))) {
+          setMessage("路线选项已变化，请再次点击「启动 PLC 联动流程」。", true);
+          return;
+        }
+        if (!plan.safe || !plan.preview_route_hash || !plan.preview_dock_hash) {
+          setMessage(plan.errors?.join(" · ") || "PLC 联动路线未通过预览校验", true);
+          return;
+        }
+        const docks = plan.dock_stops || (plan.dock ? [plan.dock] : []);
+        if (docks.length < 1 || docks.some(dock => !dock.ready)) {
+          setMessage("PLC 联动路线中的码头配置未就绪。", true);
+          return;
+        }
+        const { pickup, dropoff } = plcDockBindings();
+        if ((pickup && docks[0]?.node_id !== pickup.id)
+            || (dropoff && docks[1]?.node_id !== dropoff.id)) {
+          setMessage("PLC 联动预览与地图取放货站绑定不一致，请刷新后重试。", true);
+          return;
+        }
+        const route = plan.route.node_ids.join(" → ");
+        const stops = docks.map((dock, index) =>
+          `${index === 0 ? "取货" : "放货"} ${dock.node_id}`).join(" · ");
+        if (!window.confirm(`启动 PLC 联动流程？\n路线 ${route}\n${stops}`)) return;
+      }
       // Plan 50: a V2 task is created only from a previewed route.  Without
       // its hash the server refuses (PREVIEW_STALE), and the operator
       // re-previews instead of queueing something unseen.
-      if (body.ordered_node_ids && (!state.plan?.safe || !state.plan?.preview_route_hash)) {
+      if (body.ordered_node_ids && (!plan?.safe || !plan?.preview_route_hash)) {
         setMessage("请先预览自定义路线并通过静态检查", true);
         return;
       }
-      if (!state.plan?.preview_route_hash && profile === "nav_line_stop_v2") {
+      if (!plan?.preview_route_hash && ["nav_line_stop_v2", "nav_line_stop_v25"].includes(profile)) {
         setMessage("请先预览路线：新版任务必须带预览 hash 才能创建", true);
         return;
       }
-      if (state.plan?.preview_route_hash) {
-        body.preview_route_hash = state.plan.preview_route_hash;
+      if (plan?.preview_route_hash) {
+        body.preview_route_hash = plan.preview_route_hash;
       }
       // Plan 72 P2: the dock half is frozen too; without its hash the server
       // refuses NAV_DOCK, so the operator re-previews instead of queueing a
       // dock record they never saw.
-      if (kind === "NAV_DOCK" && !state.plan?.preview_dock_hash) {
+      if (kind === "NAV_DOCK" && !plan?.preview_dock_hash) {
         setMessage("请先预览路线：码头精停任务必须带预览 hash 才能创建", true);
         return;
       }
-      if (state.plan?.preview_dock_hash) {
-        body.preview_dock_hash = state.plan.preview_dock_hash;
+      if (plan?.preview_dock_hash) {
+        body.preview_dock_hash = plan.preview_dock_hash;
       }
       body.request_id = (globalThis.crypto?.randomUUID?.()
         || `req-${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -3958,7 +4171,7 @@
       const accepted = result.mission?.requested_profile
         || result.mission?.route?.execution_profile || "(旧请求)";
       const label = PROFILE_LABELS[accepted] || accepted;
-      setMessage(`任务已接受: ${result.mission.id}（${kind} · ${label}）`);
+      setMessage(`任务已接受 ${result.mission.id}（${kind} · ${label} · ${linked ? "PLC 联动任务" : "普通任务"}）`);
       if (accepted !== profile) {
         // The server answered with a *different* frozen profile (an idempotent
         // retry of an older task).  Say so instead of pretending it is ours.
@@ -3966,19 +4179,97 @@
           + "请检查任务历史。", true);
       }
       await refreshMissions();
+      if (body.plc_link) {
+        await refreshPlcLink();
+      }
       await refreshReadiness();
     } catch (error) {
       if ((error.code || "") === "PREVIEW_STALE"
           || (error.code || "") === "DOCK_PREVIEW_STALE") {
         // The preview no longer describes the queueable route: drop it so the
         // operator must look at the new one, and keep the chosen profile.
-        state.plan = null;
-        el("wbPlan").textContent = "预览已失效，请重新预览后再创建。";
+        if (!linked) clearPlan("预览已失效，请重新预览后再创建。");
       }
       setMessage(error.message, true);
       await refreshReadiness();
+    } finally {
+      missionSubmitting = false;
+      renderPlcLink();
     }
-  });
+  }
+
+  el("wbCreateMission").addEventListener("click", () => startMission(false));
+  el("wbStartPlcMission").addEventListener("click", () => startMission(true));
+
+  function renderPlcLink() {
+    if (!el("wbStartPlcMission")) return;
+    const station = plcLink?.station;
+    el("wbPlcStatus").textContent = !plcLink?.online
+      ? "PC 中转离线"
+      : (!station.plc_online
+        ? "PC 中转在线，PLC 未连接"
+        : `PLC 40002 = ${station.start ?? "—"}，40003 = ${station.stop ?? "—"}`
+          + (station.sensor ? ` · 驻留信号${station.sensor_ready ? "已到位" : "未到位"}` : ""));
+    const job = plcLink?.job;
+    const waiting = PLC_WAITING.includes(job?.phase);
+    const transferring = PLC_HANDOFF.includes(job?.phase) && job?.phase !== "RETURNING";
+    const operators = ["admin", "operator"].includes(window.S100_AUTH?.role || "admin");
+    el("wbPlcCancel").hidden = !(operators && (waiting || transferring || job?.phase === "AWAITING_LOAD") && !job.cancel);
+    const confirm = el("wbPlcConfirmStop");
+    confirm.hidden = !(operators && job?.phase === "STOP_UNCONFIRMED");
+    confirm.textContent = "确认站台已停止";
+    const detail = el("wbPlcJob");
+    const sensorPhase = {
+      REVERSE_TO_FRONT: "反转接料，等待前置 DI5",
+      FRONT_PAUSE: "DI5 已触发，停带半秒",
+      REVERSE_TO_REAR: "继续反转，等待后置 DI6",
+      LOADED: "后置 DI6 已确认带载",
+      FORWARD_TO_FRONT: "二站卸料，正转至前置 DI5",
+      WAITING_SECOND_STATION_WORK: "已停带，等待二站取料使 DI5 归零",
+      UNLOADED: "二站取料完成，倒车返回",
+    }[plcLink?.sensor_phase];
+    detail.hidden = !job;
+    detail.classList.toggle("error", ["FAILED", "STOP_UNCONFIRMED"].includes(job?.phase));
+    detail.textContent = job ? [
+      job.mission_id, [job.goal, job.second_goal].filter(Boolean).join(" → "),
+      PLC_PHASE_LABELS[job.phase], sensorPhase || job.message,
+    ].filter(Boolean).join(" · ") : "";
+    updateMissionGate();
+  }
+
+  async function refreshPlcLink() {
+    if (plcRefreshing) return;
+    plcRefreshing = true;
+    try {
+      plcLink = await api("/api/v1/plc-link");
+    } catch {
+      if (plcLink) plcLink = { ...plcLink, online: false };
+    } finally {
+      plcRefreshing = false;
+      renderPlcLink();
+    }
+  }
+
+  for (const [id, action] of [
+    ["wbPlcCancel", "cancel"], ["wbPlcConfirmStop", "confirm-stop"],
+  ]) {
+    el(id).addEventListener("click", async () => {
+      if (!plcLink?.job?.mission_id) return;
+      if (action === "confirm-stop") {
+        const message = plcLink.job.phase === "AWAITING_LOAD"
+          ? "已现场确认工件到位、站台传送带停止？" : "已现场确认站台传送带停止？";
+        if (!window.confirm(message)) return;
+      }
+      try {
+        await api(`/api/v1/plc-link/${action}`, {
+          method: "POST", body: { mission_id: plcLink.job.mission_id },
+        });
+      } catch (error) {
+        setMessage(error.message, true);
+      }
+      await refreshPlcLink();
+    });
+  }
 
   el("wbCancelMission").addEventListener("click", async () => {
     if (!state.status?.mission_id) {
@@ -4031,7 +4322,7 @@
     { label: "等标签", phases: ["WAIT_MARKER", "DOCK_GATE_ALIGN"] },
     { label: "精停", phases: ["DOCKING"] },
     { label: "精停停车", phases: ["DOCK_STOP_CONFIRM"] },
-    { label: "传送带执行", phases: ["CONVEYOR_TASK"] },
+    { label: "传送带执行", phases: ["CONVEYOR_TASK", "PLC_HANDOFF", "PLC_UNLOAD"] },
     { label: "倒车返航", phases: ["RETURN_REVERSE"] },
     { label: "返航停车", phases: ["AT_DOCK", "RETURN_STOP_CONFIRM"] },
   ];
@@ -4040,7 +4331,7 @@
     { label: "等标签", phases: ["WAIT_MARKER", "DOCK_GATE_ALIGN"] },
     { label: "精停", phases: ["DOCKING"] },
     { label: "精停停车", phases: ["DOCK_STOP_CONFIRM"] },
-    { label: "传送带执行", phases: ["CONVEYOR_TASK"] },
+    { label: "传送带执行", phases: ["CONVEYOR_TASK", "PLC_HANDOFF", "PLC_UNLOAD"] },
     { label: "视觉倒退", phases: ["VISUAL_RETREAT"] },
     { label: "倒退停车", phases: ["RETREAT_STOP_CONFIRM"] },
     { label: "交接区转向", phases: ["RETURN_TURN"] },
@@ -4063,6 +4354,21 @@
 
   function appendMissionProgress(row, mission) {
     if (mission.kind !== "NAV_DOCK") return;
+    const legs = mission.dock_snapshot?.legs;
+    if (legs?.length) {
+      const stops = legs.filter(leg => leg.dock).map(leg => leg.dock.node_id);
+      const status = document.createElement("p");
+      status.className = "mission-progress-note";
+      const phase = mission.failure_phase || mission.phase;
+      const checkpoint = dockStepIndex(phase, DOCK_VISUAL_MISSION_STEPS);
+      const phaseLabel = { PLC_HANDOFF: "首站取货", PLC_UNLOAD: "二站放货",
+        DOCK_LEG_COMPLETE: "首站交接完成" }[phase]
+        || (checkpoint >= 0 ? DOCK_VISUAL_MISSION_STEPS[checkpoint].label : phase);
+      status.textContent = `精准停靠：${stops.join(" → ")} · `
+        + (mission.state === "SUCCEEDED" ? "整项已完成" : (mission.reason_message || phaseLabel));
+      row.append(status);
+      return;
+    }
     const steps = missionStepList(mission);
     const lastIndex = steps.length - 1;
     const state = String(mission.state || "");
@@ -4087,8 +4393,10 @@
     });
     const note = document.createElement("span");
     note.className = "mission-progress-note";
+    const linked = mission.route?.plc_handoff === true || phase === "PLC_HANDOFF";
     if (complete) {
-      note.textContent = steps === DOCK_VISUAL_MISSION_STEPS
+      note.textContent = linked ? "站台交接完成，车辆已倒车返回码头并停稳"
+        : steps === DOCK_VISUAL_MISSION_STEPS
         ? "整项成功（已回到交接区并停稳）"
         : "整项成功（已回到交接点并停稳）";
     } else if (stopped) {
@@ -4103,7 +4411,8 @@
         ? "精停已达标，仍待传送带执行与视觉倒退；整项未完成"
         : "精停已达标，仍待传送带执行与倒车返航；整项未完成";
     } else if (index === 4) {
-      note.textContent = "正在执行传送带流程；完成且输出停止后才会倒车";
+      note.textContent = linked ? "等待站台 PLC 交接完成后倒车返航"
+        : "正在执行车载传送带配方，输出停止后才会倒车";
     } else if (state === "RUNNING") {
       note.textContent = `当前：${steps[index].label}`;
     }
@@ -4128,6 +4437,12 @@
         // Show the frozen controller/policy of the task itself: after it ends
         // the live status falls back to legacy and cannot answer this.
         const route = mission.route || {};
+        if (route.plc_handoff === true) {
+          const badge = document.createElement("span");
+          badge.className = "mission-plc-badge";
+          badge.textContent = "PLC 联动任务";
+          title.append(" ", badge);
+        }
         const profile = mission.requested_profile
           || route.execution_profile
           || (route.arrival_policy ? route.arrival_policy : null);
@@ -4266,6 +4581,9 @@
   let clockSyncAvailable = false;
   let clockSyncBusy = false;
   let clockHttpsPort = null;
+  let clockEntryPending = location.protocol === "https:"
+    && new URLSearchParams(location.search).get("view") === "clock";
+  const initialTab = clockEntryPending ? "diagnostics" : "mapping";
 
   function updateClockSyncButton() {
     const button = el("wbSyncClock");
@@ -4274,6 +4592,10 @@
     button.disabled = button.hidden || clockSyncBusy || !clockSyncAvailable;
     el("wbClockSyncStatus").hidden = button.hidden;
     button.title = "在车辆空闲且相关服务停止后校时";
+    if (clockEntryPending && !button.disabled && state.tab === "diagnostics") {
+      clockEntryPending = false;
+      button.click();
+    }
   }
 
   function formatClock(epoch) {
@@ -4282,10 +4604,9 @@
 
   async function refreshDiagnostics() {
     try {
-      const [events, diagnostics] = await Promise.all([
-        api("/api/v1/events?limit=50"),
-        api("/api/v1/diagnostics"),
-      ]);
+      const eventsRequest = api("/api/v1/events?limit=50")
+        .catch(error => ({ error }));
+      const diagnostics = await api("/api/v1/diagnostics");
       const resources = diagnostics.resources || {};
       const status = diagnostics.status || {};
       const memory = resources.memory || {};
@@ -4333,7 +4654,12 @@
         }
       }
       el("wbResources").textContent = lines.join("\n");
+      const events = await eventsRequest;
       const list = el("wbEvents");
+      if (events.error) {
+        list.textContent = "事件读取失败：" + events.error.message;
+        return;
+      }
       list.replaceChildren();
       for (const event of events.events || []) {
         const row = document.createElement("article");
@@ -4360,12 +4686,20 @@
       securePage.port = String(clockHttpsPort);
       securePage.searchParams.set("view", "clock");
       securePage.hash = "map";
-      location.assign(securePage.href);
+      const link = document.createElement("a");
+      link.href = securePage.href;
+      link.textContent = "打开 HTTPS 校时页";
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      el("wbClockSyncStatus").replaceChildren(link);
+      window.open(securePage.href, "_blank", "noopener,noreferrer");
       return;
     }
+    const dialog = el("wbClockDialog");
+    if (dialog.open) return;
     el("wbClockPassword").value = "";
     el("wbClockTarget").textContent = `以电脑当前时间校时并写入 RTC。电脑时间 ${formatClock(Date.now() / 1000)}`;
-    el("wbClockDialog").showModal();
+    dialog.showModal();
   });
   el("wbClockCancel").addEventListener("click", () => el("wbClockDialog").close());
   el("wbClockDialog").addEventListener("close", () => { el("wbClockPassword").value = ""; });
@@ -4391,17 +4725,6 @@
       await refreshDiagnostics();
     }
   });
-  if (location.protocol === "https:" && new URLSearchParams(location.search).get("view") === "clock") {
-    const openClockDialog = async () => {
-      if (!window.S100_AUTH?.loaded) return;
-      window.removeEventListener("s100:auth", openClockDialog);
-      setTab("diagnostics");
-      await refreshDiagnostics();
-      el("wbSyncClock").click();
-    };
-    window.addEventListener("s100:auth", openClockDialog);
-    openClockDialog();
-  }
   el("wbLogout").addEventListener("click", async () => {
     try {
       await api("/api/v1/auth/logout", { method: "POST", body: {} });
@@ -4473,10 +4796,16 @@
 
   refreshAll();
   updateAlignControls();
-  setTab("mapping");
+  setTab(initialTab);
   syncMapSocket();
-  el("wbMissionKind")?.addEventListener("change", refreshReadiness);
+  el("wbMissionKind")?.addEventListener("change", () => {
+    renderPlcLink();
+    refreshReadiness();
+  });
   setInterval(refreshAll, 6000);
+  setInterval(() => {
+    if (state.tab === "missions" && document.visibilityState === "visible") refreshPlcLink();
+  }, 1000);
   if (window.S100_AUTH?.loaded) {
     el("wbRole").textContent = window.S100_AUTH.role || "viewer";
   }

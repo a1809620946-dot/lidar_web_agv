@@ -1,21 +1,35 @@
 # RDK X5 IO Control TUI
 
-这是一个直接在 RDK X5 板卡终端运行的键盘 TUI，用于手动控制 `RDKX5_GPIO` 接口板的 8 路数字输出。程序创建 ROS 订阅节点监测底盘，不发布速度，也不会自动启动传送带。
+这是一个在 RDK X5 板卡终端运行的 TUI，用于观察 `RDKX5_GPIO` 接口板的 8 路数字输入，以及手动控制 8 路数字输出。
+
+## IO 电平监视
+
+登录板卡后运行 `sudo /opt/s100/io-debug/s100-io-test`。默认每 100 ms 同时显示 DI0–DI7 和 DO0–DO7 的原始 GPIO 电平与针脚。按 `Q` 退出，加 `--once` 可打印一次读数。
+
+监视模式无需 ROS 或传送带输出锁。DO 读取已有 GPIO 状态，未被 GPIO 驱动接管的通道显示原始 GPIO 采样，取不到数据时显示 `?`。这是主控 GPIO 电平。DO 低电平有效，DB15 端子实际 24 V 电压需用仪表测量。DI0、DI1、DI4、DI7 有主控板上拉，空载也可能读到 1。
+
+## 传送带传感器单次调试
+
+确认车辆静止，再从板卡终端启动。这个模式直接使用 GPIO，需要独占传送带输出。
+
+```bash
+sudo /opt/s100/io-debug/s100-io-test --sensor-demo
+```
+
+前端 DI5 触发后反转 DO6，后端 DI6 触发后停带，等 2 秒后正转 DO7，再次触发前端 DI5 后停带退出。行程每段默认超时 15 秒，可加 `--travel-timeout 秒数`。输入读取失败或按 Ctrl+C 时停带。启动时 DI6 须释放，正转前 DI5 须恢复为 0。加 `--dry-run` 可模拟整个流程。
 
 ## 启动
 
 通过 SSH 登录板卡后运行：
 
 ```bash
-sudo bash -c 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && exec python3 /home/wheeltec/wheeltec_ros2/src/simple_follower_ros2/simple_follower_ros2/io_control_tui.py'
+sudo /opt/s100/io-debug/s100-io-test --outputs
 ```
 
-不写 GPIO 的界面检查（仍需 ROS 话题可见）：
+不写 GPIO 的输出界面检查（仍需 ROS 话题可见）：
 
 ```bash
-source /opt/ros/humble/setup.bash
-source ~/wheeltec_ros2/install/setup.bash
-python3 ~/wheeltec_ros2/src/simple_follower_ros2/simple_follower_ros2/io_control_tui.py --dry-run
+/opt/s100/io-debug/s100-io-test --outputs --dry-run
 ```
 
 ## 按键
@@ -26,7 +40,7 @@ python3 ~/wheeltec_ros2/src/simple_follower_ros2/simple_follower_ros2/io_control
 | `X` | 立即关闭全部输出 |
 | `Q` 或 `Esc` | 关闭全部输出并退出 |
 
-DO4（按键 `5`）为车体向后方向，DO5（按键 `6`）为车体向前方向。切换方向时程序先关闭当前方向，等待 100 ms，再打开新方向；再次按当前方向键会关闭该方向。互锁会拒绝同时开启 DO4 和 DO5，也会拒绝把全部 8 路输出置为 ON。没有“全部开启”操作。
+DO6（按键 `7`）为车体向后方向，DO7（按键 `8`）为车体向前方向。切换方向时程序先关闭当前方向，等待 100 ms，再打开新方向；再次按当前方向键会关闭该方向。互锁会拒绝同时开启 DO6 和 DO7，也会拒绝把全部 8 路输出置为 ON。没有“全部开启”操作。
 
 程序启动时会把 8 路输出初始化为 OFF；退出或收到 Ctrl+C 时也会尝试全部关闭。接口板是低电平有效：GPIO LOW 对应 DB15 DO 输出 +24V，GPIO HIGH 对应关闭。屏幕显示 ON 表示该路正在输出 +24V。
 
@@ -53,10 +67,10 @@ TUI 同时订阅 `/odom` 和 `/cmd_vel`：
 | `2` | DO1 | X2 | 4 | 19 | D6 |
 | `3` | DO2 | X2 | 6 | 21 | D7 |
 | `4` | DO3 | X2 | 8 | 23 | D8 |
-| `5` | DO4 | X1 | 2 | 35 | D1 | 车体向后 |
-| `6` | DO5 | X1 | 4 | 37 | D2 | 车体向前 |
-| `7` | DO6 | X1 | 6 | 40 | D3 |
-| `8` | DO7 | X1 | 8 | 38 | D4 |
+| `5` | DO4 | X1 | 2 | 35 | D1 | 绿灯 |
+| `6` | DO5 | X1 | 4 | 37 | D2 | 红灯 |
+| `7` | DO6 | X1 | 6 | 40 | D3 | 车体向后 |
+| `8` | DO7 | X1 | 8 | 38 | D4 | 车体向前 |
 
 ## 硬件注意事项
 
@@ -64,6 +78,6 @@ TUI 同时订阅 `/odom` 和 `/cmd_vel`：
 - 连接传送带前必须核对传送带控制器 DB15 针脚表、输入类型和公共端接法。不能根据插头外形推断针脚兼容。
 - 文档实测发现 DO3/D8 可能在程序初始化前因板卡复用脚状态而短暂导通。TUI 会在 GPIO 初始化时将其设为 OFF，但不能替代传送带控制器的失电停止设计或实体急停。
 - 程序没有全部输出开启操作，互锁控制器将活动输出限制为最多 7 路。
-- DO4/DO5 互锁由 `conveyor_control.InterlockedOutputs` 实现。后续整车代码应通过该封装请求方向和停止，不要绕过封装直接写这两个 GPIO。
+- DO6/DO7 互锁由 `conveyor_control.InterlockedOutputs` 实现。整车代码通过该封装请求方向和停止。
 
 硬件映射与电气原理见 `../lidar_web/docs/2026-11-14/107_RDKX5_GPIO接口板24V接线与8入8出IO控制实测排查_20261114.md`。

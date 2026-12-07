@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eef1ed">
+  <link rel="icon" href="data:,">
+  <title>S100 控制台</title>
+  <link rel="stylesheet" href="/static/app.css?v=20261117-1">
+  <link rel="stylesheet" href="/static/workbench.css?v=20261118-2">
+  <link rel="stylesheet" href="/static/docking.css?v=20261117-1">
+  <script type="importmap">
+    { "imports": { "three": "/static/vendor/three.module.min.js" } }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <div>
+          <h1>S100 控制台</h1>
+          <p>WHEELTEC · RDK X5</p>
+        </div>
+      </div>
+      <nav class="app-nav" role="tablist" aria-label="主入口">
+        <button class="app-nav-button is-selected" data-app-page="map" type="button"
+                role="tab" aria-selected="true" aria-controls="pageMap">地图与任务</button>
+        <button class="app-nav-button" data-app-page="docking" type="button"
+                role="tab" aria-selected="false" aria-controls="pageDocking">精停调试</button>
+        <button class="app-nav-button" data-app-page="system" type="button"
+                role="tab" aria-selected="false" aria-controls="pageSystem">系统状态</button>
+      </nav>
+      <div id="connection" class="connection disconnected" role="status">
+        <span class="connection-dot" aria-hidden="true"></span>
+        <span id="connectionText">正在连接</span>
+      </div>
+    </header>
+
+    <section id="operationBar" class="operation-bar" aria-label="任务状态与安全操作">
+      <div class="operation-status">
+        <div class="operation-heading">
+          <span class="eyebrow">任务阶段</span>
+          <strong id="stateValue" class="state-value state-starting">STARTING</strong>
+          <span id="targetValue" class="operation-target" title="当前目标节点">--</span>
+        </div>
+        <p id="statusMessage" class="status-message" aria-live="polite">服务启动中</p>
+        <div id="dockProgress" class="dock-progress" role="status" aria-live="polite" hidden></div>
+      </div>
+      <div class="operation-metrics">
+        <span>标签距离 <strong id="distanceValue">--</strong></span>
+        <span>视觉链路 <strong id="markerValue">等待</strong></span>
+        <span id="navStatus" class="nav-status">NAV2 检查中</span>
+      </div>
+      <div class="operation-actions">
+        <button id="cancelButton" class="compact-button" type="button">取消当前任务</button>
+        <button id="resetButton" class="compact-button" type="button" disabled>复位急停</button>
+        <button id="stopButton" class="compact-button emergency" type="button">
+          <span class="stop-symbol" aria-hidden="true"></span>
+          急停
+        </button>
+      </div>
+    </section>
+
+    <main>
+      <div id="pageMap" class="app-page" data-app-panel="map" role="tabpanel" aria-label="地图与任务">
+        <section id="workbenchSection" class="workbench-section" hidden
+                 aria-label="模式、地图、拓扑与任务工作台"></section>
+      </div>
+
+      <div id="pageDocking" class="app-page" data-app-panel="docking" role="tabpanel" aria-label="精停调试" hidden>
+        <section id="dockingPage" class="docking-page" aria-label="精停调试"></section>
+      </div>
+
+      <div id="pageSystem" class="app-page" data-app-panel="system" role="tabpanel" aria-label="系统状态" hidden>
+        <section class="module-section" aria-labelledby="moduleTitle">
+          <div class="section-heading horizontal module-heading">
+            <div>
+              <span class="eyebrow">ROS 进程</span>
+              <h2 id="moduleTitle">系统模块</h2>
+            </div>
+            <div class="module-bulk-actions">
+              <button id="startAllButton" class="compact-button primary" type="button">全部启动</button>
+              <button id="stopAllButton" class="compact-button" type="button">全部停止</button>
+            </div>
+          </div>
+
+          <div class="module-list">
+            <article class="module-row" data-module="base">
+              <span class="module-index" aria-hidden="true">01</span>
+              <div class="module-identity">
+                <strong>底盘</strong>
+                <span>串口 · 里程计 · TF</span>
+              </div>
+              <span class="module-state" data-module-state>检查中</span>
+              <div class="module-actions">
+                <button class="compact-button primary" data-module-action="start" type="button">启动</button>
+                <button class="compact-button" data-module-action="stop" type="button">停止</button>
+                <button class="compact-button" data-module-action="restart" type="button">重启</button>
+                <button class="text-button" data-module-action="logs" type="button">日志</button>
+              </div>
+            </article>
+            <article class="module-row" data-module="lidar">
+              <span class="module-index" aria-hidden="true">02</span>
+              <div class="module-identity">
+                <strong>雷达</strong>
+                <span>激光扫描 · /scan</span>
+              </div>
+              <span class="module-state" data-module-state>检查中</span>
+              <div class="module-actions">
+                <button class="compact-button primary" data-module-action="start" type="button">启动</button>
+                <button class="compact-button" data-module-action="stop" type="button">停止</button>
+                <button class="compact-button" data-module-action="restart" type="button">重启</button>
+                <button class="text-button" data-module-action="logs" type="button">日志</button>
+              </div>
+            </article>
+            <article class="module-row" data-module="camera">
+              <span class="module-index" aria-hidden="true">03</span>
+              <div class="module-identity">
+                <strong>相机</strong>
+                <span>彩色图像 · ArUco 输入</span>
+              </div>
+              <span class="module-state" data-module-state>检查中</span>
+              <div class="module-actions">
+                <button class="compact-button primary" data-module-action="start" type="button">启动</button>
+                <button class="compact-button" data-module-action="stop" type="button">停止</button>
+                <button class="compact-button" data-module-action="restart" type="button">重启</button>
+                <button class="text-button" data-module-action="logs" type="button">日志</button>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="visual-section" aria-labelledby="visualTitle">
+          <div class="section-heading horizontal visual-heading">
+            <div>
+              <span class="eyebrow">实时定位</span>
+              <h2 id="visualTitle">三维雷达视图</h2>
+            </div>
+            <div class="visual-toolbar">
+              <div class="view-switch" role="group" aria-label="三维视角">
+                <button class="compact-button is-selected" data-visual-view="follow" type="button" aria-pressed="true">跟随</button>
+                <button class="compact-button" data-visual-view="map" type="button" aria-pressed="false">地图</button>
+              </div>
+              <label class="visual-range-label" for="visualRange">量程
+                <select id="visualRange">
+                  <option value="5">5 m</option>
+                  <option value="10" selected>10 m</option>
+                  <option value="20">20 m</option>
+                </select>
+              </label>
+              <button id="teleopToggle" class="compact-button teleop-toggle" type="button"
+                      aria-controls="teleopPanel" aria-expanded="false" aria-pressed="false"
+                      disabled>手动驾驶</button>
+              <button id="visualPause" class="icon-button visual-icon-button" type="button" aria-label="暂停雷达视图" aria-pressed="false" title="暂停雷达视图">Ⅱ</button>
+            </div>
+          </div>
+          <div id="visualStage" class="visual-stage">
+            <canvas id="visualCanvas" aria-label="S100 实时三维地图、车辆和雷达点云"></canvas>
+            <div class="visual-overlay" aria-live="polite">
+              <span>地图 <strong id="visualMap">--</strong></span>
+              <span id="visualStatus" data-state="waiting">等待雷达数据</span>
+              <span>点云 <strong id="visualPointCount">0 / 560</strong></span>
+              <span>位姿 <strong id="visualPose">等待 AMCL</strong></span>
+            </div>
+          </div>
+          <div id="teleopPanel" class="teleop-panel" tabindex="-1" hidden
+               aria-labelledby="teleopPanelTitle">
+            <div class="teleop-summary">
+              <div class="teleop-panel-heading">
+                <span id="teleopOutputBadge" class="teleop-output-badge" data-state="waiting">输出状态待确认</span>
+                <strong id="teleopPanelTitle">键盘与触控</strong>
+              </div>
+              <p id="teleopState" class="teleop-state" role="status" aria-live="polite">未启用</p>
+              <div class="teleop-command-row">
+                <span>当前意图</span>
+                <strong id="teleopCommand">停止</strong>
+              </div>
+            </div>
+
+            <div class="teleop-pad" role="group" aria-label="模拟驾驶方向">
+              <button class="teleop-direction teleop-forward" data-teleop-direction="forward"
+                      type="button" aria-label="前进，键盘 W" aria-pressed="false">
+                <span aria-hidden="true">↑</span><kbd>W</kbd>
+              </button>
+              <button class="teleop-direction teleop-left" data-teleop-direction="left"
+                      type="button" aria-label="左转，键盘 A" aria-pressed="false">
+                <span aria-hidden="true">←</span><kbd>A</kbd>
+              </button>
+              <button class="teleop-direction teleop-backward" data-teleop-direction="backward"
+                      type="button" aria-label="后退，键盘 S" aria-pressed="false">
+                <span aria-hidden="true">↓</span><kbd>S</kbd>
+              </button>
+              <button class="teleop-direction teleop-right" data-teleop-direction="right"
+                      type="button" aria-label="右转，键盘 D" aria-pressed="false">
+                <span aria-hidden="true">→</span><kbd>D</kbd>
+              </button>
+            </div>
+
+            <div class="teleop-actions">
+              <div id="teleopDeadman" class="teleop-deadman" data-active="false">
+                <kbd>Space</kbd>
+                <span id="teleopDeadmanState">未按下</span>
+              </div>
+              <button id="teleopExit" class="compact-button" type="button">退出</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="activity-section" aria-labelledby="activityTitle">
+          <div class="section-heading horizontal">
+            <div>
+              <span class="eyebrow">运行记录</span>
+              <h2 id="activityTitle">事件</h2>
+            </div>
+            <button id="clearLogButton" class="text-button" type="button">清空</button>
+          </div>
+          <ol id="activityLog" class="activity-log" aria-live="polite"></ol>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="moduleLogDialog" class="log-dialog">
+    <div class="log-dialog-header">
+      <div>
+        <span class="eyebrow">模块日志</span>
+        <h2 id="moduleLogTitle">运行日志</h2>
+      </div>
+      <button id="closeLogButton" class="icon-button" type="button" aria-label="关闭日志" title="关闭日志">×</button>
+    </div>
+    <pre id="moduleLogOutput" class="module-log-output">正在读取</pre>
+    <div class="log-dialog-actions">
+      <button id="refreshLogButton" class="compact-button primary" type="button">刷新</button>
+    </div>
+  </dialog>
+  <script src="/static/auth.js?v=20261123-focus" defer></script>
+  <script src="/static/geometry.js?v=20261117-1" defer></script>
+  <script src="/static/live.js?v=20261117-1" defer></script>
+  <script src="/static/app.js?v=20261117-1" defer></script>
+  <script src="/static/workbench.js?v=20261123-clock" defer></script>
+  <script src="/static/docking.js?v=20261123-near-debug" defer></script>
+  <script src="/static/teleop.js?v=20261117-1" defer></script>
+  <script type="module" src="/static/visualization.js?v=20261117-1"></script>
+</body>
+</html>

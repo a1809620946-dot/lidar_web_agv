@@ -1,0 +1,20 @@
+﻿{
+    "created_at":  "2026-11-14T14:58:50.7576131+08:00",
+    "git_head":  "af2a041f69c05b3eef8af8d7f2b031911b402706",
+    "files":  {
+                  "git-status-before.txt":  "4c035ebe1cc52cfafc8e65efc00376567432e8c6c0d2dd16bfe5ba25219856c0",
+                  "config\\docking_debug.evidence.json":  "7ca69ae8115549d90f7424e1af8aa8720fc6a4306050af63ba668938827b2e07",
+                  "config\\docking_runs.evidence.jsonl":  "fbc1815284afdbe6c63150475aaa09f2dadbbb88143497c58e9e9b8e971e7114",
+                  "pkg\\conveyor_control.py":  "82602d1924fd707c422106561a02eb1aa8b95093f16692e4b9fb8c3cc7a37e53",
+                  "pkg\\cubic_capture.py":  "b34c0b69da4410f6ef9384b81ef60d98c5bf49aadd5cdbe4abe9e9c623a2aae1",
+                  "pkg\\data_store.py":  "62f482fe4d0a234173b12f0513946326cbeb19112f16f68317f1a74e36a0d28d",
+                  "pkg\\docking_debug.py":  "024a1901fe7bf3424343e130508a10646ac75fdbdcbae06d9e5e7b67051a0587",
+                  "pkg\\docking_geometry.py":  "f9daedf7123bc9d7a27ebd79cd43b210fd620e9e887c4940c622caf3426bd1b0",
+                  "pkg\\docking_pose_control.py":  "2d9b2d12214dad8ca66616670834efcdded8a2c89c4f077edde112c536597953",
+                  "pkg\\docking_runtime.py":  "cbb84103053a141d3c3daa96f23937cde1b1022e693acd6de56beb372595ee22",
+                  "pkg\\dock_mission.py":  "7fcec72d2c3d842da2e3822484a2a97a72933a4eae3d789ef40e6a61a9c64c18",
+                  "pkg\\implementation_id.py":  "ceb3e680d6a66b31a0f7b8c7122f1f0123ecb5f4a8858f97685b54257adb8ca1",
+                  "pkg\\station_demo.py":  "f2f603002ea69a6b9283c5cd826932b02a08e781a18881befefc1f391ed0ab2d",
+                  "scripts\\deploy-to-board.ps1":  "133a1f4713298cbf2984ab9f581eec5ed00dcf5d1df5a04646b9b4aecbbc43c6"
+              }
+}

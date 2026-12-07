@@ -1,0 +1,1014 @@
+{
+  "schema": "s100.release-manifest/2",
+  "built_at": "2026-11-27T11:25:45+08:00",
+  "implementation_id": "impl-5b83faaf1beefdad",
+  "source_digest": "5b83faaf1beefdad87cba2a5a2a587263d22dfe6b4ac7fd5424bb674d0c0d9c4",
+  "package_root": "simple_follower_ros2/simple_follower_ros2",
+  "release_root": ".",
+  "files": [
+    {
+      "path": "simple_follower_ros2/launch/acc_test.launch.py",
+      "sha256": "492f9f491551469ca50afe01cb4837bbe356fb5008e6fcefd894afccfacab84b",
+      "bytes": 2350
+    },
+    {
+      "path": "simple_follower_ros2/launch/adjust_hsv.launch.py",
+      "sha256": "ac0a9fbad0148f9f5008837918047817d53a58d129dfc645f328af7af926220a",
+      "bytes": 1065
+    },
+    {
+      "path": "simple_follower_ros2/launch/aruco_follower.launch.py",
+      "sha256": "a797ebfc432802fac8ee6e66f085fe3a73124ffc437eb8e0fdef902f28d8942e",
+      "bytes": 1785
+    },
+    {
+      "path": "simple_follower_ros2/launch/laser_follower.launch.py",
+      "sha256": "d870281a813f40a2d68ecef366b7c78bb2a46e2c388d3f475e606a15639434ee",
+      "bytes": 1348
+    },
+    {
+      "path": "simple_follower_ros2/launch/line_follower.launch.py",
+      "sha256": "5c09597142380d787987fdf73b8ed82472ee0a4bc596514d3c1922e61add8026",
+      "bytes": 2197
+    },
+    {
+      "path": "simple_follower_ros2/launch/radar_follower.launch.py",
+      "sha256": "4bb5e2e648130155d5184a69bfa8009b0d15b2ae5dba2bedf12664c5a24a32ab",
+      "bytes": 1709
+    },
+    {
+      "path": "simple_follower_ros2/launch/radar_tracker.launch.py",
+      "sha256": "10711f344d2cf83ae29b8f09754d9571282615c9b7375640054a135d3e17377d",
+      "bytes": 1419
+    },
+    {
+      "path": "simple_follower_ros2/launch/visual_follower.launch.py",
+      "sha256": "c8d2da7588708903254fcffdbd2f6a0433704347ed8175e945edcddc723f51cf",
+      "bytes": 1937
+    },
+    {
+      "path": "simple_follower_ros2/msg/Position.msg",
+      "sha256": "1da7976579146429246aa5a08fbf8890753e639d956cc48788a8221faa044d29",
+      "bytes": 47
+    },
+    {
+      "path": "simple_follower_ros2/package.xml",
+      "sha256": "e4136dbb980e726d763e5114d5102740304889ff8d9acb05e1d32df079c4c5b3",
+      "bytes": 1446
+    },
+    {
+      "path": "simple_follower_ros2/param/PID_visual_param.yaml",
+      "sha256": "fbc8c3b93c35415f7d14f43addf38c21c5e034c63ece8b5f40450e800a0a401d",
+      "bytes": 95
+    },
+    {
+      "path": "simple_follower_ros2/param/pid_laser_param.yaml",
+      "sha256": "730b4c3d306a58537ac3e7a1e51c13011535c7635ccfc9cf47fc11611c849235",
+      "bytes": 94
+    },
+    {
+      "path": "simple_follower_ros2/parameters/PID_laser_param.yaml",
+      "sha256": "807a91fe472fd2bf3f6e214b7310c4c3cc15cf86a4c378647c0f89db090847fa",
+      "bytes": 55
+    },
+    {
+      "path": "simple_follower_ros2/parameters/PID_visual_param.yaml",
+      "sha256": "b3e1479db661954a28bd5135ba4331cf484bef3374e0bcdae7758c08bfb1bea3",
+      "bytes": 47
+    },
+    {
+      "path": "simple_follower_ros2/parameters/ar_param.yaml",
+      "sha256": "977684e5c804e273cfd72f1495df313bcfa7990b6f960394519cf7885f9658e2",
+      "bytes": 126
+    },
+    {
+      "path": "simple_follower_ros2/parameters/line_stop_v2.template.json",
+      "sha256": "758fb8cb41c428bf35c9148b9ca003f29ca05737b3bbb391b8cd1833ceafab92",
+      "bytes": 3182
+    },
+    {
+      "path": "simple_follower_ros2/parameters/line_stop_v2.wide_test.json",
+      "sha256": "f3a8d2538f68059631fdd3327bf7562af4ca6189162362a73a91290b9d2d26c4",
+      "bytes": 4733
+    },
+    {
+      "path": "simple_follower_ros2/parameters/ordinary_stop_v1.template.json",
+      "sha256": "1e1f8a44439982df840791d34836f06b84e343b946059788169fbae7ed793a8c",
+      "bytes": 1146
+    },
+    {
+      "path": "simple_follower_ros2/resource/simple_follower_ros2",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "path": "simple_follower_ros2/setup.cfg",
+      "sha256": "e526facdf472f4486ad285c24e69311857cd33ca78473b53fac5474046cd5eb8",
+      "bytes": 109
+    },
+    {
+      "path": "simple_follower_ros2/setup.py",
+      "sha256": "b9b921f149ba7ded11465cb3065b4d121d588cbd30793b6e7217654f9a2a83dc",
+      "bytes": 3581
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/acc_test.py",
+      "sha256": "00ad848ab16438e87ffd3ed0f5acabe60d60a6553e39e03fc8a2a221d277c892",
+      "bytes": 26239
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/adjust_hsv.py",
+      "sha256": "cbf8e794784dc45a683ca6fa79345f4ce75c0bd9f3820936184a36634b0f2c25",
+      "bytes": 2791
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/ar_follow.py",
+      "sha256": "c76e541ae9e9e8d59ab3ab9279ee23f7e05661ef6672a3e712ec42589c7eadde",
+      "bytes": 4113
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/aruco_service.py",
+      "sha256": "6e0eb6221f49d469764d78a62a343dd4bc22a5833604d648d148fb7a8b29c08b",
+      "bytes": 2800
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/auth_tool.py",
+      "sha256": "de76bb02fba43b9acd6b2b71f57b28baa90229100ca3185d3f31e23cb28ddf0a",
+      "bytes": 3019
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/camera_stream.py",
+      "sha256": "09ef9783f2b978e4c62dbba553c9d56bf935018cf0c19f8e3350d58301d3454e",
+      "bytes": 4012
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/conveyor_control.py",
+      "sha256": "8e52d2439cd2554cc38577647ba50d2347067642be1318f534699352bef29d39",
+      "bytes": 17744
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/conveyor_hardware.py",
+      "sha256": "f396d75f24e046b633cf9b66597ac948a4e2430e82f37b01868c9cd0f65d18f5",
+      "bytes": 3513
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/conveyor_manual.py",
+      "sha256": "93ade773b3978f51426694f20d6ced2487f5d3f1d028d32ebc8feec94cead57c",
+      "bytes": 2801
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/conveyor_tasks.py",
+      "sha256": "ebd67a6abcd4f27247f70e280bca5b06a6e8c0d085a58696ed21053c3ac90b33",
+      "bytes": 6006
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/cubic_capture.py",
+      "sha256": "3ef14a2f19f252a171f377993a11057b32d68ce08a996fe244d9d3ea7fbf5e11",
+      "bytes": 3522
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/data_store.py",
+      "sha256": "1ca79110d242f3118237aaf34f42e7c718bf83ef38c9216b0b1d1fe12fd21c58",
+      "bytes": 56079
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/dock_mission.py",
+      "sha256": "a3cee37f9e51b5c7d5c39c680151406e6cc4b318581581f00475e3e68d812322",
+      "bytes": 99034
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/docking_controller.py",
+      "sha256": "f8d9f1d7b61d45b572ed7b875cd8562b3130a40bcb9e97c1c4ce10a6efb9bbfd",
+      "bytes": 13465
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/docking_debug.py",
+      "sha256": "b13fd82805141386c7a4d2a300115336d18a08d10117183bb35bbab14c941aeb",
+      "bytes": 103029
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/docking_geometry.py",
+      "sha256": "f9daedf7123bc9d7a27ebd79cd43b210fd620e9e887c4940c622caf3426bd1b0",
+      "bytes": 7949
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/docking_legacy_servo.py",
+      "sha256": "c399858b5eaff5168bf9357d628b169f0ca5caf951d322baf370b054dd875ada",
+      "bytes": 3669
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/docking_pose_control.py",
+      "sha256": "b593d4979821169307804e874c7f9f5712ba364f4046c1a63acbcbd8af58beb2",
+      "bytes": 43854
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/docking_runtime.py",
+      "sha256": "1932045f5894da41c07e1a5c090dd5a852c92e32a2cb4a5bc658774af4e7e07f",
+      "bytes": 86140
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/drift_probe.py",
+      "sha256": "7b5f8574b2212131a86920207e1bcb78fee4a7620e5cae33576a7b686a3ff982",
+      "bytes": 15868
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/implementation_id.py",
+      "sha256": "0323c7e80d6bdb074e501e694eeecad0d1818b1ef13caf20a376881a590cff9b",
+      "bytes": 20441
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/implementation_manifest.json",
+      "sha256": "591f4c304ece09240e232a93c13e73e3f40a5871f1354dd544dc0c5dafc9e0ec",
+      "bytes": 16890
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/imu_bias.py",
+      "sha256": "685122623e361158586d6c18a33a532edafc760cb3426c15916a65b967e0d14e",
+      "bytes": 37857
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/imu_bias_filter.py",
+      "sha256": "6b4cadeb8b6df7dc85e866fda696670d72eb150446ae57a9aae6c0c7976d1a6f",
+      "bytes": 26699
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/imu_ekf_config.py",
+      "sha256": "3eb670e92a324bd06398d1679a0a02461273dc4b9ab87ea75207580b1f5308bc",
+      "bytes": 20895
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/io_control_tui.py",
+      "sha256": "8f5006011ea995037871b0bf19a7283c8de3c28e12d31961d90f6921e9bc9b7f",
+      "bytes": 13637
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/laserTracker.py",
+      "sha256": "84343ba38587a414e1c124a073c9ff3a255dd8f69addbdf3fa91dfe944479ed3",
+      "bytes": 3310
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/laserfollower.py",
+      "sha256": "b2ac9677c4de7aedd377d66b2539a007f66c92d523866c0ced01d62116abf2cc",
+      "bytes": 9351
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/line_capture_pilot.py",
+      "sha256": "7fba73ad53347230c215861da1d0d07bdcb4f328cd1738f23468f234e1c03ea8",
+      "bytes": 117760
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/line_follow.py",
+      "sha256": "c5e985d17dd008bd07d6fd20eefc72ccb22f8f1f6fa21835a4876dc1b47b6a4b",
+      "bytes": 5251
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/line_follow_model.py",
+      "sha256": "86e89e5a804d07177b7eeb5c39af05fff70cd8127362d8cdac1c0d4bf7b663c4",
+      "bytes": 5157
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/localization_health.py",
+      "sha256": "ef636d5744abf81b5909638e057ad05948490bf1b4e3cba6f9154dd0127892dc",
+      "bytes": 18868
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/map_data.py",
+      "sha256": "914784afc4b109bdb62904b2a1bce17c7588e8e1acd7eecfaf98e0e1607594e8",
+      "bytes": 8090
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/motion_policy_node.py",
+      "sha256": "4b739da328ac01218f8650445d944f3f836d184450b664e153c2654c2f47539d",
+      "bytes": 14276
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/motion_supervisor.py",
+      "sha256": "0260eb56f1a3bf55c23f5f26085ee8f409f606559a177cc77f884c82871aa7ad",
+      "bytes": 41614
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/motion_trace.py",
+      "sha256": "9aafaa488c70ef0c7d0041f1d6bd81d02e2183927e15de3b54343b03cbc73f34",
+      "bytes": 16250
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/navigation_controller.py",
+      "sha256": "ed821750d2b0d879bf02e0d4949e2df0a20040772ce5e710abbee8b4dcb40f57",
+      "bytes": 9008
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/navigation_pilot.py",
+      "sha256": "24a28999b4fadc4ccea60eff9b1ea4b8b7452dbf69705f5626bc1070a64888a2",
+      "bytes": 58664
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/ordinary_arrival.py",
+      "sha256": "2aa0ac259f41d35d31291f7c11d781e20378b459878251c3d3651248b0ec256c",
+      "bytes": 85544
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/path_guidance.py",
+      "sha256": "757f643e654de5ba77d8074fa66c0564518b8fb62851b561960aaa67abed774c",
+      "bytes": 19362
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/pose_capture.py",
+      "sha256": "08ad5bcd6fda75fe5b944c8353115ddcf6b2586eb1d407ff9841be3acbbbbfaa",
+      "bytes": 5348
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/predock.py",
+      "sha256": "d9d5420853455fdd791974ff1abbda9954a172e507a552ce33a1d675fc862d26",
+      "bytes": 6525
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/radarTracker.py",
+      "sha256": "6f84f22a1bc9794843b3879574b4de2fcfb77945607405d59d0ac71e51dbbd9f",
+      "bytes": 4073
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/radarfollower.py",
+      "sha256": "93b14cc981e6e03f3e13e4b093b6ca48d635b0b2c96ede29a36775d38dbb9798",
+      "bytes": 9021
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/radarkeyboard.py",
+      "sha256": "0fe03883b737cb38e5f6d6c3c650a95dc906df0a7c28ffd109d928e613a55fa8",
+      "bytes": 7271
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/route_runner.py",
+      "sha256": "60a8ee1c61d02d449a0cecfa8613b33b33698bb414fde54e51ec953573419a21",
+      "bytes": 10423
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/route_teach.py",
+      "sha256": "02c4dee646020830aeccfefd2908fdf4393fbb282105ad59b38a1bd101f71024",
+      "bytes": 8462
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/start_all.sh",
+      "sha256": "172feb86a3fb9cc2516c998eb544d08040e7d40e678bb3e3e02d0fde35a6d9fa",
+      "bytes": 2548
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/station_demo.py",
+      "sha256": "e9e11c13e9457004b5f52f60d9f596b49c9421582371834b6fccc47d0723ecc1",
+      "bytes": 284076
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/station_teach.py",
+      "sha256": "a2e4626f590c808cb063b5c72ceaf403503e0a7589ee02dff8012020f7a43864",
+      "bytes": 10023
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/station_test.py",
+      "sha256": "ddd29ac3304f26728e78f165909f1200dac96c10c03cf85db6eb82976be66150",
+      "bytes": 3064
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/station_web.py",
+      "sha256": "c047572eba4b6f347c922f03de5ebc553ad1162310729632e864b2213fd42af5",
+      "bytes": 19021
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/teleop.py",
+      "sha256": "22ef6557caf22beecaa902b7ce0d69f4d1c23011d743d436bd66b77822fa9d17",
+      "bytes": 13726
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/tf_probe.py",
+      "sha256": "45f0eb67e96fe85f7ebf9d11f0ab4f178c42e92e93ee9bf7adee7dbe00faf724",
+      "bytes": 17739
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/topology.py",
+      "sha256": "4d568dfa3e0977e5f47746045fbbef292461136534a78a169e854b51a5839945",
+      "bytes": 42109
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/visualFollower.py",
+      "sha256": "4f64e58dc3cd216e677c893797c7c72b86e0df7a9c103650c3dc81ca815a89d4",
+      "bytes": 8591
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/visualTracker.py",
+      "sha256": "be56139cbcad2f0277ed38cac9eea840d08b2883828b8d69f6aa148f4e193180",
+      "bytes": 7761
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/visual_tf.py",
+      "sha256": "9b67ee29b3c1e2d67fe9ecdddf4007781985a5f895d7883a89eb637a64373577",
+      "bytes": 12118
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/voyage_log.py",
+      "sha256": "40735c3c0f1c88b32bfb2bbb152dea5ecfac3bb26570f9b069537b516071fb00",
+      "bytes": 19358
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/voyage_recorder.py",
+      "sha256": "1baa32002850e4b27f87797413748fd5bb0cfbca8ce537ecac2554e5654ada10",
+      "bytes": 6891
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/waypoint_pilot.py",
+      "sha256": "473b01332054b9993dcc31f071fcb577d887c070beccd1ffe40f01c26b871fe7",
+      "bytes": 20131
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/app.css",
+      "sha256": "15a9b713c185c2f67ccf54d7fecdaa6dc901623eca85cfd708ae35f9d605370e",
+      "bytes": 20349
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/app.js",
+      "sha256": "61c147d73d7b40d77d0e84ed660fc22200e3cfed3982dc77547b99657858ce13",
+      "bytes": 20679
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/WHEELTEC.pgm",
+      "sha256": "15064bf276e1204ad9dc81e0fa8dd9d0c9646f75fdc663bac3cfd0a6515a743f",
+      "bytes": 640015
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/s100/S100_diff_robot.urdf",
+      "sha256": "5c3baa9dec6c3e1c6784f4ba4fc084b8d3db28b724eee6cac04ee4720a592054",
+      "bytes": 8359
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/s100/base_link.STL",
+      "sha256": "e091de37e33e41023a09c8696052bce9cc9295a6d2cf40601a7de24faeb950ee",
+      "bytes": 12138334
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/s100/camera_link.STL",
+      "sha256": "e1919370c222ce703c91cda90bc23ce672ba28a28e593b0de9781a9da5373eee",
+      "bytes": 1085484
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/s100/laser.STL",
+      "sha256": "18a872440a2a7bdf0b14d2959f13bcb3a40d7a697aa73841b77fcaabc76f4447",
+      "bytes": 501284
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/s100/lf_wheel_link.STL",
+      "sha256": "70a21f8b715c8363b0d5d7b2cd9b3e6c6067904a547dfd6de0bb9781a234564e",
+      "bytes": 113584
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/s100/recharge_link.STL",
+      "sha256": "78d0c62b3c2474fa8eb4cca4715d3be2bdca2c66a340e3df792c01b851829156",
+      "bytes": 1236234
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/s100/rf_wheel_link.STL",
+      "sha256": "1168fdab0f39871e89a787c96166e1e9578e3e5b65e14c273f3b7b571e92361d",
+      "bytes": 113584
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/assets/visualization.json",
+      "sha256": "37c73a86d5b04eef69b9b245ea577b013c0470b596e2eef44a0c4dcfd44392fc",
+      "bytes": 1131
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/auth.js",
+      "sha256": "f8b685ab804a74cab2e395a91379f375e3f76baff2b1c353d88a291bd899c07d",
+      "bytes": 4033
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/docking.css",
+      "sha256": "4652a26c93ca0c83a1d3525826c43efa63d28cb75135336128d240dd5c0a69c8",
+      "bytes": 12558
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/docking.js",
+      "sha256": "552c1a0266773a27dc2f6dfbe31ba2052563359cd68e7ae94a88cf367e6f6a29",
+      "bytes": 73526
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/geometry.js",
+      "sha256": "6a15f7b1960eb4d8ed5d4e0635de7372e0ec25846dd422f875fa5a5cc2a99998",
+      "bytes": 7382
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/index.html",
+      "sha256": "42b04626955f4a6513a6a8fad7b65314f2d33ec64e4c624ee0290054dd3374e7",
+      "bytes": 12977
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/live.js",
+      "sha256": "eabe1fdd1cadaa365a2d15d9ae3ffc098ff99997f77ebe39074b6f03099789f0",
+      "bytes": 7703
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/teleop.js",
+      "sha256": "ff51e82de99b23c3235d50c8b1d6bc4333a7f9ce02750a356b175fe653f36d36",
+      "bytes": 18923
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/vendor/LICENSE-three.txt",
+      "sha256": "4c40a1ef62450b857c3b2aaf294936304cd552d965fbcd9d32d4c5bcf4ba4454",
+      "bytes": 1081
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/vendor/OrbitControls.js",
+      "sha256": "471672386f759e4348da366831215c1b96b4f2c5aa31269d29a0258b98f9995e",
+      "bytes": 31590
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/vendor/STLLoader.js",
+      "sha256": "896d006a48b8f125385a485ccae154dadee801a953f0b45ceffe7ddd8a29ca93",
+      "bytes": 10029
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/vendor/three.module.min.js",
+      "sha256": "8da856fd9ddfe38fdb286da04bc1d85f3bf108bf083e0eac71cd276ec6674030",
+      "bytes": 675320
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/visualization.js",
+      "sha256": "3ccbf98d426238aba200cfa042bf03473b22527bfaf13cca152e0fbc7c73b3e2",
+      "bytes": 15380
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/workbench.css",
+      "sha256": "d02652020ac68a6a38e161e6a8e23c89d79ebe0380ef07f2174fd81798676e1c",
+      "bytes": 13337
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web/workbench.js",
+      "sha256": "451067eb1e484b5f661eccbadbba68b8073cdb791ee25b585658ba47c13abc99",
+      "bytes": 178007
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/__init__.py",
+      "sha256": "f71ad8a36d6ada786640ed8de2f1fe38b9f4bb5689527c8c5c7f44d88b184823",
+      "bytes": 294
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/app.py",
+      "sha256": "5b38d7523188c1ad81189c32a02aaf0d8ffa7c236339778f22c60b86a32637fb",
+      "bytes": 68313
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/camera.py",
+      "sha256": "e692a84510d4ac5c33c043575bfdfacc9888b0892f5d4bc995f3c87e893fc3e2",
+      "bytes": 1636
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/commands.py",
+      "sha256": "2a06a4f1d8dc455a53091ecfedd676f7610a86cfd20ae05233799e28e1d071a6",
+      "bytes": 10325
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/control.py",
+      "sha256": "1efcae77823770c29f79fb8aea9973c8fa578aaf8e9689ea5c4751b9a7287ad6",
+      "bytes": 9578
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/conveyor_api.py",
+      "sha256": "d36100e79533839adf3b44aeb58f26310e41f3983c74ff951e41b4c5571254c4",
+      "bytes": 6025
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/diagnostics.py",
+      "sha256": "542d09d9bff66a3eac96f9ff6a50b2a52d397c30ae1bec3dd3766624b3f29ebd",
+      "bytes": 1997
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/docking_api.py",
+      "sha256": "a832901a7b8bfe9b49c0fa96dcce0d64b038d7f1dbe33fc295f1e5b73734175a",
+      "bytes": 11366
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/lifecycle.py",
+      "sha256": "4322e768a1e6bfdd74747215167a58dc8e776168368a8304403cb078cb77d68a",
+      "bytes": 734
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/map_image.py",
+      "sha256": "2965a60969bdf1cb2ba0b89212dced68592a46e285421fb7874e28687bed51aa",
+      "bytes": 5394
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/modules.py",
+      "sha256": "128f5786ae1e21fe19c85a49ee7f7cfbfd67a0fec97a56c37634ba88341a0840",
+      "bytes": 11248
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/pose_gate.py",
+      "sha256": "4281b3763756a977fa28dc49a766ee7c4d497fe24b357f5a29545153e756e545",
+      "bytes": 2374
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/security.py",
+      "sha256": "4da013920dd1e1e9c191a373c18c10b6a97889b3335090dab9ef4bd5b46478db",
+      "bytes": 10016
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/site_service.py",
+      "sha256": "e175146e81c9e26e203d4bca6a0388a99af8a90db92f4be117f2484cdd4c4514",
+      "bytes": 84117
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/state.py",
+      "sha256": "9b3ee318241801333e837011c58fce0e3b262c4b241e82046423926ddd62442e",
+      "bytes": 3272
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/streams.py",
+      "sha256": "a54dc4dfad531b828e4c88b09973a7dfda7da72d2b4646b83b2027be7b4a9b3d",
+      "bytes": 8563
+    },
+    {
+      "path": "simple_follower_ros2/simple_follower_ros2/web_backend/visual_feed.py",
+      "sha256": "7733169802d7e9e19affb6eeb6dbc322501b760d3e5c75f1913c151e2bb7ef3c",
+      "bytes": 11969
+    },
+    {
+      "path": "wheeltec_robot_nav2/CMakeLists.txt",
+      "sha256": "bbf565cc610afd884f8b23333d99a2ca2622758b5fe47ff3940d62d30fd62534",
+      "bytes": 1237
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/bringup_launch.py",
+      "sha256": "5fd5b9710f8950b29d77267621742e1d1891a49a999897f17429fae9ef766aee",
+      "bytes": 7983
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/localization_only.launch.py",
+      "sha256": "e5c013f5d41f8f9ef30635f8a8a2de30c0435eeef97f03b51042b28486378081",
+      "bytes": 2386
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/mapping.launch.py",
+      "sha256": "1a18f20905a1ae5766546e2181f7dbdbfab40495ab27196af14c9cb4baba8c05",
+      "bytes": 3355
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/save_map.launch.py",
+      "sha256": "4b04eac4a6e2222ad0d1769f384537751e88ae64c723f93f1266a789abcf2543",
+      "bytes": 1064
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/slam_launch.py",
+      "sha256": "57ee90c158dbeddc45eda718715ea333be00a457a8c62a032c4ba1596edc6989",
+      "bytes": 5458
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/wheeltec_nav2.launch.py",
+      "sha256": "3c6b1a5d473c9ce21fe5f48de6da0dc30321c25d04001937d0338f3340345676",
+      "bytes": 3185
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/wheeltec_nav2_model.launch.py",
+      "sha256": "9cd5899c7d7fa07bd44ac7e8a4a523a0a9141f679328669a18e8173e845854ba",
+      "bytes": 2139
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/wheeltec_nav2_only.launch.py",
+      "sha256": "f91ffe7abdae8826e7915e4118137b3efcbbf54045f50e7ae62aae3a62a0595c",
+      "bytes": 2243
+    },
+    {
+      "path": "wheeltec_robot_nav2/launch/wheeltec_nav2_with_radar.launch.py",
+      "sha256": "8512c4faa312e3ff41c3fc97ac2c5715fa8f7cde9d89a6828a909e65706e5c2c",
+      "bytes": 3042
+    },
+    {
+      "path": "wheeltec_robot_nav2/map/WHEELTEC.pgm",
+      "sha256": "f87861d15b90913a20d836bce406dd604cc46690107c67b028ed95d41fccee0d",
+      "bytes": 224815
+    },
+    {
+      "path": "wheeltec_robot_nav2/map/WHEELTEC.yaml",
+      "sha256": "15be55e41e32d626750b813a85b26c2ec27422ed46b56bf4e653520623ef3ce8",
+      "bytes": 125
+    },
+    {
+      "path": "wheeltec_robot_nav2/package.xml",
+      "sha256": "cbf1a82c8cb4a78eff4351018d24abba7368a2a8c69353c68dd055bee70fdc11",
+      "bytes": 642
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/fastdds_localization_udp.xml",
+      "sha256": "0ab8957188bfec772332153efe0fc744a090c7e6c5f64bb4b76915694bfef409",
+      "bytes": 669
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/slam_mapping.yaml",
+      "sha256": "7f95ac1b98b8751808bb1b60dbbd0ece3093d938bdd6fa5aa11f0bded10c11da",
+      "bytes": 2551
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_demo_params/param_mini_4wd_DWB.yaml",
+      "sha256": "ab0ffb3749808aa869a75eb9731e93dbcc9aee3b9197f9cd2602d13cc7fe310f",
+      "bytes": 18451
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_demo_params/param_mini_akm_RPP.yaml",
+      "sha256": "6812de7188a8a76d8412d1a5f2b37f52f4fa1e9820cd0ad0c095e99f7ddcd05c",
+      "bytes": 22694
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_demo_params/param_mini_diff_DWB.yaml",
+      "sha256": "cf180561d1ec9bc978dd8a3dc516e1d3eb5cdd3dd63aefd1a5d7e15bb463994e",
+      "bytes": 18444
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_demo_params/param_mini_mec_DWB.yaml",
+      "sha256": "ff6ab9547e8826764402ee2836aeb2d9d5a7264ead133f5ea07ff88efe8a7d0d",
+      "bytes": 18277
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_R550A_PLUS_4wd_arm.yaml",
+      "sha256": "d5437593cd2b2e802367bf74c45e42c044fb71445b77e8146481aff46979b194",
+      "bytes": 25332
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_R550A_PLUS_mec_arm.yaml",
+      "sha256": "fc119aef52dbd60d93ff592bf253d2f1c420fd11f16c65b4a5d756a7d367ab65",
+      "bytes": 23231
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_S100_diff.yaml",
+      "sha256": "08a3bd3f8726f363bceb75345255391c90d11d7fff0b391d0c1bff2d9173fb48",
+      "bytes": 25864
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_S200_4wd.yaml",
+      "sha256": "47ad745ee47e8704265272ca89a5faebcff0459fd4c0676f3da422543bef3f8a",
+      "bytes": 25541
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_V550_4wd.yaml",
+      "sha256": "7dabbd36ff880d1d06b079b49033db49e0b15e1e9992acaff5d0722ba2e22dfa",
+      "bytes": 25350
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_V550_akm.yaml",
+      "sha256": "8906f44cdd496a303ab6f0a114f35779f3b7c6cd4ff41f64a02bdaa935d58148",
+      "bytes": 25392
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_V550_mec.yaml",
+      "sha256": "1ae543c81a9b3a6f6810b3729929ea3eed95b57f6b29288a20a3c1656fb2a45a",
+      "bytes": 23261
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_V650_diff.yaml",
+      "sha256": "c30e0360084a9971fd0126066146454cbc57780e4beca374579765ff2e61c6d9",
+      "bytes": 25259
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_autoware_senior_akm.yaml",
+      "sha256": "bb07a528832b1a61192c1a8b5e1e71bd0893dcdfd9ca63bcf4edd131622e7dbd",
+      "bytes": 24730
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_autoware_top_akm_dual_antenna.yaml",
+      "sha256": "3049be8b6eed95e52acd6f0103729820eb3b23b07bc8f6356183598cc1d35e89",
+      "bytes": 24723
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_autoware_top_akm_single_antenna.yaml",
+      "sha256": "3049be8b6eed95e52acd6f0103729820eb3b23b07bc8f6356183598cc1d35e89",
+      "bytes": 24723
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_flagship_4wd_bs.yaml",
+      "sha256": "593a42852c2bacb102a3b17913ea031a158d1efdbf66814268d66e3313a0957c",
+      "bytes": 25361
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_flagship_4wd_dl.yaml",
+      "sha256": "ec18ff5927da44b5a744040fdd416ff94d2998a4e44be4ccacac53856a14bed7",
+      "bytes": 25357
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_flagship_four_wheel_diff_bs.yaml",
+      "sha256": "9260e87097135d945f494fa501f88b4ffdf48bdebe3c2f7e3a14b15af0180276",
+      "bytes": 25357
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_flagship_four_wheel_diff_dl.yaml",
+      "sha256": "9260e87097135d945f494fa501f88b4ffdf48bdebe3c2f7e3a14b15af0180276",
+      "bytes": 25357
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_flagship_mec_bs.yaml",
+      "sha256": "556ad2aa1ec02aee64411c641585cfb148d6f3227395743419dd12b003e6950d",
+      "bytes": 22357
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_flagship_mec_dl.yaml",
+      "sha256": "556ad2aa1ec02aee64411c641585cfb148d6f3227395743419dd12b003e6950d",
+      "bytes": 22357
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_four_wheel_diff_bs.yaml",
+      "sha256": "f57ebd2050b527964bf519a9938755da6e1b7fdbe9c661d8bd99f05d8c3e2238",
+      "bytes": 25355
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_four_wheel_diff_dl.yaml",
+      "sha256": "e59efd3976653ed0f74205ba1a9c4c4c754e11f1901940cf614187fa4df720b3",
+      "bytes": 25528
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_mini_4wd.yaml",
+      "sha256": "e4bfac4c13f2f305137d012efe9d84b395e53dc70d13aec2ead66b69b77e0d4b",
+      "bytes": 25360
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_mini_akm.yaml",
+      "sha256": "a7629a693e5389a7f29225949d3e66d2e3c68c8d736e4ad0357ed80130cdfc36",
+      "bytes": 25400
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_mini_diff.yaml",
+      "sha256": "0f3699d03a83c77d138d9ed4bb3e4c1829b63bd098b225370d78b6bdd9f16390",
+      "bytes": 25342
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_mini_mec.yaml",
+      "sha256": "d4dd6354e4fb37ce7e93c3b54855c17dc1f10f8a11ba17dc21e25e7160221fdc",
+      "bytes": 23271
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_mini_omni.yaml",
+      "sha256": "77194cc350ef4d49a56f403a6f14476a73ae23a369e554645e55a222c6c8ba4b",
+      "bytes": 26207
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_mini_tank.yaml",
+      "sha256": "c8ddfd2c92d842889bdd599791997a65a8a9005bed4d569a62a6ee11d4188e15",
+      "bytes": 26212
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_senior_4wd_bs.yaml",
+      "sha256": "d5437593cd2b2e802367bf74c45e42c044fb71445b77e8146481aff46979b194",
+      "bytes": 25332
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_senior_4wd_dl.yaml",
+      "sha256": "dc34f075a2b34651a030eb45e831cf610be0553e3901ba1cdb1899d03369b24a",
+      "bytes": 25332
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_senior_akm.yaml",
+      "sha256": "652aef4a270036169622e6b2e5268b4b478055a29c05419594b5219713232067",
+      "bytes": 26384
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_senior_diff.yaml",
+      "sha256": "1450b2c455cacbbf14e4c7c2177d1620a8650a0d0b859e50b63cc377f048394e",
+      "bytes": 25322
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_senior_mec_EightDrive.yaml",
+      "sha256": "d03719ff76eeae4034d653e366543a7203c4e6941c9f041f3ef9447040680b1c",
+      "bytes": 23239
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_senior_mec_bs.yaml",
+      "sha256": "fc119aef52dbd60d93ff592bf253d2f1c420fd11f16c65b4a5d756a7d367ab65",
+      "bytes": 23231
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_senior_mec_dl.yaml",
+      "sha256": "98657690c5242b1ca1e78ac693b46447fd34ca4acb88f6d2bb60c5f81ac30716",
+      "bytes": 23222
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_senior_omni.yaml",
+      "sha256": "77194cc350ef4d49a56f403a6f14476a73ae23a369e554645e55a222c6c8ba4b",
+      "bytes": 26207
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_top_4wd_bs.yaml",
+      "sha256": "2e15e13cc87eb12b4740d975ecf92ba5376da033509352f3cafad79b350db92a",
+      "bytes": 25328
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_top_4wd_dl.yaml",
+      "sha256": "bef6b9709d12b953e3a6c659edd07d0851a7f24ad580ba6fdab80cc2c9132107",
+      "bytes": 25332
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_top_akm_bs.yaml",
+      "sha256": "257761893a1390e40a669e2773e301c5c85c16eb9d33f05e472c62236470cdb7",
+      "bytes": 26373
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_top_akm_dl.yaml",
+      "sha256": "c4c2576cd62227ebce75253664616f42f202617406ec9720e33346fc677965e3",
+      "bytes": 26377
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_top_mec_EightDrive.yaml",
+      "sha256": "a3e9d3326743f715b706d502065809f9f8e0c1a8385bd7d77b6bab95ff3e9eb6",
+      "bytes": 19987
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_top_mec_bs.yaml",
+      "sha256": "5bbdcf6860e814df6f9c597cf600cf26f1149d54e829ab81bce196520f3c5dc9",
+      "bytes": 23240
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_top_mec_dl.yaml",
+      "sha256": "74debc2776cd5ae18c50703329fe886dd2b6dc3ceed602a32aa12175d139898d",
+      "bytes": 23238
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/param_top_omni.yaml",
+      "sha256": "77194cc350ef4d49a56f403a6f14476a73ae23a369e554645e55a222c6c8ba4b",
+      "bytes": 26207
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/wheeltec_diff_mppi_demo.yaml",
+      "sha256": "e10940898b7b590b902df77701e98eb07919b8dc79a70e0ce9487714f781fdd9",
+      "bytes": 21687
+    },
+    {
+      "path": "wheeltec_robot_nav2/param/wheeltec_params/wheeltec_mec_mppi_demo.yaml",
+      "sha256": "ebb006b0967f30b34ce3088f17c99482ca39082cf68097ecbb94c013e37070d8",
+      "bytes": 22032
+    },
+    {
+      "path": "wheeltec_robot_nav2/routes/stations.yaml",
+      "sha256": "944975321d1ae48e89edade11a025df5e26df1a2fb04c1039da6da1a3073c9d3",
+      "bytes": 1273
+    },
+    {
+      "path": "wheeltec_robot_nav2/rviz/wheeltec.rviz",
+      "sha256": "b8165555246cf75dcad549bcfb253c27ac4977b762ad218f17487042e3019f44",
+      "bytes": 21434
+    }
+  ],
+  "install_metadata": [
+    {
+      "path": "simple_follower_ros2/setup.py",
+      "bytes": 3581,
+      "sha256": "b9b921f149ba7ded11465cb3065b4d121d588cbd30793b6e7217654f9a2a83dc",
+      "present": true
+    },
+    {
+      "path": "simple_follower_ros2/setup.cfg",
+      "bytes": 109,
+      "sha256": "e526facdf472f4486ad285c24e69311857cd33ca78473b53fac5474046cd5eb8",
+      "present": true
+    },
+    {
+      "path": "simple_follower_ros2/package.xml",
+      "bytes": 1446,
+      "sha256": "e4136dbb980e726d763e5114d5102740304889ff8d9acb05e1d32df079c4c5b3",
+      "present": true
+    },
+    {
+      "path": "simple_follower_ros2/parameters/line_stop_v2.template.json",
+      "bytes": 3182,
+      "sha256": "758fb8cb41c428bf35c9148b9ca003f29ca05737b3bbb391b8cd1833ceafab92",
+      "present": true
+    },
+    {
+      "path": "simple_follower_ros2/parameters/ordinary_stop_v1.template.json",
+      "bytes": 1146,
+      "sha256": "1e1f8a44439982df840791d34836f06b84e343b946059788169fbae7ed793a8c",
+      "present": true
+    }
+  ],
+  "missing_install_metadata": [],
+  "excluded": {
+    "dirs": [
+      ".git",
+      ".pytest_cache",
+      ".pytest_tmp",
+      "__pycache__",
+      "test",
+      "work"
+    ],
+    "dir_prefixes": [
+      ".pytest-tmp",
+      ".pytest_tmp"
+    ],
+    "suffixes": [
+      ".pyc",
+      ".pyo",
+      ".md"
+    ],
+    "names": [
+      "*.bak.*",
+      ".*",
+      "implementation_manifest.json"
+    ]
+  },
+  "note": "complete release listing; the runtime identity is the digest of the inner package, install metadata is verified separately",
+  "ok": true
+}

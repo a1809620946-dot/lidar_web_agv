@@ -1,0 +1,99 @@
+{
+  "node": "station_controller",
+  "role": "channel A - controller view",
+  "session": "unknown:1750001086",
+  "boot_id": "unknown",
+  "thresholds": {
+    "combined_min_age_s": -0.25,
+    "combined_max_age_s": 0.75,
+    "edge_max_silence_s": 0.75,
+    "progress_max_silence_s": 0.75,
+    "amcl_future_tolerance_s": 1.0,
+    "clock_jump_limit_s": 0.1,
+    "snapshot_max_age_s": 0.5,
+    "prepare_min_new_stamps": 5
+  },
+  "odom_stale_s": 0.5,
+  "scan_stale_s": 0.75,
+  "prepare_min_new_stamps": 5,
+  "source_fingerprint": {
+    "station_demo.py": "ec8e2d5d7930c80ee611d65e0fdb997f0a3464135012180cb1a8fe0f7dd375b2",
+    "localization_health.py": "ef636d5744abf81b5909638e057ad05948490bf1b4e3cba6f9154dd0127892dc",
+    "motion_trace.py": "9aafaa488c70ef0c7d0041f1d6bd81d02e2183927e15de3b54343b03cbc73f34"
+  },
+  "run_id": "20261124-154512",
+  "started_at": "2026-11-24T15:45:12.227+08:00",
+  "pid": 13956,
+  "doc": "30_瀹氫綅瓒呮椂涓庣湡瀹炴晠闅滈棴鐜痏V2_1",
+  "schema": "s100.trace/1",
+  "clock_domain": "monotonic+wall(boot scoped)",
+  "finished_at": "2026-11-24T15:45:12.258+08:00",
+  "status": "finished",
+  "samples_written": 1,
+  "samples_dropped": 0,
+  "bytes_written": 1024,
+  "evidence_incomplete": false,
+  "incomplete_reasons": [],
+  "record_errors": 0,
+  "last_record_error": null,
+  "field_conflicts": [],
+  "summary": {
+    "state": "IDLE",
+    "loop": {
+      "tick_ms": null,
+      "interval_ms": null,
+      "lookup_ms": {
+        "count": 2,
+        "p50": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "snapshot_ms": null,
+      "overruns_100ms": 0
+    },
+    "localization": {
+      "healthy": true,
+      "code": "OK",
+      "detail": "定位正常",
+      "session": "unknown:1750001086",
+      "combined_age_s": 0.0,
+      "progress_silence_s": 0.0,
+      "lookup_ms": 0.0,
+      "query_errors": 0,
+      "query_count": 2,
+      "edges": {
+        "map->odom_combined": {
+          "edge": "map->odom_combined",
+          "stamp": 1011.1,
+          "source": "map",
+          "count": 203,
+          "new": 203,
+          "duplicate": 0,
+          "backward": 0,
+          "invalid": 0
+        },
+        "odom_combined->base_footprint": {
+          "edge": "odom_combined->base_footprint",
+          "stamp": 1010.1,
+          "source": "odom_combined",
+          "count": 203,
+          "new": 203,
+          "duplicate": 0,
+          "backward": 0,
+          "invalid": 0
+        }
+      }
+    },
+    "scan_age_s": 0.05,
+    "odom_age_s": 0.05,
+    "shutdown": {
+      "reason": "harness_end",
+      "fatal": null,
+      "mission_state": "CANCELED",
+      "stop_confirmed": false,
+      "phase": ""
+    },
+    "trace_failures": 0,
+    "trace_last_error": null
+  }
+}

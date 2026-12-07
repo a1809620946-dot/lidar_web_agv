@@ -1,0 +1,6 @@
+﻿ M scripts/deploy-to-board.ps1
+?? archive/plan112-baseline-20261114/
+?? board/simple_follower_ros2/simple_follower_ros2/conveyor_control.py
+?? board/simple_follower_ros2/simple_follower_ros2/io_control_tui.py
+?? board/simple_follower_ros2/test/test_conveyor_control.py
+?? docs/IO_CONTROL_TUI.md

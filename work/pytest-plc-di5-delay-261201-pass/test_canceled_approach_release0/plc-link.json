@@ -1,0 +1,1 @@
+{"phase": "CANCELED", "mission_id": "dock", "worker": "worker", "cancel": true, "message": "车辆任务已结束，取消 PLC 联动"}

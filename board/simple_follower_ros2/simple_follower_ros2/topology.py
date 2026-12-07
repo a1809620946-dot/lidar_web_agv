@@ -8,6 +8,7 @@ Nav2 FollowPath/MPPI.
 from dataclasses import dataclass, field, replace
 import hashlib
 import heapq
+from ipaddress import IPv4Address
 import json
 import math
 import re
@@ -17,6 +18,9 @@ from simple_follower_ros2.docking_debug import FORWARD_STRATEGY, LINE_STRATEGY
 from simple_follower_ros2.map_data import MapError
 from simple_follower_ros2.ordinary_arrival import (
     EXECUTION_PROFILE_NAV_LINE_STOP_V2,
+    EXECUTION_PROFILE_NAV_LINE_STOP_V25,
+    ROLE_PASS_THROUGH,
+    straight_through,
     FAIL_PROFILE_REQUIRED,
     FAIL_PROFILE_UNSUPPORTED,
     POLICY_INCOMING_HEADING_V2,
@@ -41,6 +45,7 @@ ID_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
 NODE_KINDS = ('normal', 'dock')
 LEGACY_NODE_KINDS = {'station': 'normal', 'junction': 'normal'}
 DOCK_MODES = ('nav', 'aruco')
+MAX_DOCKS_PER_MAP = 2
 #: Reference values, not site measurements.  Plan 72 P1: the operator may edit
 #: every one of them; the numbers below only make a freshly taught dock
 #: executable instead of silently treating ``null`` as zero.  The actual
@@ -151,12 +156,27 @@ class DockConfig:
     wait_timeout_s: float = DOCK_WAIT_TIMEOUT_S
     return_policy: DockReturn = field(default_factory=DockReturn)
     forward_strategy: str = FORWARD_STRATEGY
+    plc_ip: Optional[str] = None
+
+    def __post_init__(self):
+        if self.plc_ip is not None and not isinstance(self.plc_ip, str):
+            raise TopologyError('站台 PLC IP 必须是有效的 IPv4 地址')
+        value = self.plc_ip.strip() if isinstance(self.plc_ip, str) else self.plc_ip
+        if value in (None, ''):
+            object.__setattr__(self, 'plc_ip', None)
+            return
+        try:
+            address = IPv4Address(value)
+        except ValueError as error:
+            raise TopologyError('站台 PLC IP 必须是有效的 IPv4 地址') from error
+        object.__setattr__(self, 'plc_ip', str(address))
 
     def to_dict(self):
         strategy = ({'forward_strategy': self.forward_strategy}
                     if self.forward_strategy != FORWARD_STRATEGY else {})
         return {
             **strategy,
+            **({'plc_ip': self.plc_ip} if self.plc_ip else {}),
             'profile_id': self.profile_id,
             'profile_revision': self.profile_revision,
             'handover_yaw': self.handover_yaw,
@@ -232,6 +252,7 @@ def dock_config_from_dict(data):
         wait_timeout_s=wait,
         return_policy=dock_return_from_dict(data.get('return')),
         forward_strategy=data.get('forward_strategy', FORWARD_STRATEGY),
+        plc_ip=data.get('plc_ip'),
     )
 
 
@@ -528,6 +549,21 @@ def validate_graph(graph, min_edge_length=DEFAULT_MIN_EDGE_LENGTH):
     return nodes
 
 
+def validate_dock_stations(graph):
+    """Validate the station configuration on graph writes."""
+    docks = [node for node in graph.nodes if node.kind == 'dock']
+    if len(docks) > MAX_DOCKS_PER_MAP:
+        raise TopologyError(f'每张地图最多配置 {MAX_DOCKS_PER_MAP} 个精停码头')
+    bindings = {}
+    for node in docks:
+        ip = node.docking.plc_ip if node.docking is not None else None
+        if ip is None:
+            continue
+        if ip in bindings:
+            raise TopologyError(f'站台 PLC IP {ip} 已绑定码头 {bindings[ip]}')
+        bindings[ip] = node.id
+
+
 def _edge_length(nodes, edge):
     source = nodes[edge.from_node]
     target = nodes[edge.to_node]
@@ -742,9 +778,16 @@ def compile_route(graph, start_node, goal_node, active_map_id,
                 if yaw is None or not math.isfinite(yaw):
                     raise TopologyError(
                         f'节点 {node_id} 与上一点过近，无法计算驶入朝向')
+                through = (
+                    (expanded or {}).get('execution_profile') == EXECUTION_PROFILE_NAV_LINE_STOP_V25
+                    and ordered_node_ids is None and not final and node.kind == 'normal'
+                    and node.docking is None and node.dock_distance is None
+                    and node.dock_mode in (None, '', 'nav')
+                    and straight_through(previous, node, nodes[node_ids[index + 1]]))
                 points.append(Waypoint(
                     x=float(node.x), y=float(node.y), yaw=float(yaw),
-                    node_id=node_id, stop_role=ROLE_ORDINARY_STOP,
+                    node_id=node_id,
+                    stop_role=(ROLE_PASS_THROUGH if through else ROLE_ORDINARY_STOP),
                     yaw_source=YAW_SOURCE_INCOMING,
                     spin_allowed=ordinary_config.node_spin_allowed(node_id)))
         else:
@@ -865,6 +908,16 @@ def validate_route_geometry(grid, compiled, robot_radius=DEFAULT_ROBOT_RADIUS,
                 f'边 {compiled.edge_ids[index]} ({start_id}->{end_id}) '
                 f'通行净空不足（检查 {2 * cells + 1}×{2 * cells + 1} 格 '
                 f'≈ {span:.2f}×{span:.2f} m）')
+    start = compiled.points[0]
+    merged = False
+    for point in compiled.points[1:]:
+        if point.stop_role == ROLE_PASS_THROUGH:
+            merged = True
+            continue
+        if merged and not grid.segment_clear((start.x, start.y), (point.x, point.y), radius):
+            raise TopologyError(f'连续通过路段 {start.node_id}->{point.node_id} 净空不足')
+        start = point
+        merged = False
     return True
 
 

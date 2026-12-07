@@ -246,7 +246,9 @@ test("paired mode never falls back to the newest-TF projection", () => {
 });
 
 test("the backend marks paired mode by always sending the visual block", () => {
-  assert.match(appSource, /visual_feed=None\)/);
+  // The composition root also passes the conveyor task store now (plan 123);
+  // the injection point itself is what this asserts.
+  assert.match(appSource, /visual_feed=None[,)]/);
   assert.match(appSource, /pairing = visual_feed\.latest\(\)/);
   assert.match(appSource, /visual_feed\.waiting_payload\(\)/);
   assert.match(appSource, /payload\['visual'\] = pairing/);
@@ -546,17 +548,24 @@ test("P3 keeps exactly three main entries and deletes the old cards", () => {
   assert.doesNotMatch(workbench, /data-wb-panel="docking"/);
 });
 
-test("app.js owns the page router and the six dock stages", () => {
+test("app.js owns the page router and the seven dock stages", () => {
   assert.match(appJs, /function setPage\(/);
   assert.match(appJs, /CustomEvent\("s100:page"/);
   assert.match(appJs, /const DOCK_STEPS/);
   assert.match(appJs, /id="dockProgress"|dockProgress/);
-  for (const label of ["粗导航", "等标签", "精停", "精停停车", "倒车返航", "返航停车"]) {
+  // Plan 123 C06: the conveyor stage is a first-class segment between the
+  // docking stop and the return, in both the odom and the visual lists.
+  for (const label of ["粗导航", "等标签", "精停", "精停停车", "传送带执行", "倒车返航", "返航停车"]) {
     assert.ok(appJs.includes(label), `missing dock stage ${label}`);
   }
+  assert.match(appJs, /CONVEYOR_TASK: 4/);
+  assert.match(appJs, /CONVEYOR_TASK: 4,\n  VISUAL_RETREAT: 5/);
   // Docking completion is explicitly not task completion.
-  assert.match(appJs, /精停已达标，仍待倒车返航；整项未完成/);
+  assert.match(appJs, /精停已达标，仍待传送带执行与倒车返航；整项未完成/);
   assert.match(appJs, /整项完成（已回到交接点）/);
+  assert.match(appJs, /正在执行传送带流程；完成且输出停止后才会倒车/);
+  // An unknown phase must not be rendered as the first stage.
+  assert.match(appJs, /当前阶段无法识别/);
   // Plan 79 adds the visual retreat and the optional handover-area turn.
   for (const label of ["视觉倒退", "倒退停车", "交接区转向"]) {
     assert.ok(appJs.includes(label), `missing visual stage ${label}`);
@@ -586,18 +595,25 @@ test("docking page is normal document flow, not a sticky overlay", () => {
   assert.doesNotMatch(dockingSource, /data-wb-panel/);
 });
 
-test("workbench shows six dock segments and a real dock readiness summary", () => {
+test("workbench shows seven dock segments and a real dock readiness summary", () => {
   assert.match(workbench, /DOCK_MISSION_STEPS/);
   assert.match(workbench, /appendMissionProgress/);
-  assert.match(workbench, /精停已达标，仍待倒车返航；整项未完成/);
+  // Plan 123 C06: both stage lists carry the conveyor stage, and an unknown
+  // phase is reported instead of being back-filled as "粗导航".
+  assert.match(workbench, /label: "传送带执行", phases: \["CONVEYOR_TASK"\]/);
+  assert.equal((workbench.match(/label: "传送带执行"/g) || []).length, 2);
+  assert.match(workbench, /精停已达标，仍待传送带执行与倒车返航；整项未完成/);
+  assert.match(workbench, /正在执行传送带流程；完成且输出停止后才会倒车/);
+  assert.match(workbench, /阶段无法识别/);
+  assert.doesNotMatch(workbench, /found < 0 \? 0 : found/);
   assert.match(workbench, /id="wbDockReadiness"/);
   assert.match(workbench, /交接朝向：/);
   assert.match(workbench, /仅倒车（后方雷达）/);
-  // Plan 79: the visual experiment has its own eight-segment history.
+  // Plan 79: the visual experiment has its own nine-segment history.
   assert.match(workbench, /DOCK_VISUAL_MISSION_STEPS/);
   assert.match(workbench, /视觉倒退/);
   assert.match(workbench, /交接区转向/);
-  assert.match(workbench, /精停已达标，仍待视觉倒退退回交接区；整项未完成/);
+  assert.match(workbench, /精停已达标，仍待传送带执行与视觉倒退；整项未完成/);
   // Only the map page may keep the map/visual sockets open.
   assert.match(workbench, /state\.pageVisible/);
   assert.match(workbench, /pageVisible\s*\n?\s*&&\s*state\.tab === "mapping"/);

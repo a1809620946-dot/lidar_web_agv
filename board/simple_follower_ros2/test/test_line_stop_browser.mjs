@@ -145,7 +145,7 @@ test("plan 50: original task page drives a V2 mission to the real terminal state
 
     // 1. Capability drives the default: activated + site_ready means the new
     //    profile is preselected and the legacy option says what it is not.
-    await until(`document.querySelector('#wbExecutionProfile').value === "nav_line_stop_v2"`);
+    await until(`document.querySelector('#wbExecutionProfile').value === "nav_line_stop_v25"`);
     assert.equal(await evaluate(
       `Array.from(document.querySelector('#wbExecutionProfile').options)
         .find(o => o.value === 'legacy_v1').textContent.includes('未按本版验收')`),
@@ -158,6 +158,12 @@ test("plan 50: original task page drives a V2 mission to the real terminal state
       `document.querySelector('#wbExecutionProfile').selectedOptions[0].textContent`),
     /测试配置/);
 
+    // Exercise V2 explicitly after verifying the V2.5 default.
+    await evaluate(`(() => {
+      const select = document.querySelector('#wbExecutionProfile');
+      select.value = 'nav_line_stop_v2';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
     // 2. Pick start/goal and preview from the original buttons.
     await evaluate(`(() => {
       const start = document.querySelector('#wbStartNode');
@@ -178,6 +184,20 @@ test("plan 50: original task page drives a V2 mission to the real terminal state
     assert.match(planText, /n2: 0\.0°/);
     assert.match(planText, /n3: 90\.0°/);
     assert.match(planText, /参考点: base_footprint/);
+    await evaluate(`(() => {
+      document.querySelector('#wbCustomRoute').click();
+      document.querySelector('#wbCustomAdd').click();
+      document.querySelector('[aria-label="上移终点"]').click();
+      const via = document.querySelector('#wbCustomNodes select[aria-label="途经 1"]');
+      via.value = 'n2';
+      via.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('#wbPlanRoute').click();
+    })()`);
+    await until(`document.querySelector('#wbPlan').textContent.includes('n1 -> n2 -> n3')`);
+    await evaluate(`document.querySelector('[aria-label="上移途经 1"]').click()`);
+    assert.match(await evaluate(`document.querySelector('#wbPlan').textContent`), /重新预览/);
+    await evaluate(`document.querySelector('#wbCustomRoute').click(); document.querySelector('#wbPlanRoute').click()`);
+    await until(`document.querySelector('#wbPlan').textContent.includes('execution_profile: nav_line_stop_v2')`);
     // Plan 52 R1: the page shows the *effective* braking numbers and their source.
     assert.match(planText, /有效制动参数: τ=0\.25 s, a=0\.12 m\/s² · 现场实测/);
 

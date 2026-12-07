@@ -8,6 +8,7 @@ overshoot, a missing capture.
 """
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -47,6 +48,7 @@ from simple_follower_ros2.ordinary_arrival import (
     YAW_SOURCE_INCOMING,
     ROLE_ORDINARY_STOP,
     ROLE_START_ANCHOR,
+    ROLE_PASS_THROUGH,
     YAW_SOURCE_NONE,
 )
 from simple_follower_ros2.path_guidance import GuidanceParams, GuidanceError
@@ -490,3 +492,46 @@ def test_budget_constants_match_the_plan():
     assert stop.verify_timeout_s == 3.0
     assert stop.departure_timeout_s == 30.0
     assert math.degrees(stop.departure_tolerance_rad) == pytest.approx(1.0)
+
+
+def test_v25_passes_collinear_node_and_keeps_terminal_precision():
+    intermediate = node(1., 0., 'way', 0.)
+    goal = node(2.04, 0., 'goal', 0.)
+    results = []
+    for smooth in (False, True):
+        points = [anchor(), replace(intermediate, stop_role=ROLE_PASS_THROUGH)
+                  if smooth else intermediate, goal]
+        plant = DifferentialPlant(seed=11)
+        plant.place(0., 0., 0.)
+        result = run_case(pilot_for(
+            points, smooth=smooth, guidance_params=GuidanceParams(
+                v_max=.20, approach_v_max=.08, terminal_v_max=.04)),
+            plant, goal_truth=(2.04, 0., 0.))
+        assert result['state'] == 'SUCCEEDED', result['message']
+        assert summary_row('straight', result, seed=11)['arrival_ok'] is True
+        results.append(result)
+    baseline, improved = results
+    assert any(row['index'] == 1 for row in baseline['history'])
+    assert not any(row['index'] == 1 for row in improved['history'])
+    terminal = next(row for row in improved['history'] if row['phase'] == PHASE_TERMINAL)
+    assert terminal['v_cmd'] > 0.
+    assert improved['duration_s'] < baseline['duration_s']
+
+
+@pytest.mark.parametrize('smooth,second_y,expected',[ (False, 0., 4), (True, 0., 2),
+                                                          (True, .025, 4)])
+def test_v25_converged_static_updates_or_full_fallback(smooth, second_y, expected):
+    pilot = pilot_for(straight(), smooth=smooth, require_localization_settle=True)
+    count = 0
+    for step in range(1, 100):
+        t = step * .05
+        feed(pilot, 0., 0., 0., t, t)
+        token = pilot.departure_update_request
+        if token:
+            count += 1
+            assert pilot.departure_update_result(
+                token, tf_stamp=t+.1, amcl_pose=(0., second_y if count==2 else 0., 0.))
+        if pilot.phase == PHASE_TRACK:
+            break
+    assert pilot.phase == PHASE_TRACK
+    assert count == expected

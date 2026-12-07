@@ -1,6 +1,7 @@
 """Offline tests for authentication, ownership, modes, and pose gating."""
 
 import unittest
+from unittest.mock import patch
 
 from simple_follower_ros2.web_backend.control import (
     ALL_PROFILE_UNITS,
@@ -102,6 +103,15 @@ class SecurityManagerTest(unittest.TestCase):
             self.security.authenticate(session.token)
         self.clock.now += 1
         self.security.login('admin', 'correct horse')
+
+    def test_system_clock_jump_does_not_expire_session(self):
+        with patch('time.time', return_value=946684800):
+            security = SecurityManager(self.config)
+            session = security.login('admin', 'correct horse')
+        with patch('time.time', return_value=1795400000):
+            self.assertEqual(security.authenticate(session.token), session)
+            expiry = security.session_payload(session)['expires_at']
+            self.assertAlmostEqual(expiry, 1795400000 + 60, delta=1)
 
     def test_csrf_origin_and_host_validation(self):
         session = self.security.login('admin', 'correct horse')

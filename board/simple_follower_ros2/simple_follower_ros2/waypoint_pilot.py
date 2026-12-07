@@ -10,6 +10,7 @@ import yaml
 from simple_follower_ros2.ordinary_arrival import (
     ROLE_ORDINARY_STOP,
     ROLE_START_ANCHOR,
+    ROLE_PASS_THROUGH,
     YAW_SOURCE_INCOMING,
     YAW_SOURCE_NONE,
     expand_execution_profile,
@@ -282,7 +283,7 @@ def waypoint_from_payload(item):
         raise RouteError('路径点 node_id 必须是字符串')
     stop_role = item.get('stop_role')
     if stop_role is not None and stop_role not in (
-            ROLE_START_ANCHOR, ROLE_ORDINARY_STOP):
+            ROLE_START_ANCHOR, ROLE_ORDINARY_STOP, ROLE_PASS_THROUGH):
         raise RouteError('路径点 stop_role 无效')
     yaw_source = item.get('yaw_source')
     if yaw_source is not None and yaw_source not in (

@@ -9,6 +9,7 @@ import pytest
 from simple_follower_ros2.conveyor_control import (
     DO_BACKWARD,
     DO_FORWARD,
+    DO_TASK_GREEN,
     InterlockedOutputs,
     WorkPermit,
 )
@@ -256,8 +257,8 @@ def test_permit_does_not_block_non_motion_or_disable_paths():
     outputs, writes, _ = make_outputs(permit=permit)
 
     outputs.set_output(0, True)
-    outputs.set_output(6, True)
-    assert outputs.states[0] and outputs.states[6]
+    outputs.set_output(DO_TASK_GREEN, True)
+    assert outputs.states[0] and outputs.states[DO_TASK_GREEN]
 
     outputs.conveyor_stop()
     outputs.set_output(DO_FORWARD, False)
@@ -266,7 +267,7 @@ def test_permit_does_not_block_non_motion_or_disable_paths():
     assert not any(outputs.states.values())
     assert writes == [
         (0, True),
-        (6, True),
+        (DO_TASK_GREEN, True),
         (DO_BACKWARD, False),
         (DO_FORWARD, False),
     ] + [(channel, False) for channel in range(8)]

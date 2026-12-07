@@ -1,0 +1,21 @@
+{
+  "implementation_id": "impl-473ea92840593c31",
+  "successful_docking_runs": [
+    {
+      "id": "mission-4a9b0b6983cb47b3",
+      "profile": "nav_line_stop_v25",
+      "phase": "AT_DOCK",
+      "finished_at": "2026-11-27T11:42:36+08:00",
+      "return_speed_m_s": 0.2,
+      "dock_profile_revision": 20
+    },
+    {
+      "id": "mission-6b185f0110e74ed4",
+      "profile": "nav_line_stop_v2",
+      "phase": "AT_DOCK",
+      "finished_at": "2026-11-27T11:39:29+08:00",
+      "return_speed_m_s": 0.2,
+      "dock_profile_revision": 20
+    }
+  ]
+}

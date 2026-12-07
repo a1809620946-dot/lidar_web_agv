@@ -1,0 +1,53 @@
+{
+  "schema": "s100.deploy-allowlist/1",
+  "packages": {
+    "S0": [
+      "board/simple_follower_ros2/test/test_plan112_docking_search.py",
+      "board/simple_follower_ros2/test/test_plan112_reasons.py"
+    ],
+    "S1": [
+      "board/simple_follower_ros2/simple_follower_ros2/docking_debug.py",
+      "board/simple_follower_ros2/simple_follower_ros2/station_demo.py",
+      "board/simple_follower_ros2/simple_follower_ros2/dock_mission.py",
+      "board/simple_follower_ros2/simple_follower_ros2/data_store.py",
+      "board/simple_follower_ros2/simple_follower_ros2/docking_runtime.py",
+      "board/simple_follower_ros2/test/test_data_store_v2.py",
+      "board/simple_follower_ros2/test/test_plan112_docking_search.py",
+      "board/simple_follower_ros2/test/test_plan112_reasons.py"
+    ],
+    "S2": [
+      "board/simple_follower_ros2/simple_follower_ros2/docking_pose_control.py",
+      "board/simple_follower_ros2/simple_follower_ros2/cubic_capture.py",
+      "board/simple_follower_ros2/simple_follower_ros2/docking_debug.py",
+      "board/simple_follower_ros2/simple_follower_ros2/docking_runtime.py",
+      "board/simple_follower_ros2/test/test_docking_debug.py",
+      "board/simple_follower_ros2/test/test_data_store_v2.py",
+      "board/simple_follower_ros2/test/test_plan112_docking_search.py",
+      "board/simple_follower_ros2/test/test_plan112_reasons.py"
+    ],
+    "S3": [
+      "board/simple_follower_ros2/simple_follower_ros2/docking_debug.py",
+      "board/simple_follower_ros2/test/test_plan112_docking_search.py",
+      "board/simple_follower_ros2/test/test_docking_debug.py"
+    ],
+    "S4": [
+      "board/simple_follower_ros2/simple_follower_ros2/station_demo.py",
+      "board/simple_follower_ros2/simple_follower_ros2/docking_debug.py",
+      "board/simple_follower_ros2/simple_follower_ros2/docking_runtime.py",
+      "board/simple_follower_ros2/simple_follower_ros2/dock_mission.py",
+      "board/simple_follower_ros2/simple_follower_ros2/data_store.py",
+      "board/simple_follower_ros2/test/test_data_store_v2.py",
+      "board/simple_follower_ros2/test/test_plan112_docking_search.py",
+      "board/simple_follower_ros2/test/test_plan112_reasons.py"
+    ],
+    "S5": [
+      "board/simple_follower_ros2/simple_follower_ros2/conveyor_control.py",
+      "board/simple_follower_ros2/test/test_plan112_work_permit.py"
+    ],
+    "S6": [
+      "scripts/deploy_check.py",
+      "scripts/plan112-allowlist.json",
+      "board/simple_follower_ros2/simple_follower_ros2/implementation_manifest.json"
+    ]
+  }
+}

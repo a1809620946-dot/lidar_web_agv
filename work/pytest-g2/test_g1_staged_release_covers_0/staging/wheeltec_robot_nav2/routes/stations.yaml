@@ -1,0 +1,37 @@
+# 到站点位表 —— 换场地/换地图后必须重新标定
+#
+# 新场地的正确做法：把车开到预备点（车头正对标记板），用 station_teach 录点，
+# 不要手填坐标。这个文件里现在是模板占位（enabled: false），
+# 未标定的站点会被 station_demo 和 station-web 拒绝执行。
+#
+# frame_id       : 坐标所在坐标系，固定 map
+# dock_mode      : 全局默认精停方式
+#                  aruco = 粗导航到位后切 ArUco 视觉精停（需要相机 + 标记板）
+#                  nav   = 粗导航直接当到站，不做视觉精停（没有标记板时用）
+# dock_distance  : aruco 精停时车头到标记板的目标距离（m）
+# station.dock   : 单站覆盖 dock_mode（比如有的站有板、有的站没有）
+# station.yaw    : 车头朝向（rad）；也可写 oz/ow，二选一
+#
+# 录完点后让控制器热加载（不必重启 station-web）：
+#   ros2 service call /station_controller/reload_stations std_srvs/srv/Trigger
+
+frame_id: map
+dock_mode: aruco
+dock_distance: 0.25
+
+stations:
+  - name: a
+    enabled: false
+    x: 0.0
+    y: 0.0
+    yaw: 0.0
+  - name: b
+    enabled: false
+    x: 0.0
+    y: 0.0
+    yaw: 0.0
+  - name: c
+    enabled: false
+    x: 0.0
+    y: 0.0
+    yaw: 0.0

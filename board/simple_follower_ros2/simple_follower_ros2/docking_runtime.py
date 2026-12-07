@@ -40,7 +40,7 @@ from simple_follower_ros2 import docking_controller, docking_geometry
 from simple_follower_ros2.docking_debug import (
     DockingRun, EntryTracker, FORWARD_STRATEGY, LINE_BRAKE, LINE_STRATEGY,
     MIN_STABLE_FRAMES, SCHEMA_VERSION, calibration_config_hash, camera_readiness,
-    evaluate_docking_entry, manual_near_entry, migrate_config,
+    evaluate_docking_entry, line_entry_metrics, manual_near_entry, migrate_config,
     retreat_config_from_policy, validate_config)
 from simple_follower_ros2.waypoint_pilot import scan_has_obstacle
 from simple_follower_ros2.path_guidance import brake_bound
@@ -517,10 +517,11 @@ class DockingRuntime:
             self.geometry_info(), stable=stable, revision=s['revision'],
             require_entry_yaw=self._mission is not None)
 
-    def reference(self):
+    def reference(self, info=None):
         """Calibrated target projection: where the tag should sit in pixels."""
 
-        info = self.geometry_info()
+        if info is None:
+            info = self.geometry_info()
         intrinsics = info.get('intrinsics')
         target_z = info.get('target_z')
         if not intrinsics or not target_z:
@@ -750,6 +751,13 @@ class DockingRuntime:
         evaluation = self.evaluate()
         settings_snapshot = self._settings_view()
         run = self.run
+        config = run.config if run is not None else settings_snapshot['config']
+        geometry = self.geometry_info()
+        line_entry = None
+        if sample and sample['age'] <= config['lost_timeout']:
+            target_z = (config['target_distance'] if run is not None
+                        else geometry['target_z'])
+            line_entry = line_entry_metrics(sample, {**config, 'target_distance': target_z})
         run_info = None
         if run is not None:
             command = run.last.get('command', (0., 0.))
@@ -770,6 +778,7 @@ class DockingRuntime:
         return {
             **settings_snapshot,
             'sample': sample,
+            'line_entry': line_entry,
             'updated_at': int(time.time()),
             'camera': self.camera,
             'camera_fresh': now - self.camera_time < 2.,
@@ -791,7 +800,7 @@ class DockingRuntime:
             'operation': self.operation,
             'calibration': calibration,
             'controller': self.shadow,
-            'reference': self.reference(),
+            'reference': self.reference(geometry),
             'retreat': (None if self._retreat is None else {
                 'mission_id': self._retreat.get('mission_id'),
                 'node_id': self._retreat.get('node_id'),

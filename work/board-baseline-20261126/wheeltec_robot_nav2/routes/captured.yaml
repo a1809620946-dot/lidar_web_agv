@@ -1,0 +1,7 @@
+frame_id: map
+points:
+- index: 0
+  stamp: 1793262228.2382982
+  x: 0.753
+  y: -0.9232
+  yaw: -0.1253

@@ -1,9 +1,8 @@
 # SLAM Toolbox parameters for the S100 MAPPING profile.
 #
 # Used by launch/mapping.launch.py (s100-slam.service).  The frame names are the
-# ones this robot actually publishes: the chassis EKF publishes
-# `odom_combined -> base_footprint` (there is no plain `odom` frame), the lidar
-# driver publishes `/scan` in the `laser` frame, and the map is `map`.
+# mapping-specific wheel odometry is connected to the existing chassis TF by
+# mapping_odometry.py. The lidar publishes `/scan` in the `laser` frame.
 #
 # map_update_interval is 1 s instead of the upstream 5 s so the Web mapping page
 # shows the map growing while the operator drives.
@@ -19,7 +18,7 @@ slam_toolbox:
     ceres_loss_function: None
 
     # ROS Parameters
-    odom_frame: odom_combined
+    odom_frame: mapping_odom
     map_frame: map
     base_frame: base_footprint
     scan_topic: /scan
@@ -28,6 +27,7 @@ slam_toolbox:
     # Mapping behaviour
     debug_logging: false
     throttle_scans: 1
+    scan_queue_size: 5
     transform_publish_period: 0.02
     map_update_interval: 1.0
     resolution: 0.05

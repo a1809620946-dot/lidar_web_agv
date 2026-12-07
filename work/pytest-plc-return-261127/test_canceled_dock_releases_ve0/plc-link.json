@@ -1,0 +1,1 @@
+{"phase": "FAILED", "mission_id": "dock", "kind": "NAV_DOCK", "cancel": true, "vehicle_released": true, "message": "操作员已确认站台停止，AGV 输出已关闭"}

@@ -1,0 +1,529 @@
+{
+  "schema": "s100.implementation/1",
+  "built_at": "2026-11-27T11:22:52+08:00",
+  "implementation_id": "impl-5b83faaf1beefdad",
+  "source_digest": "5b83faaf1beefdad87cba2a5a2a587263d22dfe6b4ac7fd5424bb674d0c0d9c4",
+  "files": [
+    {
+      "path": "__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "path": "acc_test.py",
+      "sha256": "00ad848ab16438e87ffd3ed0f5acabe60d60a6553e39e03fc8a2a221d277c892",
+      "bytes": 26239
+    },
+    {
+      "path": "adjust_hsv.py",
+      "sha256": "cbf8e794784dc45a683ca6fa79345f4ce75c0bd9f3820936184a36634b0f2c25",
+      "bytes": 2791
+    },
+    {
+      "path": "ar_follow.py",
+      "sha256": "c76e541ae9e9e8d59ab3ab9279ee23f7e05661ef6672a3e712ec42589c7eadde",
+      "bytes": 4113
+    },
+    {
+      "path": "aruco_service.py",
+      "sha256": "6e0eb6221f49d469764d78a62a343dd4bc22a5833604d648d148fb7a8b29c08b",
+      "bytes": 2800
+    },
+    {
+      "path": "auth_tool.py",
+      "sha256": "de76bb02fba43b9acd6b2b71f57b28baa90229100ca3185d3f31e23cb28ddf0a",
+      "bytes": 3019
+    },
+    {
+      "path": "camera_stream.py",
+      "sha256": "09ef9783f2b978e4c62dbba553c9d56bf935018cf0c19f8e3350d58301d3454e",
+      "bytes": 4012
+    },
+    {
+      "path": "conveyor_control.py",
+      "sha256": "8e52d2439cd2554cc38577647ba50d2347067642be1318f534699352bef29d39",
+      "bytes": 17744
+    },
+    {
+      "path": "conveyor_hardware.py",
+      "sha256": "f396d75f24e046b633cf9b66597ac948a4e2430e82f37b01868c9cd0f65d18f5",
+      "bytes": 3513
+    },
+    {
+      "path": "conveyor_manual.py",
+      "sha256": "93ade773b3978f51426694f20d6ced2487f5d3f1d028d32ebc8feec94cead57c",
+      "bytes": 2801
+    },
+    {
+      "path": "conveyor_tasks.py",
+      "sha256": "ebd67a6abcd4f27247f70e280bca5b06a6e8c0d085a58696ed21053c3ac90b33",
+      "bytes": 6006
+    },
+    {
+      "path": "cubic_capture.py",
+      "sha256": "3ef14a2f19f252a171f377993a11057b32d68ce08a996fe244d9d3ea7fbf5e11",
+      "bytes": 3522
+    },
+    {
+      "path": "data_store.py",
+      "sha256": "1ca79110d242f3118237aaf34f42e7c718bf83ef38c9216b0b1d1fe12fd21c58",
+      "bytes": 56079
+    },
+    {
+      "path": "dock_mission.py",
+      "sha256": "a3cee37f9e51b5c7d5c39c680151406e6cc4b318581581f00475e3e68d812322",
+      "bytes": 99034
+    },
+    {
+      "path": "docking_controller.py",
+      "sha256": "f8d9f1d7b61d45b572ed7b875cd8562b3130a40bcb9e97c1c4ce10a6efb9bbfd",
+      "bytes": 13465
+    },
+    {
+      "path": "docking_debug.py",
+      "sha256": "b13fd82805141386c7a4d2a300115336d18a08d10117183bb35bbab14c941aeb",
+      "bytes": 103029
+    },
+    {
+      "path": "docking_geometry.py",
+      "sha256": "f9daedf7123bc9d7a27ebd79cd43b210fd620e9e887c4940c622caf3426bd1b0",
+      "bytes": 7949
+    },
+    {
+      "path": "docking_legacy_servo.py",
+      "sha256": "c399858b5eaff5168bf9357d628b169f0ca5caf951d322baf370b054dd875ada",
+      "bytes": 3669
+    },
+    {
+      "path": "docking_pose_control.py",
+      "sha256": "b593d4979821169307804e874c7f9f5712ba364f4046c1a63acbcbd8af58beb2",
+      "bytes": 43854
+    },
+    {
+      "path": "docking_runtime.py",
+      "sha256": "1932045f5894da41c07e1a5c090dd5a852c92e32a2cb4a5bc658774af4e7e07f",
+      "bytes": 86140
+    },
+    {
+      "path": "drift_probe.py",
+      "sha256": "7b5f8574b2212131a86920207e1bcb78fee4a7620e5cae33576a7b686a3ff982",
+      "bytes": 15868
+    },
+    {
+      "path": "implementation_id.py",
+      "sha256": "0323c7e80d6bdb074e501e694eeecad0d1818b1ef13caf20a376881a590cff9b",
+      "bytes": 20441
+    },
+    {
+      "path": "imu_bias.py",
+      "sha256": "685122623e361158586d6c18a33a532edafc760cb3426c15916a65b967e0d14e",
+      "bytes": 37857
+    },
+    {
+      "path": "imu_bias_filter.py",
+      "sha256": "6b4cadeb8b6df7dc85e866fda696670d72eb150446ae57a9aae6c0c7976d1a6f",
+      "bytes": 26699
+    },
+    {
+      "path": "imu_ekf_config.py",
+      "sha256": "3eb670e92a324bd06398d1679a0a02461273dc4b9ab87ea75207580b1f5308bc",
+      "bytes": 20895
+    },
+    {
+      "path": "io_control_tui.py",
+      "sha256": "8f5006011ea995037871b0bf19a7283c8de3c28e12d31961d90f6921e9bc9b7f",
+      "bytes": 13637
+    },
+    {
+      "path": "laserTracker.py",
+      "sha256": "84343ba38587a414e1c124a073c9ff3a255dd8f69addbdf3fa91dfe944479ed3",
+      "bytes": 3310
+    },
+    {
+      "path": "laserfollower.py",
+      "sha256": "b2ac9677c4de7aedd377d66b2539a007f66c92d523866c0ced01d62116abf2cc",
+      "bytes": 9351
+    },
+    {
+      "path": "line_capture_pilot.py",
+      "sha256": "7fba73ad53347230c215861da1d0d07bdcb4f328cd1738f23468f234e1c03ea8",
+      "bytes": 117760
+    },
+    {
+      "path": "line_follow.py",
+      "sha256": "c5e985d17dd008bd07d6fd20eefc72ccb22f8f1f6fa21835a4876dc1b47b6a4b",
+      "bytes": 5251
+    },
+    {
+      "path": "line_follow_model.py",
+      "sha256": "86e89e5a804d07177b7eeb5c39af05fff70cd8127362d8cdac1c0d4bf7b663c4",
+      "bytes": 5157
+    },
+    {
+      "path": "localization_health.py",
+      "sha256": "ef636d5744abf81b5909638e057ad05948490bf1b4e3cba6f9154dd0127892dc",
+      "bytes": 18868
+    },
+    {
+      "path": "map_data.py",
+      "sha256": "914784afc4b109bdb62904b2a1bce17c7588e8e1acd7eecfaf98e0e1607594e8",
+      "bytes": 8090
+    },
+    {
+      "path": "motion_policy_node.py",
+      "sha256": "4b739da328ac01218f8650445d944f3f836d184450b664e153c2654c2f47539d",
+      "bytes": 14276
+    },
+    {
+      "path": "motion_supervisor.py",
+      "sha256": "0260eb56f1a3bf55c23f5f26085ee8f409f606559a177cc77f884c82871aa7ad",
+      "bytes": 41614
+    },
+    {
+      "path": "motion_trace.py",
+      "sha256": "9aafaa488c70ef0c7d0041f1d6bd81d02e2183927e15de3b54343b03cbc73f34",
+      "bytes": 16250
+    },
+    {
+      "path": "navigation_controller.py",
+      "sha256": "ed821750d2b0d879bf02e0d4949e2df0a20040772ce5e710abbee8b4dcb40f57",
+      "bytes": 9008
+    },
+    {
+      "path": "navigation_pilot.py",
+      "sha256": "24a28999b4fadc4ccea60eff9b1ea4b8b7452dbf69705f5626bc1070a64888a2",
+      "bytes": 58664
+    },
+    {
+      "path": "ordinary_arrival.py",
+      "sha256": "2aa0ac259f41d35d31291f7c11d781e20378b459878251c3d3651248b0ec256c",
+      "bytes": 85544
+    },
+    {
+      "path": "path_guidance.py",
+      "sha256": "757f643e654de5ba77d8074fa66c0564518b8fb62851b561960aaa67abed774c",
+      "bytes": 19362
+    },
+    {
+      "path": "pose_capture.py",
+      "sha256": "08ad5bcd6fda75fe5b944c8353115ddcf6b2586eb1d407ff9841be3acbbbbfaa",
+      "bytes": 5348
+    },
+    {
+      "path": "predock.py",
+      "sha256": "d9d5420853455fdd791974ff1abbda9954a172e507a552ce33a1d675fc862d26",
+      "bytes": 6525
+    },
+    {
+      "path": "radarTracker.py",
+      "sha256": "6f84f22a1bc9794843b3879574b4de2fcfb77945607405d59d0ac71e51dbbd9f",
+      "bytes": 4073
+    },
+    {
+      "path": "radarfollower.py",
+      "sha256": "93b14cc981e6e03f3e13e4b093b6ca48d635b0b2c96ede29a36775d38dbb9798",
+      "bytes": 9021
+    },
+    {
+      "path": "radarkeyboard.py",
+      "sha256": "0fe03883b737cb38e5f6d6c3c650a95dc906df0a7c28ffd109d928e613a55fa8",
+      "bytes": 7271
+    },
+    {
+      "path": "route_runner.py",
+      "sha256": "60a8ee1c61d02d449a0cecfa8613b33b33698bb414fde54e51ec953573419a21",
+      "bytes": 10423
+    },
+    {
+      "path": "route_teach.py",
+      "sha256": "02c4dee646020830aeccfefd2908fdf4393fbb282105ad59b38a1bd101f71024",
+      "bytes": 8462
+    },
+    {
+      "path": "start_all.sh",
+      "sha256": "172feb86a3fb9cc2516c998eb544d08040e7d40e678bb3e3e02d0fde35a6d9fa",
+      "bytes": 2548
+    },
+    {
+      "path": "station_demo.py",
+      "sha256": "35f5b09c6b2a3c0f54dd1dfee35d33d74b37f72769c1cc07c2ad842491abe0f6",
+      "bytes": 284053
+    },
+    {
+      "path": "station_teach.py",
+      "sha256": "a2e4626f590c808cb063b5c72ceaf403503e0a7589ee02dff8012020f7a43864",
+      "bytes": 10023
+    },
+    {
+      "path": "station_test.py",
+      "sha256": "ddd29ac3304f26728e78f165909f1200dac96c10c03cf85db6eb82976be66150",
+      "bytes": 3064
+    },
+    {
+      "path": "station_web.py",
+      "sha256": "c047572eba4b6f347c922f03de5ebc553ad1162310729632e864b2213fd42af5",
+      "bytes": 19021
+    },
+    {
+      "path": "teleop.py",
+      "sha256": "22ef6557caf22beecaa902b7ce0d69f4d1c23011d743d436bd66b77822fa9d17",
+      "bytes": 13726
+    },
+    {
+      "path": "tf_probe.py",
+      "sha256": "45f0eb67e96fe85f7ebf9d11f0ab4f178c42e92e93ee9bf7adee7dbe00faf724",
+      "bytes": 17739
+    },
+    {
+      "path": "topology.py",
+      "sha256": "4d568dfa3e0977e5f47746045fbbef292461136534a78a169e854b51a5839945",
+      "bytes": 42109
+    },
+    {
+      "path": "visualFollower.py",
+      "sha256": "4f64e58dc3cd216e677c893797c7c72b86e0df7a9c103650c3dc81ca815a89d4",
+      "bytes": 8591
+    },
+    {
+      "path": "visualTracker.py",
+      "sha256": "be56139cbcad2f0277ed38cac9eea840d08b2883828b8d69f6aa148f4e193180",
+      "bytes": 7761
+    },
+    {
+      "path": "visual_tf.py",
+      "sha256": "9b67ee29b3c1e2d67fe9ecdddf4007781985a5f895d7883a89eb637a64373577",
+      "bytes": 12118
+    },
+    {
+      "path": "voyage_log.py",
+      "sha256": "40735c3c0f1c88b32bfb2bbb152dea5ecfac3bb26570f9b069537b516071fb00",
+      "bytes": 19358
+    },
+    {
+      "path": "voyage_recorder.py",
+      "sha256": "1baa32002850e4b27f87797413748fd5bb0cfbca8ce537ecac2554e5654ada10",
+      "bytes": 6891
+    },
+    {
+      "path": "waypoint_pilot.py",
+      "sha256": "473b01332054b9993dcc31f071fcb577d887c070beccd1ffe40f01c26b871fe7",
+      "bytes": 20131
+    },
+    {
+      "path": "web/app.css",
+      "sha256": "15a9b713c185c2f67ccf54d7fecdaa6dc901623eca85cfd708ae35f9d605370e",
+      "bytes": 20349
+    },
+    {
+      "path": "web/app.js",
+      "sha256": "61c147d73d7b40d77d0e84ed660fc22200e3cfed3982dc77547b99657858ce13",
+      "bytes": 20679
+    },
+    {
+      "path": "web/assets/WHEELTEC.pgm",
+      "sha256": "15064bf276e1204ad9dc81e0fa8dd9d0c9646f75fdc663bac3cfd0a6515a743f",
+      "bytes": 640015
+    },
+    {
+      "path": "web/assets/s100/S100_diff_robot.urdf",
+      "sha256": "5c3baa9dec6c3e1c6784f4ba4fc084b8d3db28b724eee6cac04ee4720a592054",
+      "bytes": 8359
+    },
+    {
+      "path": "web/assets/s100/base_link.STL",
+      "sha256": "e091de37e33e41023a09c8696052bce9cc9295a6d2cf40601a7de24faeb950ee",
+      "bytes": 12138334
+    },
+    {
+      "path": "web/assets/s100/camera_link.STL",
+      "sha256": "e1919370c222ce703c91cda90bc23ce672ba28a28e593b0de9781a9da5373eee",
+      "bytes": 1085484
+    },
+    {
+      "path": "web/assets/s100/laser.STL",
+      "sha256": "18a872440a2a7bdf0b14d2959f13bcb3a40d7a697aa73841b77fcaabc76f4447",
+      "bytes": 501284
+    },
+    {
+      "path": "web/assets/s100/lf_wheel_link.STL",
+      "sha256": "70a21f8b715c8363b0d5d7b2cd9b3e6c6067904a547dfd6de0bb9781a234564e",
+      "bytes": 113584
+    },
+    {
+      "path": "web/assets/s100/recharge_link.STL",
+      "sha256": "78d0c62b3c2474fa8eb4cca4715d3be2bdca2c66a340e3df792c01b851829156",
+      "bytes": 1236234
+    },
+    {
+      "path": "web/assets/s100/rf_wheel_link.STL",
+      "sha256": "1168fdab0f39871e89a787c96166e1e9578e3e5b65e14c273f3b7b571e92361d",
+      "bytes": 113584
+    },
+    {
+      "path": "web/assets/visualization.json",
+      "sha256": "37c73a86d5b04eef69b9b245ea577b013c0470b596e2eef44a0c4dcfd44392fc",
+      "bytes": 1131
+    },
+    {
+      "path": "web/auth.js",
+      "sha256": "f8b685ab804a74cab2e395a91379f375e3f76baff2b1c353d88a291bd899c07d",
+      "bytes": 4033
+    },
+    {
+      "path": "web/docking.css",
+      "sha256": "4652a26c93ca0c83a1d3525826c43efa63d28cb75135336128d240dd5c0a69c8",
+      "bytes": 12558
+    },
+    {
+      "path": "web/docking.js",
+      "sha256": "552c1a0266773a27dc2f6dfbe31ba2052563359cd68e7ae94a88cf367e6f6a29",
+      "bytes": 73526
+    },
+    {
+      "path": "web/geometry.js",
+      "sha256": "6a15f7b1960eb4d8ed5d4e0635de7372e0ec25846dd422f875fa5a5cc2a99998",
+      "bytes": 7382
+    },
+    {
+      "path": "web/index.html",
+      "sha256": "42b04626955f4a6513a6a8fad7b65314f2d33ec64e4c624ee0290054dd3374e7",
+      "bytes": 12977
+    },
+    {
+      "path": "web/live.js",
+      "sha256": "eabe1fdd1cadaa365a2d15d9ae3ffc098ff99997f77ebe39074b6f03099789f0",
+      "bytes": 7703
+    },
+    {
+      "path": "web/teleop.js",
+      "sha256": "ff51e82de99b23c3235d50c8b1d6bc4333a7f9ce02750a356b175fe653f36d36",
+      "bytes": 18923
+    },
+    {
+      "path": "web/vendor/LICENSE-three.txt",
+      "sha256": "4c40a1ef62450b857c3b2aaf294936304cd552d965fbcd9d32d4c5bcf4ba4454",
+      "bytes": 1081
+    },
+    {
+      "path": "web/vendor/OrbitControls.js",
+      "sha256": "471672386f759e4348da366831215c1b96b4f2c5aa31269d29a0258b98f9995e",
+      "bytes": 31590
+    },
+    {
+      "path": "web/vendor/STLLoader.js",
+      "sha256": "896d006a48b8f125385a485ccae154dadee801a953f0b45ceffe7ddd8a29ca93",
+      "bytes": 10029
+    },
+    {
+      "path": "web/vendor/three.module.min.js",
+      "sha256": "8da856fd9ddfe38fdb286da04bc1d85f3bf108bf083e0eac71cd276ec6674030",
+      "bytes": 675320
+    },
+    {
+      "path": "web/visualization.js",
+      "sha256": "3ccbf98d426238aba200cfa042bf03473b22527bfaf13cca152e0fbc7c73b3e2",
+      "bytes": 15380
+    },
+    {
+      "path": "web/workbench.css",
+      "sha256": "d02652020ac68a6a38e161e6a8e23c89d79ebe0380ef07f2174fd81798676e1c",
+      "bytes": 13337
+    },
+    {
+      "path": "web/workbench.js",
+      "sha256": "451067eb1e484b5f661eccbadbba68b8073cdb791ee25b585658ba47c13abc99",
+      "bytes": 178007
+    },
+    {
+      "path": "web_backend/__init__.py",
+      "sha256": "f71ad8a36d6ada786640ed8de2f1fe38b9f4bb5689527c8c5c7f44d88b184823",
+      "bytes": 294
+    },
+    {
+      "path": "web_backend/app.py",
+      "sha256": "5b38d7523188c1ad81189c32a02aaf0d8ffa7c236339778f22c60b86a32637fb",
+      "bytes": 68313
+    },
+    {
+      "path": "web_backend/camera.py",
+      "sha256": "e692a84510d4ac5c33c043575bfdfacc9888b0892f5d4bc995f3c87e893fc3e2",
+      "bytes": 1636
+    },
+    {
+      "path": "web_backend/commands.py",
+      "sha256": "2a06a4f1d8dc455a53091ecfedd676f7610a86cfd20ae05233799e28e1d071a6",
+      "bytes": 10325
+    },
+    {
+      "path": "web_backend/control.py",
+      "sha256": "1efcae77823770c29f79fb8aea9973c8fa578aaf8e9689ea5c4751b9a7287ad6",
+      "bytes": 9578
+    },
+    {
+      "path": "web_backend/conveyor_api.py",
+      "sha256": "d36100e79533839adf3b44aeb58f26310e41f3983c74ff951e41b4c5571254c4",
+      "bytes": 6025
+    },
+    {
+      "path": "web_backend/diagnostics.py",
+      "sha256": "542d09d9bff66a3eac96f9ff6a50b2a52d397c30ae1bec3dd3766624b3f29ebd",
+      "bytes": 1997
+    },
+    {
+      "path": "web_backend/docking_api.py",
+      "sha256": "a832901a7b8bfe9b49c0fa96dcce0d64b038d7f1dbe33fc295f1e5b73734175a",
+      "bytes": 11366
+    },
+    {
+      "path": "web_backend/lifecycle.py",
+      "sha256": "4322e768a1e6bfdd74747215167a58dc8e776168368a8304403cb078cb77d68a",
+      "bytes": 734
+    },
+    {
+      "path": "web_backend/map_image.py",
+      "sha256": "2965a60969bdf1cb2ba0b89212dced68592a46e285421fb7874e28687bed51aa",
+      "bytes": 5394
+    },
+    {
+      "path": "web_backend/modules.py",
+      "sha256": "128f5786ae1e21fe19c85a49ee7f7cfbfd67a0fec97a56c37634ba88341a0840",
+      "bytes": 11248
+    },
+    {
+      "path": "web_backend/pose_gate.py",
+      "sha256": "4281b3763756a977fa28dc49a766ee7c4d497fe24b357f5a29545153e756e545",
+      "bytes": 2374
+    },
+    {
+      "path": "web_backend/security.py",
+      "sha256": "4da013920dd1e1e9c191a373c18c10b6a97889b3335090dab9ef4bd5b46478db",
+      "bytes": 10016
+    },
+    {
+      "path": "web_backend/site_service.py",
+      "sha256": "e175146e81c9e26e203d4bca6a0388a99af8a90db92f4be117f2484cdd4c4514",
+      "bytes": 84117
+    },
+    {
+      "path": "web_backend/state.py",
+      "sha256": "9b3ee318241801333e837011c58fce0e3b262c4b241e82046423926ddd62442e",
+      "bytes": 3272
+    },
+    {
+      "path": "web_backend/streams.py",
+      "sha256": "a54dc4dfad531b828e4c88b09973a7dfda7da72d2b4646b83b2027be7b4a9b3d",
+      "bytes": 8563
+    },
+    {
+      "path": "web_backend/visual_feed.py",
+      "sha256": "7733169802d7e9e19affb6eeb6dbc322501b760d3e5c75f1913c151e2bb7ef3c",
+      "bytes": 11969
+    }
+  ],
+  "git": {
+    "head": "38fbaa20af4d4b339811e18b51f1dc67b278cdfd",
+    "branch": "lidar_web_agv",
+    "available": true
+  },
+  "note": "generated from the runtime sources themselves; this manifest is excluded from its own digest"
+}

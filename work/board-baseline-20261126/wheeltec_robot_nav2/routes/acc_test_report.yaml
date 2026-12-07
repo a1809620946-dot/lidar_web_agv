@@ -1,0 +1,9 @@
+frame_id: map
+generated: '2026-10-29 17:36:18'
+note: distance is measured against the goal published on /goal_pose; nav2 xy_goal_tolerance
+  is 0.10 m
+summary:
+  runs: 0
+  ok_runs: 0
+per_target: []
+runs: []

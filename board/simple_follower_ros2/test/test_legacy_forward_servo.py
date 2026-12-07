@@ -191,6 +191,19 @@ def test_zero_speed_failures_keep_their_phases():
                      'lateral': 0., 'yaw_deg': 0.}, 6.) == ('lost', 0., 0.)
 
 
+def test_debug_yaw_only_relaxes_entry_and_forward_approach():
+    config = {**DEFAULTS, 'entry_max_yaw_deg': 15., 'target_yaw_deg': -2.5}
+    sample = {'stamp': 1, 'age': 0., 'distance': .51,
+              'lateral': 0., 'yaw_deg': 13.4}
+    assert DockingRun(config, 0.).step(sample, 0.) == ('outside_entry', 0., 0.)
+    assert DockingRun(config, 0., require_entry_yaw=False).step(sample, 0.)[0] == 'approaching'
+    sample['distance'] = config['target_distance']
+    run = DockingRun(config, 0., require_entry_yaw=False)
+    assert run.step(sample, 0.) == ('waiting', 0., 0.)
+    assert run.step({**sample, 'stamp': 2}, 3.2) == (
+        'alignment_required', 0., 0.)
+
+
 def test_unreachable_band_mid_error_still_commands_forward():
     """The servo never claims a plan failed; it keeps approaching."""
 

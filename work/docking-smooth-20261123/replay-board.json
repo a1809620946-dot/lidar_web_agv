@@ -1,0 +1,258 @@
+{
+  "run_id": "2ac476bfd17e",
+  "reported_seconds": 47.99,
+  "sampled_points": 92,
+  "sampled_pause_points": 29,
+  "reported_pause_count": 26,
+  "median_log_interval_s": 0.54,
+  "patterned_disturbances": 21,
+  "median_visual_age_s": 0.0489,
+  "closure_cm_s": 1.482,
+  "sampled_replay": {
+    "original_2": {
+      "phases": {
+        "approaching": 21,
+        "waiting": 17,
+        "lost": 1
+      },
+      "sampled_positive_ticks": 21,
+      "peak_command_cm_s": 2.0,
+      "final_sampled_phase": "lost",
+      "last_elapsed_s": 19.906
+    },
+    "debounce_2": {
+      "phases": {
+        "approaching": 21,
+        "waiting": 17,
+        "lost": 1
+      },
+      "sampled_positive_ticks": 21,
+      "peak_command_cm_s": 2.0,
+      "final_sampled_phase": "lost",
+      "last_elapsed_s": 19.906
+    },
+    "candidate_2": {
+      "phases": {
+        "approaching": 21,
+        "waiting": 17,
+        "lost": 1
+      },
+      "sampled_positive_ticks": 21,
+      "peak_command_cm_s": 2.0,
+      "final_sampled_phase": "lost",
+      "last_elapsed_s": 19.906
+    },
+    "candidate_3": {
+      "phases": {
+        "approaching": 21,
+        "waiting": 17,
+        "lost": 1
+      },
+      "sampled_positive_ticks": 21,
+      "peak_command_cm_s": 3.0,
+      "final_sampled_phase": "lost",
+      "last_elapsed_s": 19.906
+    }
+  },
+  "closed_loop": {
+    "original_2": {
+      "1_frame_disturbances": {
+        "phase": "docked",
+        "time_s": 37.15,
+        "pauses": 17,
+        "holds": 0,
+        "pause_s": 4.85,
+        "distance_mm": 123.05,
+        "lateral_mm": 3.56,
+        "yaw_deg": 7.75,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "largest_moving_step_cm_s": 0.0
+      },
+      "3_frame_disturbances": {
+        "phase": "docked",
+        "time_s": 38.85,
+        "pauses": 17,
+        "holds": 0,
+        "pause_s": 6.55,
+        "distance_mm": 122.67,
+        "lateral_mm": 3.56,
+        "yaw_deg": 7.75,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ],
+        "largest_moving_step_cm_s": 0.0
+      }
+    },
+    "debounce_2": {
+      "1_frame_disturbances": {
+        "phase": "docked",
+        "time_s": 33.75,
+        "pauses": 8,
+        "holds": 10,
+        "pause_s": 2.15,
+        "distance_mm": 123.26,
+        "lateral_mm": 3.56,
+        "yaw_deg": 7.75,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          2.0
+        ],
+        "largest_moving_step_cm_s": 0.0
+      },
+      "3_frame_disturbances": {
+        "phase": "docked",
+        "time_s": 38.1,
+        "pauses": 17,
+        "holds": 11,
+        "pause_s": 5.8,
+        "distance_mm": 122.8,
+        "lateral_mm": 3.56,
+        "yaw_deg": 7.75,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "largest_moving_step_cm_s": 0.0
+      }
+    },
+    "candidate_2": {
+      "1_frame_disturbances": {
+        "phase": "docked",
+        "time_s": 33.75,
+        "pauses": 8,
+        "holds": 10,
+        "pause_s": 2.15,
+        "distance_mm": 123.26,
+        "lateral_mm": 3.56,
+        "yaw_deg": 7.75,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          2.0
+        ],
+        "largest_moving_step_cm_s": 0.0
+      },
+      "3_frame_disturbances": {
+        "phase": "docked",
+        "time_s": 38.1,
+        "pauses": 17,
+        "holds": 11,
+        "pause_s": 5.8,
+        "distance_mm": 122.8,
+        "lateral_mm": 3.56,
+        "yaw_deg": 7.75,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "largest_moving_step_cm_s": 0.0
+      }
+    },
+    "candidate_3": {
+      "1_frame_disturbances": {
+        "phase": "docked",
+        "time_s": 26.4,
+        "pauses": 7,
+        "holds": 11,
+        "pause_s": 1.9,
+        "distance_mm": 123.19,
+        "lateral_mm": 3.4,
+        "yaw_deg": 7.83,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ],
+        "largest_moving_step_cm_s": 0.0221
+      },
+      "3_frame_disturbances": {
+        "phase": "docked",
+        "time_s": 30.3,
+        "pauses": 15,
+        "holds": 9,
+        "pause_s": 5.25,
+        "distance_mm": 123.9,
+        "lateral_mm": 3.39,
+        "yaw_deg": 7.83,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          3.0,
+          3.0,
+          3.0
+        ],
+        "largest_moving_step_cm_s": 0.0224
+      }
+    }
+  },
+  "stop_checks": {
+    "radar": true,
+    "sustained_jump": true,
+    "hard_yaw": true,
+    "lost_marker": true
+  },
+  "wall_seconds": 0.9817
+}

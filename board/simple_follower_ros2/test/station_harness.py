@@ -539,7 +539,7 @@ class StationHarness:
         module = self.station_demo
         module.time = self.clock
 
-    def _lookup_pose(self, timeout=0.0):
+    def _lookup_pose(self, timeout=0.0, *, frame='map'):
         pose = self.plant.observed_pose()
         stamp = self.pose_stamp
         return self.station_demo.Pose2D(pose[0], pose[1], pose[2]), stamp

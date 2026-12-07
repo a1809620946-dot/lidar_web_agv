@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "points": [
+    {
+      "gap_m": 0.1,
+      "z_m": 0.5,
+      "yaw_deg": 0.0,
+      "margin": 0.4219,
+      "at": 1795678978.9118357
+    },
+    {
+      "gap_m": 0.05,
+      "z_m": 0.45,
+      "yaw_deg": 0.0,
+      "margin": 0.4219,
+      "at": 1795678978.9143686
+    },
+    {
+      "gap_m": 0.0,
+      "z_m": 0.4,
+      "yaw_deg": 0.0,
+      "margin": 0.4219,
+      "at": 1795678978.9182444
+    }
+  ],
+  "model": {
+    "valid": true,
+    "error": "",
+    "offset_m": 0.4,
+    "residual_std_m": 0.0,
+    "validated_min_z_m": 0.4,
+    "points": [
+      {
+        "gap_m": 0.1,
+        "z_m": 0.5,
+        "offset_m": 0.4,
+        "residual_m": -0.0
+      },
+      {
+        "gap_m": 0.05,
+        "z_m": 0.45,
+        "offset_m": 0.4,
+        "residual_m": -0.0
+      },
+      {
+        "gap_m": 0.0,
+        "z_m": 0.4,
+        "offset_m": 0.4,
+        "residual_m": -0.0
+      }
+    ],
+    "worst_point": 0,
+    "config_hash": "3317b24a1ddf75fd",
+    "created_at": 1795678978.9205189
+  },
+  "saved_at": 1795678978.9207308
+}

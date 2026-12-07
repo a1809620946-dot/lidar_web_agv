@@ -1,0 +1,24 @@
+{
+  "map": {
+    "name": "WHEELTEC",
+    "image": "/static/assets/WHEELTEC.pgm",
+    "resolution": 0.05,
+    "origin": [-20.0, -20.0, 0.0]
+  },
+  "laser": {
+    "offset": [0.08874, 0.00067, 0.11102]
+  },
+  "model": {
+    "name": "S100_diff_robot",
+    "urdf": "/static/assets/s100/S100_diff_robot.urdf",
+    "asset_base": "/static/assets/s100",
+    "meshes": [
+      {"file": "base_link.STL", "position": [0.0, 0.0, 0.0277], "rotation": [0.0, 0.0, 0.0], "material": "base"},
+      {"file": "camera_link.STL", "position": [0.1681598, 0.000078, 0.214404], "rotation": [0.0, 0.0, 0.0], "material": "sensor"},
+      {"file": "laser.STL", "position": [0.1561988, 0.0, 0.1461315], "rotation": [0.0, 0.0, 3.1415927], "material": "sensor"},
+      {"file": "lf_wheel_link.STL", "position": [0.1306988, 0.115084, 0.0627], "rotation": [0.0, 0.0, 0.0], "material": "wheel"},
+      {"file": "rf_wheel_link.STL", "position": [0.1306988, -0.115084, 0.0627], "rotation": [0.0, 0.0, 0.0], "material": "wheel"},
+      {"file": "recharge_link.STL", "position": [-0.1945512, 0.0, 0.08795], "rotation": [0.0, 0.0, 0.0], "material": "base"}
+    ]
+  }
+}

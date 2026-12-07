@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+
+[[ $# -eq 0 ]] || exit 2
+IFS= read -r -t 3 epoch || exit 2
+[[ "$epoch" =~ ^[1-9][0-9]{9}$ ]] || exit 2
+(( epoch >= 1700000000 && epoch <= 4102444800 )) || exit 2
+
+export LC_ALL=C
+for unit in base lidar camera aruco camera-stream slam localization nav2; do
+    state=$(/usr/bin/systemctl show --property=ActiveState --value "s100-$unit.service") || exit 4
+    [[ "$state" == inactive ]] || exit 3
+done
+
+current=$(/usr/bin/date +%s)
+if (( epoch != current )); then
+    /usr/bin/date -u -s "@$epoch" >/dev/null || exit 4
+fi
+/usr/sbin/hwclock --systohc --utc || exit 5
+/usr/bin/logger -t s100-time-sync 'clock checked and RTC updated from authenticated web console' || true

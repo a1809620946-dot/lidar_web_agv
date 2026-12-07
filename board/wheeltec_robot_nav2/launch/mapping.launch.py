@@ -10,7 +10,7 @@ units (``s100-base`` / ``s100-lidar``) are already running and required by the
 mode gate, so a second ``wheeltec_robot_node`` opened the same
 ``/dev/ttyACM0`` and killed the original base node (SerialException), while a
 second lidar driver produced CRC errors.  Result: no odometry, no SLAM, and a
-dead chassis link.  Only the two nodes below are allowed here.
+dead chassis link. The mapping odometry node only subscribes to ROS topics.
 
 ``map_saver_server`` is a lifecycle node: without the lifecycle manager it stays
 inactive and every ``/map_saver/save_map`` call fails.  The manager also makes
@@ -19,10 +19,11 @@ what ``station_demo`` subscribes to.
 """
 
 import os
+import sys
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -50,6 +51,11 @@ def generate_launch_description():
             'save_map_timeout', default_value='20.0',
             description='Seconds map_saver waits for the map to be valid'),
 
+        ExecuteProcess(
+            cmd=[sys.executable, os.path.join(os.path.dirname(__file__), 'mapping_odometry.py'),
+                 '--ros-args', '-p', ['use_sim_time:=', use_sim_time]],
+            output='screen',
+        ),
         Node(
             package='slam_toolbox',
             executable='async_slam_toolbox_node',

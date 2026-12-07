@@ -127,6 +127,8 @@ RETURN_MAX_ANGULAR_RAD_S = 0.15
 ALIGN_BASE_TIMEOUT_S = 15.0
 ALIGN_MIN_EXPECTED_RATE_RAD_S = 0.05
 RETURN_MIN_SPEED_M_S = 0.005
+LINE_RETURN_NEAR_DISTANCE_M = 0.30
+LINE_RETURN_NEAR_SPEED_M_S = 0.03
 RETURN_YAW_TOLERANCE_RAD = 0.12
 RETURN_ODOM_JUMP_M = 0.30
 RETURN_ODOM_JUMP_RAD = 0.80
@@ -196,6 +198,14 @@ def dock_snapshot_hash(snapshot):
     data = {key: value for key, value in snapshot.items()
             if key not in _SNAPSHOT_VOLATILE}
     return hashlib.sha256(_canonical(data).encode('utf-8')).hexdigest()[:16]
+
+
+def dock_sequence_hash(legs):
+    """Bind ordered coarse route and dock snapshot hashes to the preview."""
+    return dock_snapshot_hash({'legs': [
+        [leg['route']['route_hash'], (leg['dock'] or {}).get('snapshot_hash')]
+        for leg in legs
+    ]})
 
 
 #: Plan 79: turning at the handover area after the visual retreat.  The rate is
@@ -1373,9 +1383,6 @@ class DockMission:
             if not path.straight or axis_offset > math.radians(10.):
                 self.fail('RETURN_POSE_INVALID', '入港轨迹偏离交接轴线，无法直线倒车')
                 return False, 'RETURN_POSE_INVALID', self.message
-            if math.hypot(dx, dy) <= self.context.line_return_braking_distance:
-                self.fail('RETURN_DISTANCE_LIMIT', '可用返航距离小于所设速度的停车距离')
-                return False, 'RETURN_DISTANCE_LIMIT', self.message
         elif path.straight and not aligned_chord:
             # Terminal-pose docking can leave a shallow S curve whose chord
             # passes the straightness test but whose endpoint headings differ.
@@ -1403,6 +1410,8 @@ class DockMission:
             self._return_pose_capture = (capture, angle)
             self.return_mode = 'pose_capture'
         self._return_last = None
+        self._line_return_near = False
+        self._line_return_braking = False
         self.return_distance = 0.0
         self.return_started_at = float(now)
         self._return_close_check = None
@@ -1413,7 +1422,7 @@ class DockMission:
 
     def return_step(self, now, map_pose, odom_pose, *, odom_fresh=True,
                     rear_clear=True, rear_reason='',
-                    rear_code='RETURN_BLOCKED'):
+                    rear_code='RETURN_BLOCKED', measured_vx=None):
         """One reverse-return control step.
 
         The returned dict always contains ``code`` ('' while healthy), ``v`` and
@@ -1511,7 +1520,7 @@ class DockMission:
             return result
 
         if self.return_mode == LINE_STRATEGY:
-            return self._return_line_step(result, odom, now)
+            return self._return_line_step(result, odom, now, measured_vx)
 
         if remaining <= tolerance:
             ok, code, message = self._arrival_error(map_pose, odom_pose)
@@ -1583,13 +1592,44 @@ class DockMission:
         result.update(v=-magnitude, w=w)
         return result
 
-    def _return_line_step(self, result, odom, now):
+    def _return_line_step(self, result, odom, now, measured_vx):
         policy = self.context.return_policy
-        speed = self.context.line_return_speed
+        cruise_speed = self.context.line_return_speed
+        near_speed = min(cruise_speed, LINE_RETURN_NEAR_SPEED_M_S)
         start = self.final_odom[:2]
         goal = self.handover_odom[:2]
         length = math.dist(start, goal)
         direction = math.atan2(goal[1]-start[1], goal[0]-start[0])
+        dx, dy = odom[0] - start[0], odom[1] - start[1]
+        along = dx * math.cos(direction) + dy * math.sin(direction)
+        remaining = length - along
+        measured_speed = abs(measured_vx) if _finite(measured_vx) else None
+        effective_speed = max(near_speed, measured_speed or 0.0)
+        terminal_stop_distance = max(
+            policy['tolerance_m'] * .5, brake_bound(near_speed, LINE_BRAKE))
+        stop_distance = max(terminal_stop_distance,
+                            brake_bound(effective_speed, LINE_BRAKE))
+        if self._line_return_braking:
+            self._line_return_braking = measured_speed is None or measured_speed > near_speed
+        elif terminal_stop_distance < remaining <= stop_distance:
+            self._line_return_braking = True
+        self._line_return_near |= (remaining <= LINE_RETURN_NEAR_DISTANCE_M
+                                   or self._line_return_braking
+                                   or measured_speed is None)
+        near = self._line_return_near
+        speed = near_speed
+        if not near:
+            # Limit the command from the first tick. The difference between
+            # this speed's brake envelope and the near-speed envelope must
+            # fit in the distance to the start of the near zone.
+            deceleration = LINE_BRAKE.a_brake_min
+            delay_speed = deceleration * LINE_BRAKE.tau_bound_s
+            usable_distance = (remaining - LINE_RETURN_NEAR_DISTANCE_M
+                               + brake_bound(near_speed, LINE_BRAKE)
+                               - LINE_BRAKE.distance_reserve_m)
+            speed_cap = (math.sqrt(delay_speed ** 2 + 2 * deceleration * usable_distance)
+                         - delay_speed)
+            speed = min(cruise_speed, speed_cap)
         reference = (goal[0]+.18*math.cos(direction), goal[1]+.18*math.sin(direction))
         corridor = min(.05, policy['max_lateral_error_m'])
         segment = track_segment(
@@ -1598,20 +1638,26 @@ class DockMission:
                           max_linear_m_s=speed,
                           max_angular_rad_s=policy['max_angular_rad_s'],
                           corridor_m=corridor))
-        remaining = length - segment.along_m
         result.update(remaining=round(remaining, 4),
-                      lateral=round(segment.cross_track_m, 4))
-        if (segment.failed or abs(segment.heading_error_rad) > math.radians(25.)
-                or segment.linear + 1e-9 < speed):
+                      lateral=round(segment.cross_track_m, 4),
+                      return_stage='near' if near else 'cruise',
+                      measured_vx=measured_vx,
+                      speed_limit_m_s=round(speed, 4),
+                      terminal_stop_distance_m=round(terminal_stop_distance, 4),
+                      stop_distance_m=round(stop_distance, 4))
+        if segment.failed or abs(segment.heading_error_rad) > math.radians(25.):
             self.fail('RETURN_CORRIDOR_DEVIATION', '直线返航偏差超限，已停车')
             result.update(code=self.failure['code'], message=self.failure['message'])
-        elif remaining <= max(policy['tolerance_m'] * .5,
-                              self.context.line_return_braking_distance):
+        elif remaining <= terminal_stop_distance:
             self._set_phase('RETURN_STOP_CONFIRM', now)
-            result.update(phase=self.phase, done=True)
+            result.update(phase=self.phase, done=True, return_stage='terminal')
+        elif self._line_return_braking:
+            # A speed-dependent brake trigger can fire well before the
+            # handover. Hold zero until the measured speed is low enough.
+            result['return_stage'] = 'braking'
         else:
             # The reverse travel heading has the same angular sign as body yaw.
-            result.update(v=-speed, w=segment.angular)
+            result.update(v=-segment.linear, w=segment.angular)
         return result
 
     def _position_error(self, map_pose, odom_pose):

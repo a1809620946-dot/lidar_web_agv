@@ -1,0 +1,562 @@
+{
+  "original_2": {
+    "success": 24,
+    "median_seconds": 49.6,
+    "median_intermediate_stops": 26.0,
+    "worst_moving_step_cm_s": 0.0,
+    "worst_zone_crossing_step_cm_s": 0.0,
+    "median_final_stop_from_cm_s": 2.0,
+    "distance_mm_range": [
+      122.18,
+      124.27
+    ],
+    "stress": {
+      "slower_braking": {
+        "phase": "docked",
+        "time_s": 50.65,
+        "pauses": 26,
+        "holds": 0,
+        "pause_s": 11.7,
+        "distance_mm": 122.49,
+        "lateral_mm": 0.0,
+        "yaw_deg": 0.74,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "min_drive_1_75": {
+        "phase": "docked",
+        "time_s": 48.95,
+        "pauses": 26,
+        "holds": 0,
+        "pause_s": 7.35,
+        "distance_mm": 123.42,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.73,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "min_drive_2": {
+        "phase": "docked",
+        "time_s": 48.95,
+        "pauses": 26,
+        "holds": 0,
+        "pause_s": 7.35,
+        "distance_mm": 123.42,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.73,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  },
+  "debounce_2": {
+    "success": 24,
+    "median_seconds": 39.5,
+    "median_intermediate_stops": 0.0,
+    "worst_moving_step_cm_s": 0.0,
+    "worst_zone_crossing_step_cm_s": 0.0,
+    "median_final_stop_from_cm_s": 2.0,
+    "distance_mm_range": [
+      122.11,
+      124.54
+    ],
+    "stress": {
+      "slower_braking": {
+        "phase": "docked",
+        "time_s": 39.45,
+        "pauses": 0,
+        "holds": 20,
+        "pause_s": 0.0,
+        "distance_mm": 122.2,
+        "lateral_mm": 0.0,
+        "yaw_deg": 0.74,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ]
+      },
+      "min_drive_1_75": {
+        "phase": "docked",
+        "time_s": 39.45,
+        "pauses": 0,
+        "holds": 20,
+        "pause_s": 0.0,
+        "distance_mm": 123.69,
+        "lateral_mm": 0.0,
+        "yaw_deg": 0.74,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ]
+      },
+      "min_drive_2": {
+        "phase": "docked",
+        "time_s": 39.45,
+        "pauses": 0,
+        "holds": 20,
+        "pause_s": 0.0,
+        "distance_mm": 123.69,
+        "lateral_mm": 0.0,
+        "yaw_deg": 0.74,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0,
+          2.0
+        ]
+      }
+    }
+  },
+  "step_3": {
+    "success": 24,
+    "median_seconds": 28.8,
+    "median_intermediate_stops": 0.0,
+    "worst_moving_step_cm_s": 1.0,
+    "worst_zone_crossing_step_cm_s": 1.0,
+    "median_final_stop_from_cm_s": 2.0,
+    "distance_mm_range": [
+      122.24,
+      124.41
+    ],
+    "stress": {
+      "slower_braking": {
+        "phase": "docked",
+        "time_s": 28.75,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 122.93,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      },
+      "min_drive_1_75": {
+        "phase": "docked",
+        "time_s": 29.0,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 124.41,
+        "lateral_mm": 0.02,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      },
+      "min_drive_2": {
+        "phase": "docked",
+        "time_s": 29.0,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 124.41,
+        "lateral_mm": 0.02,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      }
+    }
+  },
+  "ramp_3": {
+    "success": 24,
+    "median_seconds": 29.825000000000003,
+    "median_intermediate_stops": 0.0,
+    "worst_moving_step_cm_s": 0.042,
+    "worst_zone_crossing_step_cm_s": 0.002,
+    "median_final_stop_from_cm_s": 2.0,
+    "distance_mm_range": [
+      122.56,
+      124.58
+    ],
+    "stress": {
+      "slower_braking": {
+        "phase": "docked",
+        "time_s": 29.85,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 121.95,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      },
+      "min_drive_1_75": {
+        "phase": "docked",
+        "time_s": 29.85,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 123.43,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      },
+      "min_drive_2": {
+        "phase": "docked",
+        "time_s": 29.85,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 123.43,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      }
+    }
+  },
+  "ramp_3_5": {
+    "success": 24,
+    "median_seconds": 27.05,
+    "median_intermediate_stops": 0.0,
+    "worst_moving_step_cm_s": 0.069,
+    "worst_zone_crossing_step_cm_s": 0.003,
+    "median_final_stop_from_cm_s": 2.0,
+    "distance_mm_range": [
+      122.31,
+      124.69
+    ],
+    "stress": {
+      "slower_braking": {
+        "phase": "docked",
+        "time_s": 27.05,
+        "pauses": 0,
+        "holds": 11,
+        "pause_s": 0.0,
+        "distance_mm": 121.76,
+        "lateral_mm": 0.03,
+        "yaw_deg": 0.71,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5
+        ]
+      },
+      "min_drive_1_75": {
+        "phase": "docked",
+        "time_s": 27.05,
+        "pauses": 0,
+        "holds": 11,
+        "pause_s": 0.0,
+        "distance_mm": 123.24,
+        "lateral_mm": 0.03,
+        "yaw_deg": 0.71,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5
+        ]
+      },
+      "min_drive_2": {
+        "phase": "docked",
+        "time_s": 27.05,
+        "pauses": 0,
+        "holds": 11,
+        "pause_s": 0.0,
+        "distance_mm": 123.24,
+        "lateral_mm": 0.03,
+        "yaw_deg": 0.71,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5,
+          3.5
+        ]
+      }
+    }
+  },
+  "ramp_4": {
+    "success": 24,
+    "median_seconds": 24.9,
+    "median_intermediate_stops": 0.0,
+    "worst_moving_step_cm_s": 0.1,
+    "worst_zone_crossing_step_cm_s": 0.003,
+    "median_final_stop_from_cm_s": 2.0,
+    "distance_mm_range": [
+      122.01,
+      124.58
+    ],
+    "stress": {
+      "slower_braking": {
+        "phase": "docked",
+        "time_s": 24.9,
+        "pauses": 0,
+        "holds": 10,
+        "pause_s": 0.0,
+        "distance_mm": 121.94,
+        "lateral_mm": 0.05,
+        "yaw_deg": 0.7,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0
+        ]
+      },
+      "min_drive_1_75": {
+        "phase": "docked",
+        "time_s": 24.9,
+        "pauses": 0,
+        "holds": 10,
+        "pause_s": 0.0,
+        "distance_mm": 123.43,
+        "lateral_mm": 0.05,
+        "yaw_deg": 0.7,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0
+        ]
+      },
+      "min_drive_2": {
+        "phase": "docked",
+        "time_s": 24.9,
+        "pauses": 0,
+        "holds": 10,
+        "pause_s": 0.0,
+        "distance_mm": 123.43,
+        "lateral_mm": 0.05,
+        "yaw_deg": 0.7,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0,
+          4.0
+        ]
+      }
+    }
+  },
+  "ramp_3_soft_stop": {
+    "success": 24,
+    "median_seconds": 30.05,
+    "median_intermediate_stops": 0.0,
+    "worst_moving_step_cm_s": 0.087,
+    "worst_zone_crossing_step_cm_s": 0.002,
+    "median_final_stop_from_cm_s": 1.501,
+    "distance_mm_range": [
+      122.66,
+      124.85
+    ],
+    "stress": {
+      "slower_braking": {
+        "phase": "docked",
+        "time_s": 29.95,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 123.37,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      },
+      "min_drive_1_75": {
+        "phase": "stalled",
+        "time_s": 31.55,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 133.84,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      },
+      "min_drive_2": {
+        "phase": "stalled",
+        "time_s": 30.75,
+        "pauses": 0,
+        "holds": 13,
+        "pause_s": 0.0,
+        "distance_mm": 143.73,
+        "lateral_mm": 0.01,
+        "yaw_deg": 0.72,
+        "near_max_cm_s": 2.0,
+        "fault_commands_cm_s": [
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0,
+          3.0
+        ]
+      }
+    }
+  }
+}

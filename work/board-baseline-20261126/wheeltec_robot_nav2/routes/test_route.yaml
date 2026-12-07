@@ -1,0 +1,12 @@
+frame_id: map
+route: test_route
+points:
+- x: 0.5
+  y: 1.0
+  yaw: 0.9048
+- x: 1.6
+  y: 2.4
+  yaw: 0.8622
+- x: 2.2
+  y: 3.1
+  yaw: 0.8622

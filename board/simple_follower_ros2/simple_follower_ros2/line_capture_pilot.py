@@ -68,6 +68,8 @@ from simple_follower_ros2.ordinary_arrival import (
     POLICY_INCOMING_HEADING_V2,
     ROLE_ORDINARY_STOP,
     ROLE_START_ANCHOR,
+    ROLE_PASS_THROUGH,
+    straight_through,
     YAW_SOURCE_INCOMING,
     YAW_SOURCE_NONE,
     LineStopParams,
@@ -100,6 +102,7 @@ FAIL_GUARD_UNKNOWN = 'ARRIVAL_GUARD_UNKNOWN'
 FAIL_DEPARTURE_LOCALIZATION = 'DEPARTURE_LOCALIZATION_SHIFT'
 DEPARTURE_STATIC_UPDATES = 4
 DEPARTURE_SETTLE_TIMEOUT_S = 8.0
+PAIRED_POSE_WAIT_S = 0.6
 DEPARTURE_MAX_REFINEMENTS = 1
 CAPTURE_RECOVERY_ENTRIES = 2
 CAPTURE_RECOVERY_TOTAL_S = 15.0
@@ -349,8 +352,10 @@ class LineCapturePilot:
 
     def __init__(self, points, guidance_params=None, stop_params=None,
                  arrival_config=None, *, require_local_pose=False,
-                 require_localization_settle=False):
+                 require_localization_settle=False, smooth=False):
         self.points = tuple(points)
+        self.smooth = bool(smooth)
+        self.segment_start_index = 0
         self.config = dict(arrival_config or {})
         try:
             self.guidance = (guidance_params
@@ -428,6 +433,7 @@ class LineCapturePilot:
         # preserves the pure controller's historical map-only caller contract.
         self._require_local_pose = bool(require_local_pose)
         self._local_pose = None
+        self._paired_pose_wait_since = None
         self._departure_local_origin = None
         self._departure_map_anchor = None
         self._departure_local_frame = None
@@ -548,7 +554,11 @@ class LineCapturePilot:
             if math.hypot(point.x - previous.x,
                           point.y - previous.y) < 1e-6:
                 return FAIL_INVALID
-            if (getattr(point, 'stop_role', None) != ROLE_ORDINARY_STOP
+            role = getattr(point, 'stop_role', None)
+            through = (self.smooth and role == ROLE_PASS_THROUGH
+                       and index + 1 < len(self.points)
+                       and straight_through(previous, point, self.points[index + 1]))
+            if ((role != ROLE_ORDINARY_STOP and not through)
                     or getattr(point, 'yaw_source', None)
                     != YAW_SOURCE_INCOMING
                     or getattr(point, 'spin_allowed', False) is not True
@@ -745,10 +755,17 @@ class LineCapturePilot:
                    length * self.stop.segment_timeout_per_m_s
                    + self.stop.segment_timeout_margin_s)
 
+    def _next_stop_index(self, index):
+        while self.points[index].stop_role == ROLE_PASS_THROUGH:
+            index += 1
+        return index
+
     def _begin_segment(self, index, now):
         """Freeze A, B, theta and the per-segment budget for point ``index``."""
 
-        previous = self.points[index - 1]
+        self.segment_start_index = index - 1
+        previous = self.points[self.segment_start_index]
+        index = self._next_stop_index(index)
         goal = self.points[index]
         self.index = index
         self._geometry = EdgeGeometry.between(
@@ -835,8 +852,9 @@ class LineCapturePilot:
                 '不自动驶往起点补偿')
         # Start acceptance is a region, distinct from destination accuracy.
         # Keep the original edge axis: never rotate it towards the current pose.
+        first_stop = self.points[self._next_stop_index(1)]
         edge = EdgeGeometry.between(
-            (first.x, first.y), (self.points[1].x, self.points[1].y))
+            (first.x, first.y), (first_stop.x, first_stop.y))
         errors = edge.measure(pose.x, pose.y, pose.yaw)
         if abs(errors['e_cross']) > self.guidance.corridor_m:
             return self._fail(
@@ -879,7 +897,7 @@ class LineCapturePilot:
                 >= DEPARTURE_SETTLE_TIMEOUT_S):
             return self._fail(FAIL_DEPARTURE_LOCALIZATION,
                               '起步前定位静止更新/稳定等待超过8s，禁止发车')
-        previous = self.points[self.index - 1]
+        previous = self.points[self.segment_start_index]
         origin = self._departure_origin
         local_guard = (self._require_local_pose or self._local_pose is not None
                        or self._departure_local_origin is not None)
@@ -970,8 +988,9 @@ class LineCapturePilot:
         self._departure_stage = 'settle'
         self._invalidate_departure_updates()
         self._departure_settle_spatial.reset()
-        if self._departure_settle is None:
-            self._departure_settle = {'started': now, 'completed': 0}
+        # A completed physical turn requires a new static proof. Its window
+        # starts when the turn stops, within the original departure deadline.
+        self._departure_settle = {'started': now, 'completed': 0}
 
     def _start_departure_refinement(self, pose, now):
         error = wrap_angle(self._theta - pose.yaw)
@@ -1063,11 +1082,14 @@ class LineCapturePilot:
                 self._departure_settle['completed'] or self.departure_update_request):
             self._departure_settle['completed'] = 0
             self._departure_settle.pop('tf_barrier_stamp', None)
+            self._departure_settle.pop('update_pose', None)
+            self._departure_settle.pop('updates_agree', None)
             self.departure_update_request = None
             self._departure_update_generation += 1
             self._departure_settle_spatial.reset()
 
-    def departure_update_result(self, token, *, ok=True, detail='', tf_stamp=None):
+    def departure_update_result(self, token, *, ok=True, detail='',
+                                tf_stamp=None, amcl_pose=None):
         """Accept only this segment's outstanding, asynchronous AMCL proof."""
         if token != self.departure_update_request or token is None or not self.active:
             return False
@@ -1077,7 +1099,18 @@ class LineCapturePilot:
         if not ok:
             self._departure_settle['error'] = '起步前定位静止更新失败：' + detail
         else:
-            self._departure_settle['completed'] += 1
+            settle = self._departure_settle
+            previous_pose = settle.get('update_pose')
+            previous_stamp = settle.get('tf_barrier_stamp', 0.)
+            if self.smooth:
+                settle['updates_agree'] = False
+                if amcl_pose is not None and _finite(*amcl_pose):
+                    settle['update_pose'] = amcl_pose
+                    settle['updates_agree'] = (
+                        previous_pose is not None and tf_stamp > previous_stamp
+                        and math.dist(amcl_pose[:2], previous_pose[:2]) <= .01
+                        and abs(wrap_angle(amcl_pose[2] - previous_pose[2])) <= math.radians(.5))
+            settle['completed'] += 1
             self._departure_settle['tf_barrier_stamp'] = max(
                 tf_stamp, self._departure_settle.get('tf_barrier_stamp', tf_stamp))
             self._departure_settle_spatial.reset()
@@ -1089,24 +1122,35 @@ class LineCapturePilot:
         if self._departure_settle is None:
             self._departure_settle = {'started': now, 'completed': 0}
         count = self._departure_settle['completed']
-        if count < DEPARTURE_STATIC_UPDATES:
+        barrier = self._departure_settle.get('tf_barrier_stamp')
+        fast_check = (self.smooth and count == 2
+                      and self._departure_settle.get('updates_agree')
+                      and self._departure_refinement_count == 0)
+        if fast_check and _finite(stamp, barrier) and stamp + 1e-9 >= barrier:
+            sample = self._departure_settle['update_pose']
+            errors = self._geometry.measure(pose.x, pose.y, pose.yaw)
+            fast_check = (math.dist((pose.x, pose.y), sample[:2]) <= .02
+                          and abs(wrap_angle(pose.yaw - sample[2])) <= math.radians(1.)
+                          and abs(errors['e_cross']) <= self.guidance.capture_cross_m
+                          and abs(errors['e_psi']) <= self.stop.departure_tolerance_rad
+                          and errors['r'] > self.guidance.capture_radius_m)
+        if not fast_check and count < DEPARTURE_STATIC_UPDATES:
             if self.departure_update_request is None:
                 self.departure_update_request = (
                     self._departure_update_generation, count + 1)
             return self._output(event='departure_static_update_wait',
                                 message=f'起步前零速等待定位静止更新 {count}/4')
-        barrier = self._departure_settle.get('tf_barrier_stamp')
         if not _finite(stamp, barrier) or stamp + 1e-9 < barrier:
             # /amcl_pose can arrive before Time(0)'s latest common TF time
             # reaches this correction's future-dated map edge.
             self._departure_settle_spatial.reset()
             return self._output(event='departure_tf_barrier_wait',
-                                message='定位更新4/4，零速等待控制TF采用最后修正')
+                                message=f'定位更新 {count} 次，零速等待控制TF采用最后修正')
         stable = self._departure_settle_spatial.update(
             pose, now, stamp, self.stop.quiet_s)
         if not stable['ok']:
             return self._output(event='departure_static_stable_wait',
-                                message='定位静止更新4/4，零速复核位置稳定')
+                                message=f'定位更新 {count} 次，零速复核位置稳定')
         # Map pose remains authoritative when admitting forward motion.
         errors = self._geometry.measure(pose.x, pose.y, pose.yaw)
         required = self.guidance.r_pre_m + brake_bound(
@@ -1134,14 +1178,19 @@ class LineCapturePilot:
                 or frame[0] not in ('odom', 'odom_combined')
                 or frame[1] != 'base_footprint'
                 or not _finite(stamp)
-                or abs(values[3] - stamp) > 0.05
-                or not 0.0 <= now - values[4] <= self.stop.source_stale_s):
+                or abs(values[3] - stamp) > 0.05 or values[4] > now):
             return self._fail(FAIL_FEEDBACK_STALE,
                               '出发旋转缺少同时间、新鲜且坐标系有效的底盘位姿')
         if self._departure_local_frame not in (None, frame):
             return self._fail(FAIL_FEEDBACK_STALE, '出发旋转期间局部坐标系发生变化')
         if self._departure_local_stamp is not None and values[3] < self._departure_local_stamp:
             return self._fail(FAIL_FEEDBACK_STALE, '出发旋转期间局部位姿时间戳回退')
+        if now - values[4] > self.stop.source_stale_s:
+            if self._departure_stage == 'settle' and feedback['quiet']:
+                self._departure_settle_spatial.reset()
+                return self._wait_for_paired_pose(now)
+            return self._fail(FAIL_FEEDBACK_STALE, '出发旋转期间同期底盘位姿过期')
+        self._paired_pose_wait_since = None
         if values[3] != self._departure_local_stamp:
             self._departure_local_stamp = values[3]
             self._departure_local_advanced = now
@@ -1314,12 +1363,13 @@ class LineCapturePilot:
             if checks['ok']:
                 # Already captured: hold the edge heading immediately instead
                 # of steering back towards the centre until r_lock.
-                return self._latch_terminal(now, self._capture)
+                return self._latch_terminal(now, self._capture, pose=pose, stamp=stamp)
             if errors['r'] <= self.guidance.r_lock_m:
                 return self._capture_axis_step(now, errors, checks)
             if self._capture_axis_recovery:
                 return self._capture_axis_step(now, errors, checks)
-        if errors['r'] <= approach_entry_distance(self.guidance, TRACK_LINEAR_ACCEL):
+        approach_entry = approach_entry_distance(self.guidance, TRACK_LINEAR_ACCEL)
+        if errors['r'] <= approach_entry:
             if self.phase != PHASE_APPROACH:
                 self.phase = PHASE_APPROACH
                 self._phase_started = now
@@ -1327,11 +1377,23 @@ class LineCapturePilot:
             # on heading convergence. Do not keep steering at the centre line.
             if abs(errors['e_cross']) <= self.guidance.capture_cross_m:
                 self._approach_axis = True
+        speed_limit = None
+        if self.smooth:
+            params = self.guidance
+            acceleration = TRACK_LINEAR_ACCEL
+            transition = (params.v_max ** 2 - params.approach_v_max ** 2) / (2 * acceleration)
+            slow_end = approach_entry - transition
+            speed_limit = min(
+                math.sqrt(params.approach_v_max ** 2 + 2 * acceleration
+                          * max(0., errors['r'] - slow_end)),
+                math.sqrt(params.terminal_v_max ** 2 + 2 * acceleration
+                          * max(0., errors['r'] - params.capture_radius_m)))
         command = line_command(
             errors['e_cross'], errors['e_psi'], errors['r'], self._theta,
-            pose.yaw, self.guidance,
+            pose.yaw, self.guidance, v_limit=speed_limit,
             phase=('APPROACH_CAPTURE' if self.phase == PHASE_APPROACH
-                   else 'TRACK_LINE'), axis_only=self._approach_axis)
+                   and not self.smooth else 'TRACK_LINE'),
+            axis_only=self._approach_axis)
         return self._apply_line_command(command, now, errors, target, pose)
 
     def _capture_axis_step(self, now, errors, checks):
@@ -1358,11 +1420,24 @@ class LineCapturePilot:
             return None
         vals = [sample.get(k) for k in ('x', 'y', 'yaw', 'source_stamp', 'received_mono')]
         frame = (sample.get('frame_id'), sample.get('child_frame_id'))
+        age = now - vals[4] if _finite(now, vals[4]) else None
+        skew = vals[3] - stamp if _finite(vals[3], stamp) else None
         if (not sample.get('valid') or not _finite(*vals, stamp)
                 or frame[0] not in ('odom', 'odom_combined') or frame[1] != 'base_footprint'
-                or abs(vals[3]-stamp) > .05
-                or not 0 <= now-vals[4] <= self.stop.source_stale_s):
-            return self._fail(FAIL_FEEDBACK_STALE, '沿线运行缺少同时间、新鲜的局部里程计位姿')
+                or abs(skew) > .05
+                or not 0 <= age <= self.stop.source_stale_s):
+            if sample.get('valid') and age is not None and age > self.stop.source_stale_s:
+                detail = f'控制 TF 对应的里程计样本已 {age:.3f}s 未更新'
+            elif skew is not None and abs(skew) > .05:
+                detail = f'控制 TF 与里程计时间差 {skew:+.3f}s'
+            else:
+                detail = '缺少有效的同期局部里程计或坐标系不符'
+            self._drive_correction = {
+                'status': 'invalid_pair', 'pose_stamp': stamp,
+                'odom_stamp': vals[3], 'paired_age_s': age, 'stamp_delta_s': skew,
+                'pair_reason': sample.get('reason'),
+            }
+            return self._fail(FAIL_FEEDBACK_STALE, f'沿线运行反馈失效：{detail}')
         local = self._control_pose(_Pose(*vals[:3]))
         old = self._drive_pair
         if old and (frame != old['frame'] or vals[3] < old['stamp']):
@@ -1512,17 +1587,23 @@ class LineCapturePilot:
                              linear*self.guidance.curvature_max)
         return self._output(linear, angular)
 
-    def _latch_terminal(self, now, checks):
+    def _latch_terminal(self, now, checks, *, pose=None, stamp=None):
         self.phase = PHASE_TERMINAL
         self.state = PilotState.DRIVE
         self._terminal_locked = True
         self._phase_started = now
         self._capture = dict(checks)
         self._progress.reset()
-        return self._output(
-            event='terminal_locked',
-            message='满足捕获条件，末段锁存为轴向直行'
-                    f'（横向包络 {checks["envelope_m"]} m）')
+        message = ('满足捕获条件，末段锁存为轴向直行'
+                   f'（横向包络 {checks["envelope_m"]} m）')
+        if self.smooth and pose is not None:
+            errors = self._last_errors
+            v_eff, d_bound = self._brake_state(errors)
+            output = self._terminal_step(pose, now, stamp,
+                                         errors, v_eff, d_bound)
+            return output if output.event else replace(
+                output, event='terminal_locked', message=message)
+        return self._output(event='terminal_locked', message=message)
 
     def _terminal_step(self, pose, now, stamp, errors, v_eff, d_bound):
         node_id = getattr(self.points[self.index], 'node_id', '?')
@@ -1588,6 +1669,18 @@ class LineCapturePilot:
                     f' 进入制动确认（剩余 {errors["r"]:.3f} m，'
                     f'v_eff {v_eff:.3f} m/s，制动包络 {d_bound:.3f} m）')
 
+    def _wait_for_paired_pose(self, now):
+        if self._paired_pose_wait_since is None:
+            self._paired_pose_wait_since = now
+        if now - self._paired_pose_wait_since >= PAIRED_POSE_WAIT_S:
+            return self._fail(FAIL_FEEDBACK_STALE, '零速等待期间同期底盘位姿未恢复')
+        if self.phase != PHASE_DEPARTURE:
+            self._quiet.reset()
+            self._stable.reset()
+            self._spatial.reset()
+        self._limiter.reset()
+        return self._output(event='paired_pose_wait', message='保持零速，等待新鲜的同期底盘位姿')
+
     def _stop_local_guard(self):
         """Bound map corrections during a stop against same-time chassis odom."""
         if not self._require_local_pose:
@@ -1597,17 +1690,21 @@ class LineCapturePilot:
         if (not sample.get('valid') or not _finite(*vals)
                 or sample.get('frame_id') not in ('odom', 'odom_combined')
                 or sample.get('child_frame_id') != 'base_footprint'
-                or abs(vals[3] - self._stamps['pose']) > .05
-                or not 0 <= self._now - vals[4] <= self.stop.source_stale_s):
+                or abs(vals[3] - self._stamps['pose']) > .05 or vals[4] > self._now):
             return self._fail(FAIL_FEEDBACK_STALE, '停车缺少新鲜、同时间且坐标系有效的底盘位姿')
         frame = (sample['frame_id'], sample['child_frame_id'])
+        if self._stop_origin is not None and frame != self._stop_origin[2]:
+            return self._fail(FAIL_FEEDBACK_STALE, '停车期间局部坐标系变化')
+        if self._now - vals[4] > self.stop.source_stale_s:
+            if self.phase in (PHASE_BRAKE, PHASE_VERIFY):
+                return self._wait_for_paired_pose(self._now)
+            return self._fail(FAIL_FEEDBACK_STALE, '停车期间同期底盘位姿过期')
+        self._paired_pose_wait_since = None
         local = self._control_pose(_Pose(*vals[:3]))
         pose = self._last_pose
         if self._stop_origin is None:
             self._stop_origin = (pose, (local.x, local.y, local.yaw), frame)
-        origin, previous, old_frame = self._stop_origin
-        if frame != old_frame:
-            return self._fail(FAIL_FEEDBACK_STALE, '停车期间局部坐标系变化')
+        origin, previous, _ = self._stop_origin
         heading = origin[2] - previous[2]
         dx, dy = local.x - previous[0], local.y - previous[1]
         px = origin[0] + math.cos(heading)*dx - math.sin(heading)*dy

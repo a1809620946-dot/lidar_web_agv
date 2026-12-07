@@ -1,0 +1,39 @@
+{
+  "node": "station_controller",
+  "role": "channel A - controller view",
+  "session": "unknown:1795749966",
+  "boot_id": "unknown",
+  "thresholds": {
+    "combined_min_age_s": -0.25,
+    "combined_max_age_s": 0.75,
+    "edge_max_silence_s": 0.75,
+    "progress_max_silence_s": 0.75,
+    "amcl_future_tolerance_s": 1.0,
+    "clock_jump_limit_s": 0.1,
+    "snapshot_max_age_s": 0.5,
+    "prepare_min_new_stamps": 5
+  },
+  "odom_stale_s": 0.5,
+  "scan_stale_s": 0.75,
+  "prepare_min_new_stamps": 5,
+  "source_fingerprint": {
+    "station_demo.py": "35f5b09c6b2a3c0f54dd1dfee35d33d74b37f72769c1cc07c2ad842491abe0f6",
+    "localization_health.py": "ef636d5744abf81b5909638e057ad05948490bf1b4e3cba6f9154dd0127892dc",
+    "motion_trace.py": "9aafaa488c70ef0c7d0041f1d6bd81d02e2183927e15de3b54343b03cbc73f34"
+  },
+  "run_id": "20261127-112606",
+  "started_at": "2026-11-27T11:26:06.107+08:00",
+  "pid": 8888,
+  "doc": "30_瀹氫綅瓒呮椂涓庣湡瀹炴晠闅滈棴鐜痏V2_1",
+  "schema": "s100.trace/1",
+  "clock_domain": "monotonic+wall(boot scoped)",
+  "status": "running",
+  "samples_written": 0,
+  "samples_dropped": 0,
+  "bytes_written": 0,
+  "evidence_incomplete": false,
+  "incomplete_reasons": [],
+  "record_errors": 0,
+  "last_record_error": null,
+  "field_conflicts": []
+}

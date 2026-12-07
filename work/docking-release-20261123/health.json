@@ -1,0 +1,1 @@
+{"ok": true, "state": "IDLE", "nav_available": false, "mode": "LOCALIZATION", "base_available": true, "lidar_available": true, "auth_enabled": true, "revision": 5, "uptime_seconds": 1.4, "autostart_modules": ["base", "lidar"], "build": "2026-11-23 12:00"}

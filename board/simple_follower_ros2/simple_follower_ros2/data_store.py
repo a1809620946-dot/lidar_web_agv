@@ -27,10 +27,12 @@ from simple_follower_ros2.map_data import (
     read_pgm,
 )
 from simple_follower_ros2.topology import (
+    hash_route_payload,
     GraphSnapshot,
     TopologyError,
     graph_from_dict,
     legacy_graph_from_stations,
+    validate_dock_stations,
     validate_graph,
 )
 
@@ -631,6 +633,7 @@ class SiteStore:
             raise ValidationError('base_graph_revision 必须是整数')
         try:
             validate_graph(graph)
+            validate_dock_stations(graph)
         except TopologyError as error:
             raise ValidationError(str(error)) from error
         self.get_map(graph.map_id, graph.map_revision)
@@ -771,7 +774,8 @@ class SiteStore:
     def create_mission(self, compiled, actor='system', operation_id=None,
                        kind=DEFAULT_MISSION_KIND, request_id=None,
                        session_id='', generation=0, config_hash=None,
-                       request_fingerprint=None, dock_snapshot=None):
+                       request_fingerprint=None, dock_snapshot=None,
+                       plc_handoff=False, plc_sensor_cycle=False):
         """Persist one mission and its first audit event in one transaction.
 
         ``request_id`` makes the call idempotent: the same id with the same
@@ -805,6 +809,11 @@ class SiteStore:
         mission_id = f'mission-{self._id_factory()[:16]}'
         now = float(self._clock())
         payload = compiled.to_payload()
+        if plc_handoff:
+            payload['plc_handoff'] = True
+            if plc_sensor_cycle:
+                payload['plc_sensor_cycle'] = True
+            payload['route_hash'] = hash_route_payload(payload)
         try:
             with self._transaction() as db:
                 db.execute(
@@ -819,7 +828,7 @@ class SiteStore:
                      compiled.graph_revision, compiled.start_node,
                      compiled.goal_node, _json(list(compiled.node_ids)),
                      _json(list(compiled.edge_ids)), _json(payload),
-                     compiled.route_hash, 'ACCEPTED', actor, now, now,
+                     payload['route_hash'], 'ACCEPTED', actor, now, now,
                      kind, 'QUEUED',
                      (str(request_id) if request_id else None),
                      str(session_id or ''), int(generation or 0),

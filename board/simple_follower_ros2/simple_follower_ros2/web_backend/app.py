@@ -9,6 +9,7 @@ import asyncio
 import html
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -56,6 +57,7 @@ from simple_follower_ros2.web_backend.security import (
     SecurityManager,
 )
 from simple_follower_ros2.web_backend.site_service import ApiError
+from simple_follower_ros2.web_backend.plc_link import PlcLink
 
 SCAN_SEND_HZ = 10
 STATUS_HEARTBEAT_SECONDS = 1.0
@@ -150,6 +152,7 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
     clock_busy = False
     clock_retry_at = 0.
     active_mutations = 0
+    site_root = getattr(getattr(site_service, 'store', None), 'root', None)
 
     @web.middleware
     async def security_middleware(request, handler):
@@ -182,6 +185,11 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
                 return _json_error(str(error), error.status)
             if clock_busy and path not in ('/api/emergency-stop', '/api/v1/estop'):
                 return _json_error('板卡正在校时，请稍候', 409)
+            if (path == '/api/v1/localization/initial-pose'
+                    or path.endswith('/activate') and path.startswith('/api/v1/maps/')
+                    or path.startswith('/api/v1/profiles/') and path.endswith('/start')):
+                if plc_link.vehicle_locked():
+                    return _json_error('请先结束 PLC 联动', 409, 'PLC_LINK_BUSY')
             active_mutations += 1
             try:
                 return await handler(request)
@@ -193,6 +201,30 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
         client_max_size=MAX_UPLOAD_BYTES,
         middlewares=[security_middleware, _frontend_cache_control],
     )
+
+    async def maintain_plc_link(_app):
+        async def expire():
+            while True:
+                await asyncio.sleep(0.5)
+                plc_link.expire()
+                job = plc_link.job
+                if not site_service or not plc_link.vehicle_locked() or not job.get('mission_id'):
+                    continue
+                try:
+                    mission = await asyncio.to_thread(site_service.get_mission, job['mission_id'])
+                except ApiError:
+                    continue
+                if plc_link.job is job:
+                    plc_link.reconcile_mission(mission, shared_status.get())
+
+        task = asyncio.create_task(expire())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    app.cleanup_ctx.append(maintain_plc_link)
 
     def session_of(request):
         return request.get('session')
@@ -214,7 +246,9 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             shared_status.update({'control_owner': None})
         return arbiter.snapshot()
 
-    def claim_owner(owner):
+    def claim_owner(owner, linked_mission=False):
+        if not linked_mission and plc_link.vehicle_locked():
+            return None, _json_error('请先结束 PLC 联动', 409, 'PLC_LINK_BUSY')
         reconcile_arbiter()
         try:
             lease = arbiter.claim(owner, 'web')
@@ -242,6 +276,9 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             return _json_error(str(error), 429)
         except CommandError as error:
             return _json_error(str(error), 400)
+
+    plc_link = PlcLink(site_root / 'plc-link.json' if isinstance(site_root, Path) else None,
+                       abort=lambda mission_id: submit('plc_handoff_abort', mission_id))
 
     async def index(_request):
         response = web.FileResponse(web_root / 'index.html')
@@ -781,6 +818,9 @@ a{{color:#244a39}}
             if clock_busy:
                 await close_with_error('clock_busy', '板卡正在校时', 4003)
                 return socket
+            if plc_link.vehicle_locked():
+                await close_with_error('plc_link_busy', '请先结束 PLC 联动', 4003)
+                return socket
             try:
                 lease = arbiter.claim('teleop', client_id, ttl=30)
             except ControlError as error:
@@ -1125,6 +1165,26 @@ a{{color:#244a39}}
             'graph': graph_to_dict(saved),
         })
 
+    async def put_dock_plc(request):
+        blocked = require(request, 'operator')
+        if blocked:
+            return blocked
+        if site_service is None:
+            return site_unavailable()
+        try:
+            payload = await request.json()
+        except (ValueError, web.HTTPBadRequest):
+            return _json_error('请求必须是 JSON', 400)
+        if not isinstance(payload, dict):
+            return _json_error('请求体必须是对象', 400)
+        try:
+            result = await asyncio.to_thread(
+                site_service.bind_dock_plc, request.match_info['node_id'],
+                payload, session_of(request).user)
+        except ApiError as error:
+            return _api_error(error)
+        return web.json_response(result)
+
     async def plan_route(request):
         blocked = require(request, 'operator')
         if blocked:
@@ -1152,16 +1212,35 @@ a{{color:#244a39}}
             payload = await request.json()
         except (json.JSONDecodeError, web.HTTPBadRequest):
             return _json_error('请求必须是 JSON', 400)
-        lease, error = claim_owner('topology')
-        if error:
-            return error
+        if not isinstance(payload, dict):
+            return _json_error('请求体必须是对象', 400)
         request_id = payload.get('request_id')
         if request_id is not None and (
                 not isinstance(request_id, str) or not request_id
                 or len(request_id) > 128):
-            arbiter.release('topology', lease.generation)
-            shared_status.update({'control_owner': None})
             return _json_error('request_id 必须是不超过 128 字符的字符串', 400)
+        linked = 'plc_link' in payload
+        if linked:
+            options = payload['plc_link']
+            seconds = options.get('seconds') if isinstance(options, dict) else None
+            if (type(seconds) not in (int, float) or not 1 <= seconds <= 55
+                    or not math.isfinite(seconds) or not request_id
+                    or payload.get('kind') != 'NAV_DOCK'):
+                return _json_error('PLC 联动仅用于视觉精停任务，输送时间需为 1–55 秒', 400)
+            if conveyor_store is None:
+                return _json_error('车载传送带接口未启用', 503)
+            try:
+                plc_link.reserve(request_id, str(payload.get('goal_node') or ''),
+                                 round(seconds, 3),
+                                 sensor_cycle=options.get('sensor_cycle') is True)
+            except ApiError as error:
+                return _api_error(error)
+        lease, error = claim_owner('topology', linked_mission=linked)
+        if error:
+            if linked:
+                plc_link.finish_queue()
+            return error
+        mission = None
         try:
             mission = await asyncio.to_thread(
                 site_service.create_mission,
@@ -1170,12 +1249,73 @@ a{{color:#244a39}}
             arbiter.release('topology', lease.generation)
             shared_status.update({'control_owner': None})
             return _api_error(error)
+        finally:
+            if linked:
+                plc_link.finish_queue(mission)
         return web.json_response({
             'ok': True,
             'mission': mission,
             'operation_id': mission.get('operation_id'),
             'revision': shared_status.revision,
         }, status=202)
+
+    async def plc_link_status(request):
+        blocked = require(request, 'viewer')
+        if blocked:
+            return blocked
+        result = plc_link.view()
+        result['sensor_phase'] = (shared_status.get().get('conveyor') or {}).get('plc_sensor_phase')
+        response = web.json_response(result)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    async def plc_link_update(request):
+        blocked = require(request, 'operator')
+        if blocked:
+            return blocked
+        try:
+            body = await request.json()
+        except (ValueError, web.HTTPBadRequest):
+            return _json_error('请求必须是 JSON', 400)
+        if not isinstance(body, dict):
+            return _json_error('请求体必须是对象', 400)
+        action = request.match_info['action']
+        try:
+            if action == 'heartbeat':
+                result = plc_link.heartbeat(body, shared_status.get())
+            elif action == 'disconnect':
+                result = plc_link.disconnect(body)
+            elif action == 'return':
+                def enqueue(mission_id):
+                    try:
+                        command_bus.submit('plc_handoff_finish', mission_id)
+                    except CommandQueueFull as error:
+                        raise ApiError(str(error), 429, 'PLC_RETURN_QUEUE_FULL') from error
+                result = plc_link.request_return(body, shared_status.get(), enqueue)
+            elif action == 'reset-confirmed':
+                result = plc_link.confirm_reset(body, shared_status.get())
+            elif action == 'second-pick':
+                def enqueue(mission_id):
+                    try:
+                        command_bus.submit('plc_second_pick_ack', mission_id)
+                    except CommandQueueFull as error:
+                        raise ApiError(str(error), 429, 'PLC_SECOND_PICK_QUEUE_FULL') from error
+                result = plc_link.second_pick(body, shared_status.get(), enqueue)
+            elif action == 'second-pick-failed':
+                result = plc_link.second_pick_failed(body)
+            elif action == 'progress':
+                mission = None
+                if body.get('phase') == 'STARTING_AGV':
+                    if site_service is None or not isinstance(body.get('mission_id'), str):
+                        return _json_error('缺少到站任务编号', 400)
+                    mission = await asyncio.to_thread(
+                        site_service.get_mission, body['mission_id'])
+                result = plc_link.progress(body, shared_status.get(), mission)
+            else:
+                result = plc_link.operator(action, body.get('mission_id'), shared_status.get())
+        except ApiError as error:
+            return _api_error(error)
+        return web.json_response(result)
 
     async def motion_readiness(request):
         blocked = require(request, 'viewer')
@@ -1488,7 +1628,7 @@ a{{color:#244a39}}
                     input=password.encode('utf-8') + b'\0', capture_output=True, timeout=8)
                 if verified.returncode != 0:
                     clock_retry_at = time.monotonic() + 3.
-                    return None, _json_error('板卡管理员密码错误', 401)
+                    return None, _json_error('板卡管理员密码错误', 403)
                 status = shared_status.get()
                 if (status.get('state') not in ('IDLE', 'DOCKED')
                         or status.get('mode') != 'IDLE' or status.get('mission_id')
@@ -1581,9 +1721,13 @@ a{{color:#244a39}}
         '/api/v1/maps/{map_id}/{revision}/download', map_download)
     app.router.add_get('/api/v1/graph', get_graph)
     app.router.add_put('/api/v1/graph', put_graph)
+    app.router.add_put('/api/v1/docks/{node_id}/plc-binding', put_dock_plc)
     app.router.add_post('/api/v1/routes/plan', plan_route)
     app.router.add_get('/api/v1/missions', list_missions)
     app.router.add_post('/api/v1/missions', create_mission)
+    app.router.add_get('/api/v1/plc-link', plc_link_status)
+    app.router.add_post('/api/v1/plc-link/{action:heartbeat|progress|cancel|confirm-stop|disconnect|return|reset-confirmed|second-pick|second-pick-failed}',
+                        plc_link_update)
     app.router.add_get('/api/v1/motion/readiness', motion_readiness)
     app.router.add_get('/api/v1/capabilities', capabilities)
     app.router.add_get(
@@ -1637,6 +1781,7 @@ a{{color:#244a39}}
                          site_service=site_service)
     if conveyor_store is not None:
         register_conveyor_api(app, shared_status, conveyor_store,
-                              require, submit, accepted)
+                              require, submit, accepted, plc_link.allow_belt,
+                              plc_link.handoff_id)
     app.router.add_static('/static', web_root, show_index=False)
     return app

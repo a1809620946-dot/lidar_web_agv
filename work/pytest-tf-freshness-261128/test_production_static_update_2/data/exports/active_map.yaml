@@ -1,0 +1,11 @@
+image: "C:\\Users\\ZSY\\Desktop\\agv\u5F00\u53D1\\S100_AGV\\work\\pytest-tf-freshness-261128\\\
+  test_production_static_update_2\\data\\maps\\warehouse\\1\\map.pgm"
+mode: trinary
+resolution: 0.05
+origin:
+- -10.0
+- -10.0
+- 0.0
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25

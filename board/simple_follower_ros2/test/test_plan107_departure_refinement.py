@@ -28,9 +28,10 @@ def make_pilot():
 
 
 def feed(p, now, *, map_yaw=0., local_yaw=0., wz=0., stamp=None,
-         x=0., local_x=0., local_frame='odom_combined'):
+         x=0., local_x=0., local_frame='odom_combined', paired_received=None):
     stamp = now if stamp is None else stamp
-    local = _paired_local(local_x, 0., local_yaw, stamp, now)
+    local = _paired_local(local_x, 0., local_yaw, stamp,
+                          now if paired_received is None else paired_received)
     local['frame_id'] = local_frame
     return p.update(SimpleNamespace(x=x, y=0., yaw=map_yaw), now, stamp,
         motion=MotionSample(0, 0, wz, now, now), local_pose=local)
@@ -56,6 +57,30 @@ def batch(p, now, *, map_yaw=0., local_yaw=0., barrier_delay=1.):
         assert out.linear == out.angular == 0
         assert out.state != PilotState.FAILED, out.message
     return now
+
+
+@pytest.mark.parametrize('recovers', [True, False])
+def test_static_departure_waits_at_zero_for_a_fresh_pair(recovers):
+    p, now = reach_settle()
+    token = p.departure_update_request
+    start = now + .1
+    waiting = feed(p, start, stamp=now, paired_received=start - .55)
+    assert waiting.event == 'paired_pose_wait'
+    assert waiting.linear == waiting.angular == 0.
+    assert p.departure_update_request == token
+    if recovers:
+        recovered = feed(p, start + .1)
+        assert recovered.state != PilotState.FAILED
+        assert recovered.linear == recovered.angular == 0.
+        assert recovered.event == 'departure_static_update_wait'
+    else:
+        for i in range(1, 8):
+            output = feed(p, start + i * .1, paired_received=start - .55)
+            if output.state == PilotState.FAILED:
+                break
+        assert output.state == PilotState.FAILED
+        assert output.reason == 'MOTION_FEEDBACK_STALE'
+        assert output.linear == output.angular == 0.
 
 
 @pytest.mark.parametrize('sign', [-1, 1])
@@ -165,15 +190,16 @@ def test_refinement_uses_local_delta_and_requires_new_four_update_proofs(sign):
             break
     assert p._departure_stage == 'settle'
     assert p._departure_settle['completed'] == 0
-    now = batch(p, now, map_yaw=0., local_yaw=delta, barrier_delay=.2)
-    for _ in range(30):
+    now = batch(p, now, map_yaw=0., local_yaw=delta, barrier_delay=6.)
+    for _ in range(145):
         now += .05
         out = feed(p, now, map_yaw=0., local_yaw=delta)
         if p.phase == 'TRACK_LINE': break
         assert out.linear == out.angular == 0
     assert p.phase == 'TRACK_LINE', out.message
     assert p._departure_refinement_count == 1
-    assert p._departure_settle['started'] == original
+    assert now > original + 8
+    assert p._departure_settle['started'] > original
 
 
 @pytest.mark.parametrize('sign', [-1, 1])
