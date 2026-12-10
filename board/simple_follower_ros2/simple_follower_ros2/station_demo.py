@@ -37,6 +37,7 @@ from visualization_msgs.msg import Marker
 
 from simple_follower_ros2.imu_bias import BiasHealthMonitor
 from simple_follower_ros2 import implementation_id as runtime_identity
+from simple_follower_ros2.docking_debug import LINE_STRATEGY
 from simple_follower_ros2.dock_mission import (
     FAILURE_CODES as DOCK_FAILURE_CODES,
     HANDOVER_TOLERANCE_M,
@@ -290,7 +291,7 @@ TF_REQUIRED_EDGES = (('map', 'odom_combined'),
                      ('odom_combined', 'base_footprint'))
 TF_QOS_DEPTH = 24
 CONTROL_PERIOD_SECONDS = 0.05
-SCAN_STALE_SECONDS = 0.75
+SCAN_STALE_SECONDS = 1.0
 PREPARE_MIN_NEW_STAMPS = 5
 TRACE_ENABLE_ENV = 'S100_TRACE'
 # V3 S0 (2026-11-03): a frozen bias leaves a ~1e-4 rad/s residual that the EKF
@@ -360,6 +361,11 @@ STATUS_MAP = {
 class StationController(Node):
     def __init__(self, enable_keyboard=True):
         super().__init__('station_controller')
+        self.return_timing = None
+        timing_dir = os.environ.get('S100_RETURN_TIMING_DIR')
+        if timing_dir:
+            from simple_follower_ros2.return_timing import ReturnTiming
+            self.return_timing = ReturnTiming(timing_dir)
         self.declare_parameter('stations_file', STATIONS_FILE)
         self.declare_parameter('dock_mode', '')      # 空 = 用 yaml 里的全局值
         self.declare_parameter('dock_distance', 0.0)  # 0 = 用 yaml 里的全局值
@@ -407,7 +413,8 @@ class StationController(Node):
         self._control_timer = self.create_timer(
             CONTROL_PERIOD_SECONDS, self._control_tick)
         self.aruco_sub = self.create_subscription(
-            Marker, ARUCO_MARKER_TOPIC, self.aruco_cb, QoSProfile(depth=1))
+            Marker, ARUCO_MARKER_TOPIC, self.aruco_cb,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         scan_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.scan_sub = self.create_subscription(
             LaserScan, '/scan', self.scan_cb, scan_qos)
@@ -533,6 +540,7 @@ class StationController(Node):
         # handover and are cleared only when the mission is really finished.
         self.dock_snapshot = None
         self.dock_mission = None
+        self.mission_kind = None
         self._dock_pose = None
         self._dock_trace_at = 0.0
         self._dock_prepare_at = 0.0
@@ -963,9 +971,9 @@ class StationController(Node):
             lambda future, token=generation: self._goal_cb(future, token))
         return True
 
-    def _lookup_pose(self, timeout=0.0, *, frame='map'):
+    def _lookup_pose(self, timeout=0.0, *, frame='map', at=None):
         transform = self.tf_buffer.lookup_transform(
-            frame, 'base_footprint', Time(),
+            frame, 'base_footprint', Time() if at is None else Time.from_msg(at),
             timeout=Duration(seconds=timeout))
         translation = transform.transform.translation
         rotation = transform.transform.rotation
@@ -978,6 +986,9 @@ class StationController(Node):
         # raise, which produced NaN ages and a permanent TF_UNAVAILABLE.
         stamp = (float(transform.header.stamp.sec)
                  + float(transform.header.stamp.nanosec) / 1e9)
+        if frame == 'map':
+            # Keep exact nanoseconds for the paired lookup at the TF buffer head.
+            self._map_tf_stamp = transform.header.stamp
         return pose, stamp
 
     def _localization_step(self):
@@ -995,6 +1006,7 @@ class StationController(Node):
         pose = None
         stamp = None
         error = ''
+        self._map_tf_stamp = None
         try:
             pose, stamp = self._lookup_pose()
         except Exception as exc:  # noqa: BLE001 - tf2 raises several types
@@ -1030,6 +1042,8 @@ class StationController(Node):
             parent = transform.header.frame_id.lstrip('/')
             child = transform.child_frame_id.lstrip('/')
             if (parent, child) in TF_REQUIRED_EDGES:
+                if getattr(self, 'return_timing', None):
+                    self.return_timing.message(parent + '->' + child, transform.header.stamp)
                 stamp = (float(transform.header.stamp.sec)
                          + float(transform.header.stamp.nanosec) / 1e9)
                 self.loc_tracker.on_edge(
@@ -1612,6 +1626,8 @@ class StationController(Node):
 
     def odom_cb(self, message):
         self._count_callback('odom')
+        if getattr(self, 'return_timing', None):
+            self.return_timing.message('/odom', message.header.stamp)
         twist = message.twist.twist
         self._odom_vx = float(twist.linear.x)
         self._odom_vy = float(twist.linear.y)
@@ -2170,6 +2186,16 @@ class StationController(Node):
         if stop is None:
             self.state = 'ESTOP' if self.estop_active else 'IDLE'
             return
+        summary = stop.get('return_pose_summary')
+        if summary and self.site_store:
+            try:
+                self.site_store.add_event(
+                    'info' if confirmed and not stop.get('reason_code') and not summary['step_code'] else 'warning',
+                    'dock_return_pose_summary', operation_id=summary['mission_id'],
+                    payload={**summary, 'stop_confirmed': confirmed,
+                             'stop_code': stop.get('reason_code') or None})
+            except Exception as exc:
+                self._warn(f'返航位姿任务事件未写入: {exc}')
         kind = stop['kind']
         mission_ident = (stop['ident'] if kind == 'mission'
                          else self.mission_id)
@@ -2965,7 +2991,9 @@ class StationController(Node):
         phase = detail.get('arrival_phase')
         switch = phase != previous_phase
         self._trace_phase = phase
-        if not switch and now_mono < getattr(self, '_trace_sample_at', 0.0):
+        recovery_event = output.event in ('capture_recovery_ready', 'capture_recovery_discarded',
+                                          'capture_recovery_recheck')
+        if not switch and not recovery_event and now_mono < getattr(self, '_trace_sample_at', 0.0):
             return
         self._trace_sample_at = now_mono + getattr(
             self, '_trace_sample_seconds', 0.1)
@@ -3380,6 +3408,7 @@ class StationController(Node):
         self.mission_kind = None
         self.dock_snapshot = None
         self.dock_mission = None
+        self.mission_kind = None
         self._dock_pose = None
         self.mission_request_id = None
         self.mission_generation = None
@@ -3475,6 +3504,43 @@ class StationController(Node):
         except Exception as error:  # noqa: BLE001 - phase is evidence
             self._warn(f'任务阶段写回失败: {error}')
 
+    def _dock_odom_pose(self):
+        profile = (self.dock_snapshot or {}).get('profile') or {}
+        if profile.get('forward_strategy') != LINE_STRATEGY:
+            sample = self._paired_odom_pose(self._pose_stamp)
+            return dict(sample, source='/odom')
+        if self._map_tf_stamp is None or self._pose_stamp is None:
+            return {'valid': False, 'reason': 'map_stamp_unavailable',
+                    'source': 'tf:odom_combined'}
+        # Braking and stop confirmation still depend on measured wheel twist.
+        # A replayed message can have a fresh receipt and a frozen source stamp.
+        speed_age = self._ros_now() - self.odom_stamp
+        checked_mono = time.monotonic()
+        wheel = {
+            'source_stamp_ros': self.odom_stamp if self.odom_stamp and math.isfinite(self.odom_stamp) else None,
+            'source_age_s': speed_age if self.odom_stamp and math.isfinite(speed_age) else None,
+            'received_mono': self._odom_mono or None,
+            'receipt_age_s': checked_mono - self._odom_mono if self._odom_mono else None,
+        }
+        rejection = None
+        if not self._odom_fresh(checked_mono):
+            rejection = 'wheel_receipt_stale'
+        elif not -ODOM_PAIR_TOLERANCE_S <= speed_age <= ODOM_STALE_SECONDS:
+            rejection = 'wheel_source_age_out_of_range'
+        elif not all(map(math.isfinite, (self._odom_vx, self._odom_vy, self._odom_wz))):
+            rejection = 'wheel_twist_nonfinite'
+        if rejection:
+            return {'valid': False, 'reason': 'wheel_twist_unavailable',
+                    'rejection': rejection, 'wheel': wheel, 'source': 'tf:odom_combined'}
+        sample = self.docking.line_pose_sample(at=self._map_tf_stamp)
+        sample['wheel'] = wheel
+        if sample['valid']:
+            delta = sample['source_stamp'] - self._pose_stamp
+            sample['stamp_delta_s'] = delta
+            if abs(delta) > ODOM_PAIR_TOLERANCE_S:
+                sample.update(valid=False, reason='fused_pose_stamp_mismatch')
+        return sample
+
     def _begin_dock_handover(self, station, stop_confirmed=True):
         """Coarse stop proven: capture the handover and start the dock phase."""
 
@@ -3500,7 +3566,7 @@ class StationController(Node):
             return
         health, pose = self._localization_step()
         self._dock_pose = pose
-        odom = self._paired_odom_pose(self._pose_stamp)
+        odom = self._dock_odom_pose()
         if (not stop_confirmed or not health.healthy or pose is None
                 or not odom.get('valid')):
             self._fail_dock_mission(
@@ -3607,6 +3673,7 @@ class StationController(Node):
             profile_source_revision=mission.context.profile_source_revision,
             profile_source_hash=mission.context.profile_source_hash,
             snapshot_hash=mission.context.snapshot_hash,
+            odom_source=odom['source'],
             handover_yaw_deg=round(
                 math.degrees(mission.context.handover_yaw), 3),
             handover_map=[round(pose.x, 4), round(pose.y, 4),
@@ -3747,7 +3814,7 @@ class StationController(Node):
         now = time.monotonic()
         health, pose = self._localization_step()
         self._dock_pose = pose
-        odom = self._paired_odom_pose(self._pose_stamp)
+        odom = self._dock_odom_pose()
         if (not health.healthy or pose is None or not odom.get('valid')
                 or not self._odom_fresh(now)):
             self._fail_dock_mission(
@@ -3766,6 +3833,7 @@ class StationController(Node):
             'dock_handover_frozen', mission_id=self.mission_id,
             node_id=mission.context.node_id,
             source=mission.handover_source,
+            odom_source=odom['source'],
             taught_yaw_deg=round(math.degrees(mission.context.handover_yaw), 3),
             handover_map=[round(pose.x, 4), round(pose.y, 4),
                           round(pose.yaw, 4)],
@@ -3965,10 +4033,13 @@ class StationController(Node):
         }
 
     def _dock_docking_step(self, mission, pose):
-        odom = self._paired_odom_pose(self._pose_stamp)
+        odom = self._dock_odom_pose()
         if odom.get('valid'):
             mission.note_inbound((odom['x'], odom['y'], odom['yaw']))
-        finished = self.docking.tick()
+        if mission.context.forward_strategy == LINE_STRATEGY:
+            finished = self.docking.tick(line_sample=odom)
+        else:
+            finished = self.docking.tick()
         if finished:
             # ``DockingRuntime._finish`` already started the shared stop; its
             # callback advances the mission to the return or fails it.
@@ -4266,6 +4337,16 @@ class StationController(Node):
             context = self._conveyor_return_context
             self._conveyor_return_context = None
             if context:
+                mission = context[0]
+                if mission.context.forward_strategy == LINE_STRATEGY:
+                    health, pose = self._localization_step()
+                    odom = self._dock_odom_pose()
+                    if not health.healthy or pose is None or not odom['valid']:
+                        self._fail_dock_mission(
+                            'RETURN_POSE_INVALID', '传送带任务完成后返航起点位姿不可用',
+                            phase='CONVEYOR_TASK')
+                        return
+                    context = (mission, pose, odom)
                 self._resume_dock_after_conveyor(*context)
 
     def _resume_dock_after_conveyor(self, mission, pose, odom):
@@ -4287,6 +4368,7 @@ class StationController(Node):
             docking_run_id=mission.docking_run_id,
             return_run_id=mission.return_run_id,
             path_length_m=round(length, 4), mode=mission.return_mode,
+            odom_source=odom['source'], odom_stamp_delta_s=odom.get('stamp_delta_s'),
             final_map=[round(pose.x, 4), round(pose.y, 4),
                        round(pose.yaw, 4)],
             final_odom=[round(odom['x'], 4), round(odom['y'], 4),
@@ -4312,7 +4394,7 @@ class StationController(Node):
             return
         mission = self.dock_mission
         health, pose = self._localization_step()
-        odom = self._paired_odom_pose(self._pose_stamp)
+        odom = self._dock_odom_pose()
         if mission is None or not health.healthy or pose is None or not odom.get('valid'):
             self._fail_dock_mission('RETURN_POSE_INVALID', 'PLC 交接后返航起点位姿不可用',
                                     phase='PLC_HANDOFF')
@@ -4340,7 +4422,7 @@ class StationController(Node):
             return
         health, pose = self._localization_step()
         self._dock_pose = pose
-        odom = self._paired_odom_pose(self._pose_stamp)
+        odom = self._dock_odom_pose()
         if not health.healthy or pose is None or not odom.get('valid'):
             self._fail_dock_mission(
                 'RETURN_POSE_INVALID', '精停完成但返航起点位姿不可用，禁止倒车',
@@ -4932,6 +5014,76 @@ class StationController(Node):
         })
         return True, '', '', evidence
 
+    def _record_return_pose(self, mission, odom, code=None, done=False, phase='RETURN_REVERSE'):
+        """Retain the actual decision and worst fused-age tick for each reverse leg."""
+        if odom.get('source') != 'tf:odom_combined':
+            return None
+        try:
+            summary = getattr(mission, '_return_pose_summary', None)
+            if summary is None or summary['return_run_id'] != mission.return_run_id:
+                summary = {
+                    'mission_id': self.mission_id, 'node_id': mission.context.node_id,
+                    'return_run_id': mission.return_run_id, 'ticks': 0,
+                    'max_fused_age_s': None, 'max_tick_interval_ms': None,
+                }
+                mission._return_pose_summary = summary
+            summary['ticks'] += 1
+            interval = getattr(self, '_return_tick_interval_ms', None)
+            if interval is not None:
+                previous = summary['max_tick_interval_ms']
+                if previous is None or interval > previous:
+                    summary['max_tick_interval_ms'] = interval
+            age = odom.get('age_s')
+            timing = getattr(self, 'return_timing', None)
+            if timing:
+                timing.trigger(summary, age, interval, code)
+            peak = age is not None and math.isfinite(age) and (
+                summary['max_fused_age_s'] is None or age > summary['max_fused_age_s'])
+            if peak or code:
+                mono = time.monotonic()
+                ros = self._ros_now()
+                edges = {}
+                for edge in self.loc_tracker.edges.values():
+                    edges[edge.key()] = {
+                        'source_stamp_ros': edge.stamp, 'callback_mono': edge.recv_mono,
+                        'last_progress_mono': edge.last_new_mono, 'count': edge.count,
+                        'callback_age_s': mono - edge.recv_mono if edge.recv_mono is not None else None,
+                    }
+                # A missing map stamp rejects before the wheel and TF queries.
+                wheel = odom.get('wheel') or {
+                    'source_stamp_ros': self.odom_stamp,
+                    'source_age_s': ros - self.odom_stamp if self.odom_stamp else None,
+                    'received_mono': self._odom_mono or None,
+                    'receipt_age_s': mono - self._odom_mono if self._odom_mono else None,
+                }
+                observation = {
+                    'observed_ros': ros, 'observed_mono': mono,
+                    'map_requested_stamp_ros': self._pose_stamp,
+                    'map_age_s': ros - self._pose_stamp if self._pose_stamp is not None else None,
+                    'fused_source_stamp_ros': odom.get('source_stamp'), 'fused_age_s': age,
+                    'fused_age_limit_s': odom.get('age_limit_s'),
+                    'pair_delta_s': odom.get('stamp_delta_s'), 'pair_limit_s': ODOM_PAIR_TOLERANCE_S,
+                    'wheel': wheel, 'wheel_age_limit_s': ODOM_STALE_SECONDS,
+                    'wheel_vx_m_s': self._odom_vx if math.isfinite(self._odom_vx) else None,
+                    'tf_edges': edges, 'tick_interval_ms': interval,
+                }
+                if peak:
+                    summary['max_fused_age_s'] = age
+                    summary['peak_sample'] = observation
+                if code:
+                    summary['failure_sample'] = observation
+                    summary['failure_phase'] = phase
+                    summary['rejection'] = odom.get('rejection') or odom.get('reason')
+                    if code == 'RETURN_POSE_INVALID' and not summary['rejection']:
+                        summary['rejection'] = 'return_pose_or_wheel_freshness_check'
+            if code or done:
+                summary['step_code'] = code
+                self._trace_event('dock_return_pose_summary', **summary)
+                return summary
+        except Exception as exc:  # Diagnostics must never interrupt braking.
+            self._warn(f'返航位姿取证失败: {exc}')
+        return None
+
     def _dock_return_step(self, mission, pose):
         now = time.monotonic()
         if self._web_teleop_claimed():
@@ -4940,7 +5092,7 @@ class StationController(Node):
                 'RETURN_ABORTED', '手动驾驶占用控制权，倒车返航已停止',
                 phase='RETURN_REVERSE')
             return
-        odom = self._paired_odom_pose(self._pose_stamp)
+        odom = self._dock_odom_pose()
         rear_clear, rear_code, rear_reason = self._rear_clear(
             self._rear_return_distance(mission.context))
         result = mission.return_step(
@@ -4952,9 +5104,12 @@ class StationController(Node):
             rear_code=rear_code, measured_vx=self._odom_vx)
         if result.get('code'):
             self._publish_zero()
+            summary = self._record_return_pose(mission, odom, code=result['code'])
             self._fail_dock_mission(
                 result['code'], result.get('message') or result['code'],
-                phase='RETURN_REVERSE')
+                phase='RETURN_REVERSE', root_cause=(summary or {}).get('rejection') or '')
+            if summary and self._stop and self._stop.get('ident') == summary['mission_id']:
+                self._stop['return_pose_summary'] = summary
             return
         done = result.get('done')
         # The return law itself guarantees v <= 0 and no rotation at v == 0.
@@ -4965,11 +5120,13 @@ class StationController(Node):
             self._publish_zero()
         else:
             self.publish_motion(twist)
+        summary = self._record_return_pose(mission, odom, done=done)
         if done or now - self._dock_trace_at >= DOCK_PHASE_TRACE_SECONDS:
             self._dock_trace_at = now
             self._trace_event(
                 'dock_return', mission_id=self.mission_id,
                 return_run_id=mission.return_run_id,
+                odom_source=odom['source'], odom_stamp_delta_s=odom.get('stamp_delta_s'),
                 mode=mission.return_mode,
                 s_remaining_m=result.get('remaining'),
                 lateral_m=result.get('lateral'),
@@ -4988,6 +5145,8 @@ class StationController(Node):
             self._complete_dock_return(
                 mission, '精停完成，已仅倒车返回码头交接点并停稳',
                 verify=lambda: self._dock_return_verify(mission))
+            if summary and self._stop and self._stop.get('ident') == summary['mission_id']:
+                self._stop['return_pose_summary'] = summary
 
     def _dock_return_verify(self, mission):
         """Plan 72 F4: re-check position and heading before writing success.
@@ -5001,17 +5160,23 @@ class StationController(Node):
         now = time.monotonic()
         health, pose = self._localization_step()
         self._dock_pose = pose
-        odom = self._paired_odom_pose(self._pose_stamp)
+        odom = self._dock_odom_pose()
         if (not health.healthy or pose is None or not odom.get('valid')
                 or not self._odom_fresh(now)):
             code = 'RETURN_POSE_INVALID'
             message = ('返航停车后位姿不可用（定位或配对里程计缺失），'
                        '不能确认回到交接点')
+            if not health.healthy or pose is None:
+                odom = {**odom, 'rejection': getattr(health, 'code', None) or 'map_pose_unavailable'}
+            summary = self._record_return_pose(mission, odom, code=code, phase='RETURN_VERIFY')
+            if summary and self._stop and self._stop.get('ident') == summary['mission_id']:
+                self._stop['return_pose_summary'] = summary
+                self._stop['root_cause'] = summary.get('rejection') or ''
             self._trace_event(
                 'dock_return_verify',
                 mission_id=self.mission_id, ok=False, code=code,
                 health_code=getattr(health, 'code', None),
-                odom_reason=odom.get('reason'),
+                odom_reason=odom.get('reason'), odom_source=odom['source'],
                 pose_stamp=self._pose_stamp)
             return False, code, message
         ok, code, message = mission.verify_return_pose(
@@ -5032,6 +5197,8 @@ class StationController(Node):
                 odom['y'] - mission.handover_odom[1])
         self._trace_event(
             'dock_return_verify', mission_id=self.mission_id, ok=bool(ok),
+            odom_source=odom['source'], odom_pose=[odom['x'], odom['y'], odom['yaw']],
+            map_pose=[pose.x, pose.y, pose.yaw],
             code=code or None,
             map_error_m=None if map_error is None else round(map_error, 4),
             odom_error_m=None if odom_error is None else round(odom_error, 4),
@@ -5058,6 +5225,7 @@ class StationController(Node):
         """AT_DOCK reached and the final stop is confirmed."""
 
         self.dock_mission = None
+        self.mission_kind = None
         if not self._dock_legs:
             self._dock_conveyor_task = {'schema': 's100.conveyor-task/1', 'steps': []}
         if getattr(self, 'docking', None) is not None:
@@ -5135,6 +5303,7 @@ class StationController(Node):
                                           if mission.return_mode == 'visual_reverse'
                                           else mission.return_distance, 4)))
         self.dock_mission = None
+        self.mission_kind = None
         if getattr(self, 'docking', None) is not None:
             self.docking.clear_mission_context()
             self.docking.clear_retreat()
@@ -5354,13 +5523,25 @@ class StationController(Node):
         # chassis answered.  Output first, recording second, 10 Hz, bounded
         # writer: a recorder fault can never touch the command below or above.
         self._record_route_trace(now_mono, pose, output)
-        if output.event and output.message:
-            self._info(output.message)
+        self._log_pilot_output(output, now_mono)
         if output.event in ('node_stop_begin', 'node_yaw_correction_begin',
                             'node_yaw_correction_end', 'node_stop_confirmed',
                             'node_stop_failed'):
             self._record_node_stop(output)
         self._finish_route_output(output)
+
+    def _log_pilot_output(self, output, now):
+        if output.event in ('departure_static_update_wait', 'departure_tf_barrier_wait',
+                            'departure_static_stable_wait', 'departure_still_wait'):
+            key = (self.mission_id, self.mission_generation, output.point_index,
+                   output.event, output.message)
+            if key == getattr(self, '_departure_log_key', None) and now < self._departure_log_due:
+                return
+            self._departure_log_key, self._departure_log_due = key, now + 2.0
+        else:
+            self._departure_log_key = None
+        if output.event and output.message:
+            self._info(output.message)
 
     def _finish_route_output(self, output):
         """Terminal pilot output -> stop/terminal state (shared by both paths)."""
@@ -5424,7 +5605,9 @@ class StationController(Node):
             for key in ('reason', 'message', 'route_phase'):
                 fields.pop(key, None)
             fields.update(reason=output.reason, message=output.message,
-                          route_phase=self.route_phase)
+                          route_phase=self.route_phase, mission_id=self.mission_id,
+                          request_id=self.mission_request_id, generation=self.mission_generation,
+                          session_id=self.mission_session_id)
             self._trace_event('nav3_failure', **fields)
         except Exception as error:  # noqa: BLE001 - evidence only
             self._warn(f'失败快照写入失败（不影响停车）: {error}')
@@ -6003,7 +6186,11 @@ class StationController(Node):
 
         executor = getattr(self, '_executor', None)
         if executor is None:
-            executor = SingleThreadedExecutor()
+            if getattr(self, 'return_timing', None):
+                from simple_follower_ros2.return_executor import TimedExecutor
+                executor = TimedExecutor(self.return_timing)
+            else:
+                executor = SingleThreadedExecutor()
             executor.add_node(self)
             self._executor = executor
         before = self._cb_total
@@ -6021,6 +6208,9 @@ class StationController(Node):
 
     def _control_tick(self):
         started = time.perf_counter()
+        previous = getattr(self, '_return_previous_tick_start', None)
+        self._return_tick_interval_ms = (started - previous) * 1000 if previous is not None else None
+        self._return_previous_tick_start = started
         try:
             self._control_body()
         finally:
@@ -6181,6 +6371,8 @@ class StationController(Node):
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        if getattr(self, 'return_timing', None):
+            self.return_timing.stop.set()
         fatal = error if error is not None else self._fatal_error
         terminal = self._shutdown_terminal(fatal)
         self.running = False

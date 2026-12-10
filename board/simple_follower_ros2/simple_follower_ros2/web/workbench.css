@@ -187,6 +187,26 @@
   min-width: 120px;
 }
 
+.threshold-form {
+  display: grid;
+  gap: 10px;
+  max-width: 360px;
+}
+
+.threshold-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.threshold-form input {
+  width: 100%;
+}
+
+.threshold-form .hint {
+  margin: 0;
+}
+
 .checkbox-row {
   display: flex !important;
   grid-template-columns: auto 1fr;

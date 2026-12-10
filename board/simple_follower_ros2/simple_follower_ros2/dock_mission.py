@@ -321,10 +321,22 @@ def validate_dock_snapshot(snapshot, node_id=None):
     if strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
         raise DockMissionError('码头任务快照的精停策略无效')
     if strategy == LINE_STRATEGY:
-        if not (LINE_FIELDS - {'v2_return_speed'}).issubset(params):
+        required_line_fields = LINE_FIELDS - {
+            'v2_return_speed', 'line_entry_lateral_limit_m'}
+        if not required_line_fields.issubset(params):
             raise DockMissionError('精停 V2 缺少已绑定的动力参数，请重新绑定码头')
         try:
-            validate_config(params)
+            # The entry admission threshold was added after snapshot schema 1.
+            # Old bound profiles and missions remain valid with its safe
+            # historical default, while newly built snapshots freeze the live
+            # settings value into this field.
+            validate_config({
+                **DOCKING_DEFAULTS,
+                **params,
+                'line_entry_lateral_limit_m': params.get(
+                    'line_entry_lateral_limit_m',
+                    DOCKING_DEFAULTS['line_entry_lateral_limit_m']),
+            })
         except ValueError as error:
             raise DockMissionError(f'精停 V2 参数无效：{error}') from error
     for key in ('marker_id', 'marker_size', 'target_distance'):
@@ -561,6 +573,9 @@ class DockContext:
         """The frozen docking parameters plus the resolved target distance."""
 
         config = dict(self.profile_params)
+        config.setdefault(
+            'line_entry_lateral_limit_m',
+            DOCKING_DEFAULTS['line_entry_lateral_limit_m'])
         config['target_distance'] = float(self.target_z)
         return config
 

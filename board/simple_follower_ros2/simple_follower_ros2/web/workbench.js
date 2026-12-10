@@ -350,6 +350,20 @@
           <p class="hint" id="wbClockSyncStatus" role="status" hidden></p>
         </div>
         <div class="workbench-card">
+          <h3>导航门限</h3>
+          <p class="hint">门限只影响新任务。修改后请重新预览并创建任务。</p>
+          <form id="wbThresholdForm" class="threshold-form">
+            <label>精停视觉入口横向误差（cm）
+              <input id="wbDockThreshold" type="number" min="3" max="10" step="0.5" required disabled>
+            </label>
+            <label>粗导航捕获横向误差（cm）
+            <input id="wbCoarseThreshold" type="number" min="1" max="4.4" step="0.1" required disabled>
+            </label>
+            <button class="compact-button primary" id="wbSaveThresholds" type="submit" disabled>保存门限</button>
+            <p class="hint" id="wbThresholdStatus" role="status">读取中</p>
+          </form>
+        </div>
+        <div class="workbench-card">
           <h3>事件</h3>
           <div id="wbEvents" class="event-list"></div>
         </div>
@@ -427,6 +441,7 @@
       lastSaveState: "idle",
     },
   };
+  let thresholdSaving = false;
   let suppressClick = false;
   let dragState = null;
   let connectDrag = null;
@@ -4607,6 +4622,7 @@
       const eventsRequest = api("/api/v1/events?limit=50")
         .catch(error => ({ error }));
       const diagnostics = await api("/api/v1/diagnostics");
+      renderThresholds(diagnostics.thresholds);
       const resources = diagnostics.resources || {};
       const status = diagnostics.status || {};
       const memory = resources.memory || {};
@@ -4675,6 +4691,85 @@
       setMessage(error.message, true);
     }
   }
+
+  function renderThresholds(thresholds) {
+    const dock = thresholds?.docking_entry_lateral_m;
+    const coarse = thresholds?.coarse_capture_cross_m;
+    const dockInput = el("wbDockThreshold");
+    const coarseInput = el("wbCoarseThreshold");
+    const save = el("wbSaveThresholds");
+    const status = el("wbThresholdStatus");
+    if (!dock || !coarse) {
+      status.textContent = "当前服务版本未提供门限修改接口。";
+      dockInput.disabled = true;
+      coarseInput.disabled = true;
+      save.disabled = true;
+      return;
+    }
+
+    const admin = window.S100_AUTH?.role === "admin";
+    const editable = dock.editable === true && coarse.editable === true;
+    const dockValue = Number(dock.value);
+    const coarseValue = Number(coarse.value);
+    const focused = document.activeElement === dockInput
+      || document.activeElement === coarseInput;
+    if (!focused) {
+      dockInput.value = Number.isFinite(dockValue)
+        ? (dockValue * 100).toFixed(1) : "";
+      coarseInput.value = Number.isFinite(coarseValue)
+        ? (coarseValue * 100).toFixed(1) : "";
+    }
+    dockInput.min = (Number(dock.min) * 100).toFixed(1);
+    dockInput.max = (Number(dock.max) * 100).toFixed(1);
+    coarseInput.min = (Number(coarse.min) * 100).toFixed(1);
+    coarseInput.max = (Number(coarse.max) * 100).toFixed(1);
+    el("wbThresholdForm").dataset.dockingRevision = String(dock.revision ?? "");
+    el("wbThresholdForm").dataset.coarseConfigHash = coarse.config_hash || "";
+    dockInput.disabled = !admin || !editable;
+    coarseInput.disabled = !admin || !editable;
+    save.disabled = !admin || !editable || thresholdSaving;
+    if (!admin) {
+      status.textContent = `精停入口 ${dockInput.value} cm · 粗导航捕获 ${coarseInput.value} cm · 需要 admin 角色修改`;
+    } else if (!editable) {
+      status.textContent = dock.reason || coarse.reason || "车辆或任务运行中，门限暂不可修改。";
+    } else {
+      status.textContent = `当前精停 ${dockInput.value} cm · 粗导航 ${coarseInput.value} cm · 精停修正角仍限制在 ${dock.correction_limit_deg ?? 10}°`;
+    }
+  }
+
+  el("wbThresholdForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const dockCm = Number(el("wbDockThreshold").value);
+    const coarseCm = Number(el("wbCoarseThreshold").value);
+    const status = el("wbThresholdStatus");
+    const save = el("wbSaveThresholds");
+    if (!Number.isFinite(dockCm) || !Number.isFinite(coarseCm)) {
+      status.textContent = "请输入有效的门限数值。";
+      return;
+    }
+    thresholdSaving = true;
+    save.disabled = true;
+    status.textContent = "正在保存…";
+    try {
+      const result = await api("/api/v1/diagnostics/thresholds", {
+        method: "POST",
+        body: {
+          docking_entry_lateral_m: dockCm / 100,
+          coarse_capture_cross_m: coarseCm / 100,
+          docking_revision: Number(el("wbThresholdForm").dataset.dockingRevision),
+          coarse_config_hash: el("wbThresholdForm").dataset.coarseConfigHash,
+        },
+      });
+      status.textContent = result.message || "门限已保存，新任务将使用更新后的值。";
+      document.activeElement?.blur?.();
+      await refreshDiagnostics();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      thresholdSaving = false;
+      save.disabled = false;
+    }
+  });
 
   el("wbRefreshDiagnostics").addEventListener("click", refreshDiagnostics);
   window.addEventListener("s100:auth", updateClockSyncButton);

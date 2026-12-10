@@ -51,9 +51,9 @@ class Thresholds:
     """
 
     combined_min_age: float = -0.25
-    combined_max_age: float = 0.75
-    edge_max_silence: float = 0.75
-    progress_max_silence: float = 0.75
+    combined_max_age: float = 1.0
+    edge_max_silence: float = 1.0
+    progress_max_silence: float = 1.0
     amcl_future_tolerance: float = 1.0
     clock_jump_limit: float = 0.10
     snapshot_max_age: float = 0.5

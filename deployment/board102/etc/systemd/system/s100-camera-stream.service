@@ -1,0 +1,27 @@
+[Unit]
+Description=S100 optional low-rate camera stream
+After=network-online.target s100-camera.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=wheeltec
+WorkingDirectory=/home/wheeltec/wheeltec_ros2
+Environment=PYTHONUNBUFFERED=1
+Environment=RCUTILS_COLORIZED_OUTPUT=0
+Environment=S100_CAMERA_PORT=8090
+Environment=S100_CAMERA_TOPIC=/camera/color/image_raw/compressed
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && source /etc/s100/project-overlay.bash && exec ros2 run simple_follower_ros2 camera_stream'
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=s100-camera-stream
+
+[Install]
+WantedBy=multi-user.target

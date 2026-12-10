@@ -509,13 +509,46 @@ class DockingRuntime:
             'height': self.camera.get('height'),
         }
 
-    def evaluate(self, during_run=False):
+    def evaluate(self, during_run=False, *, capture=False):
         s = self._settings_view()
         stable = self.entry.stable(s['config'], time.monotonic()) or during_run
-        return evaluate_docking_entry(
-            s['config'], self.observation(), self.health(during_run),
-            self.geometry_info(), stable=stable, revision=s['revision'],
+        observation = self.observation()
+        health = self.health(during_run)
+        geometry = self.geometry_info()
+        evaluation = evaluate_docking_entry(
+            s['config'], observation, health, geometry, stable=stable, revision=s['revision'],
             require_entry_yaw=self._mission is not None)
+        if capture and self._mission is not None:
+            # Freeze the exact inputs checked above. Camera callbacks can
+            # replace self.sample before the control thread records its verdict.
+            evaluation['decision_frame'] = self._decision_frame(observation)
+            config = s['config']
+            evaluation['decision_limits'] = {key: config.get(key) for key in (
+                'entry_max_range', 'entry_max_lateral', 'entry_max_yaw_deg',
+                'fov_margin', 'entry_stable_seconds', 'lost_timeout',
+                'target_lateral', 'target_yaw_deg')}
+            evaluation['decision_limits']['target_distance_m'] = geometry.get('target_z')
+        return evaluation
+
+    @staticmethod
+    def _decision_frame(observation):
+        if not observation:
+            return None
+        return {key: observation.get(key) for key in (
+            'stamp_str', 'stamp', 'frame', 'received', 'age', 'distance',
+            'lateral', 'yaw_deg', 'range', 'margin')}
+
+    def record_entry_decision(self, evaluation, gate, run_id=None):
+        mission = self._mission or {}
+        trace = getattr(self.node, '_trace_event', None)
+        if not trace or not mission.get('mission_id'):
+            return
+        trace('dock_entry_decision', mission_id=mission['mission_id'], node_id=mission['node_id'],
+              run_id=run_id, gate=gate, config_hash=mission['config_hash'],
+              config_revision=mission['revision'], allowed=evaluation.get('can_start'),
+              code=evaluation.get('code'), blockers=evaluation.get('blockers'),
+              frame=evaluation.get('decision_frame'), limits=evaluation.get('decision_limits'),
+              units={'distance': 'm', 'lateral': 'm', 'yaw_deg': 'deg', 'age': 's'})
 
     def reference(self, info=None):
         """Calibrated target projection: where the tag should sit in pixels."""
@@ -970,16 +1003,25 @@ class DockingRuntime:
         }) | {'binding': (active['id'], active['revision'], graph.graph_revision,
                           dock.profile_id, dock.profile_revision)}
 
-    def _line_pose(self):
+    def line_pose_sample(self, *, at=None):
+        """Read fused base pose, optionally at the exact map TF timestamp."""
+        sample = {'valid': False, 'source': 'tf:odom_combined'}
         try:
-            pose, stamp = self.node._lookup_pose(frame='odom_combined')
+            query = {} if at is None else {'at': at}
+            pose, stamp = self.node._lookup_pose(frame='odom_combined', **query)
             now = self.node.get_clock().now().nanoseconds / 1e9
-            values = (pose.x, pose.y, pose.yaw)
-            if 0. <= now - stamp <= .25 and all(map(math.isfinite, values)):
-                return values
-        except Exception:  # TF may be missing or stale during a driver restart.
-            return None
-        return None
+            sample['source_stamp'] = stamp
+            sample['age_s'] = now - stamp
+            sample['age_limit_s'] = .25
+            if not 0. <= sample['age_s'] <= sample['age_limit_s']:
+                sample['reason'] = 'fused_pose_stale'
+            elif not all(map(math.isfinite, (pose.x, pose.y, pose.yaw))):
+                sample['reason'] = 'fused_pose_invalid'
+            else:
+                sample.update(valid=True, x=pose.x, y=pose.y, yaw=pose.yaw)
+        except Exception as error:  # TF may be unavailable at the requested stamp.
+            sample['reason'] = f'fused_tf_unavailable: {error}'
+        return sample
 
     def _start(self, payload):
         n = self.node
@@ -1018,7 +1060,7 @@ class DockingRuntime:
         if strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
             return self._reject('UNKNOWN_STRATEGY', '未知精停策略',
                                 request_id, evaluation)
-        if strategy == LINE_STRATEGY and self._line_pose() is None:
+        if strategy == LINE_STRATEGY and not self.line_pose_sample()['valid']:
             return self._reject('LINE_ODOM_UNAVAILABLE', '精停 V2 缺少新鲜融合里程计位姿',
                                 request_id, evaluation)
         if not n._enter_fine():
@@ -1237,10 +1279,11 @@ class DockingRuntime:
                          mission_id, evaluation)
             return False, evaluation
         self.result = None
-        evaluation = self.evaluate()
+        evaluation = self.evaluate(capture=True)
         if not evaluation['can_start']:
             blocker = evaluation['blockers'][0]
             code = str(blocker.get('code') or 'DOCK_ENTRY_NOT_MET')
+            self.record_entry_decision(evaluation, 'generic_entry')
             self._mission = None
             self._reject(code, blocker.get('message') or '任务精停入口未满足',
                          mission_id, evaluation)
@@ -1258,6 +1301,7 @@ class DockingRuntime:
         self._run_generation += 1
         self._run_config = run_config
         strategy = self._mission.get('forward_strategy', FORWARD_STRATEGY)
+        self.record_entry_decision(evaluation, 'generic_entry', run_id)
         self.run = DockingRun(run_config, time.monotonic(), run_id=run_id,
                               strategy=strategy,
                               require_entry_yaw=strategy != LINE_STRATEGY)
@@ -1328,7 +1372,7 @@ class DockingRuntime:
         # abort_timeout. Failing here bypassed that bounded recovery entirely.
         return blockers
 
-    def tick(self):
+    def tick(self, *, line_sample=None):
         run = self.run
         if run is None:
             return False
@@ -1353,7 +1397,9 @@ class DockingRuntime:
             self._set_phase('waiting')
             self._record_event('prepared')
         sample = self.observation()
-        evaluation = self.evaluate(during_run=run.moved)
+        capture_recheck = (self._mission is not None and not run.moved
+                           and now - run.started > ENTRY_CONFIRM_SECONDS)
+        evaluation = self.evaluate(during_run=run.moved, capture=capture_recheck)
         if self._mission is None and (self._record or {}).get('manual_near_override'):
             evaluation = manual_near_entry(evaluation)
         health_codes = {b.get('code') for b in
@@ -1364,6 +1410,7 @@ class DockingRuntime:
                 self._publish_stop()
                 self._set_phase('waiting', blockers[0]['message'])
                 if now - run.started > ENTRY_CONFIRM_SECONDS:
+                    self.record_entry_decision(evaluation, 'generic_entry_recheck', run.run_id)
                     self._finish('rejected', blockers[0].get('code', 'NOT_READY'),
                                  blockers[0].get('message', '未满足启动条件'))
                     return True
@@ -1383,9 +1430,25 @@ class DockingRuntime:
         motion = dict(vx=getattr(self.node, '_odom_vx', None),
                       wz=getattr(self.node, '_odom_wz', None),
                       age=(now-odom_at if odom_at is not None else float('inf')))
-        line_pose = self._line_pose() if run.strategy == LINE_STRATEGY else None
+        line_pose = None
+        if run.strategy == LINE_STRATEGY:
+            if line_sample is None:
+                line_sample = self.line_pose_sample()
+            if line_sample['valid']:
+                line_pose = (line_sample['x'], line_sample['y'], line_sample['yaw'])
         phase, v, w = run.step(sample, now, ready=not health_codes, view=view,
                                motion=motion, line_pose=line_pose)
+        entry = run.control.get('line_entry')
+        if entry is not None and run.run_id != getattr(self, '_traced_line_entry_run', None):
+            self._traced_line_entry_run = run.run_id
+            allowed = not (entry['lateral_exceeded'] or entry['correction_exceeded'])
+            self.record_entry_decision({
+                'can_start': allowed, 'code': 'READY' if allowed else 'OUTSIDE_ENTRY',
+                'decision_frame': self._decision_frame(sample),
+                'decision_limits': {**entry, 'target_distance_m': self._run_config['target_distance'],
+                                    'target_lateral': self._run_config['target_lateral'],
+                                    'target_yaw_deg': self._run_config['target_yaw_deg']},
+            }, 'first_line', run.run_id)
         self._record_progress(run, sample, now, (v, w),
                               terminal=phase in TERMINAL_PHASES)
         # The old sampled shadow planner can exceed a control tick on its

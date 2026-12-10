@@ -1,0 +1,27 @@
+[Unit]
+Description=S100 ArUco fine-docking detector
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=wheeltec
+WorkingDirectory=/home/wheeltec/wheeltec_ros2
+Environment=PYTHONUNBUFFERED=1
+Environment=RCUTILS_COLORIZED_OUTPUT=0
+Environment=ARUCO_MARKER_SIZE=0.1
+Environment=ARUCO_MARKER_ID=582
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && source /etc/s100/project-overlay.bash && exec ros2 run simple_follower_ros2 aruco_service'
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=s100-aruco
+
+[Install]
+WantedBy=multi-user.target

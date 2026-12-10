@@ -25,6 +25,7 @@ from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
 )
+from std_msgs.msg import Float32
 
 from simple_follower_ros2.station_demo import (
     ROUTES_DIR,
@@ -351,6 +352,10 @@ def main():
 
     rclpy.init()
     controller = StationController(enable_keyboard=False)
+    controller.create_subscription(
+        Float32, '/PowerVoltage',
+        lambda msg: shared_status.update_battery_voltage(msg.data),
+        QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
     conveyor_hardware = None
     conveyor_store = controller.conveyor_store
     disabled_reason = _conveyor_io_disabled_reason()

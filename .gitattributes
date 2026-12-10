@@ -38,3 +38,4 @@ board/simple_follower_ros2/simple_follower_ros2/web/assets/s100/S100_diff_robot.
 board/simple_follower_ros2/simple_follower_ros2/web_backend/app.py -text
 board/wheeltec_robot_nav2/param/wheeltec_params/wheeltec_mec_mppi_demo.yaml -text
 board/simple_follower_ros2/simple_follower_ros2/web_backend/security.py -text
+deployment/board102/vehicle/launch/wheeltec_ekf.launch.py -text

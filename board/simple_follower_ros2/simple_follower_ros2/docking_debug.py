@@ -73,10 +73,12 @@ def line_entry_metrics(sample, config):
     lateral = sample['lateral'] - config['target_lateral']
     remaining = sample['distance'] - config['target_distance']
     correction = math.atan2(-lateral, remaining)
+    lateral_limit = float(config.get(
+        'line_entry_lateral_limit_m', LINE_MAX_ENTRY_OFFSET))
     return {
-        'lateral_error_m': lateral, 'lateral_limit_m': LINE_MAX_ENTRY_OFFSET,
+        'lateral_error_m': lateral, 'lateral_limit_m': lateral_limit,
         'correction_rad': correction, 'correction_limit_rad': LINE_MAX_ENTRY_ANGLE,
-        'lateral_exceeded': abs(lateral) > LINE_MAX_ENTRY_OFFSET,
+        'lateral_exceeded': abs(lateral) > lateral_limit,
         'correction_exceeded': abs(correction) > LINE_MAX_ENTRY_ANGLE,
     }
 
@@ -165,6 +167,8 @@ FIELDS = {
         .20, .05, .60, .01, '距目标剩余多少时进入近段', 'line_v2', 'm'),
     'v2_return_speed': FieldSpec(
         .03, .005, .20, .005, 'V2 直线返航速度', 'line_v2', 'm/s'),
+    'line_entry_lateral_limit_m': FieldSpec(
+        .05, .03, .10, .005, '精停直线入口最大横差', 'line_v2', 'm'),
 
     'target_distance': FieldSpec(
         .40, .05, .90, .001, '最终轴向距离 z（相机→标签平面）', 'final', 'm'),
@@ -197,7 +201,8 @@ FIELDS = {
         .05, .02, .10, .005, '水平居中带', 'safety', '比例'),
 }
 DEFAULTS = {key: spec.default for key, spec in FIELDS.items()}
-LINE_FIELDS = frozenset(key for key, spec in FIELDS.items() if spec.group == 'line_v2')
+LINE_FIELDS = frozenset(
+    key for key, spec in FIELDS.items() if spec.group == 'line_v2')
 
 LEGACY_KEYS = frozenset((
     'marker_id', 'marker_size', 'target_distance', 'target_lateral',
@@ -240,19 +245,44 @@ def migrate_config(value):
         raise ValueError('参数必须为对象')
     keys = set(value)
     if keys in (set(FIELDS) - {'v2_return_speed'},
-                set(FIELDS) - {'v2_return_speed', 'min_linear'}):
-        config, _ = migrate_config({**value, 'v2_return_speed': DEFAULTS['v2_return_speed']})
+                set(FIELDS) - {'line_entry_lateral_limit_m'},
+                set(FIELDS) - {'v2_return_speed', 'min_linear'},
+                set(FIELDS) - {'v2_return_speed',
+                               'line_entry_lateral_limit_m'},
+                set(FIELDS) - {'v2_return_speed',
+                               'line_entry_lateral_limit_m', 'min_linear'}):
+        migrated = dict(value)
+        migrated.setdefault('v2_return_speed', DEFAULTS['v2_return_speed'])
+        migrated.setdefault(
+            'line_entry_lateral_limit_m',
+            DEFAULTS['line_entry_lateral_limit_m'])
+        config, _ = migrate_config(migrated)
         return config, True
-    if keys in (set(FIELDS) - LINE_FIELDS, set(FIELDS) - LINE_FIELDS - {'min_linear'}):
+    if keys in (set(FIELDS) - LINE_FIELDS,
+                set(FIELDS) - LINE_FIELDS - {'min_linear'},
+                (set(FIELDS) - LINE_FIELDS)
+                | {'line_entry_lateral_limit_m'},
+                (set(FIELDS) - LINE_FIELDS - {'min_linear'})
+                | {'line_entry_lateral_limit_m'},
+                set(FIELDS) - LINE_FIELDS - {'line_entry_lateral_limit_m'},
+                set(FIELDS) - LINE_FIELDS - {'line_entry_lateral_limit_m',
+                                             'min_linear'}):
         value = {**value, 'v2_far_speed': value['max_linear'],
                  'v2_near_speed': value['final_max_linear'], 'v2_near_distance': .20,
-                 'v2_return_speed': DEFAULTS['v2_return_speed']}
+                 'v2_return_speed': DEFAULTS['v2_return_speed'],
+                 'line_entry_lateral_limit_m': DEFAULTS[
+                     'line_entry_lateral_limit_m']}
         config, _migrated = migrate_config(value)
         return config, True
     if keys == set(FIELDS):
         return {key: value[key] for key in FIELDS}, False
     if keys == set(FIELDS) - {'min_linear'}:
         return {**value, 'min_linear': .005}, True
+    if keys == set(FIELDS) - {'line_entry_lateral_limit_m', 'min_linear'}:
+        return {**value,
+                'line_entry_lateral_limit_m': DEFAULTS[
+                    'line_entry_lateral_limit_m'],
+                'min_linear': .005}, True
     if keys == LEGACY_KEYS:
         merged = dict(DEFAULTS)
         merged.update({key: value[key] for key in LEGACY_KEYS})
@@ -1144,6 +1174,7 @@ class DockingRun:
         if self._line_segment is None:
             x, y, yaw = pose
             entry = line_entry_metrics(sample, c)
+            self.control['line_entry'] = entry
             correction = entry['correction_rad']
             if entry['lateral_exceeded'] or entry['correction_exceeded']:
                 exceeded = []
@@ -1153,7 +1184,7 @@ class DockingRun:
                 if entry['correction_exceeded']:
                     exceeded.append(_line_limit_detail(
                         '进站修正角', correction, entry['correction_limit_rad'], 180. / math.pi, '°'))
-                self.control.update(line_reason='entry_alignment', line_entry=entry,
+                self.control.update(line_reason='entry_alignment',
                                     line_detail='，'.join(exceeded))
                 return 'outside_entry', 0., 0.
             heading = yaw + correction
@@ -2160,6 +2191,34 @@ class DockingSettings:
             self.revision = revision
             self.profile_revision = profile_revision
             self.last_request, self.error = request_id, ''
+            self.review = []
+            self.migrated = False
+
+    def update_fields(self, updates, request_id, expected_revision=None):
+        """Atomically update selected settings against an optional revision."""
+
+        if not isinstance(updates, dict) or not updates:
+            raise ValueError('至少需要提交一个配置字段')
+        unknown = sorted(set(updates) - set(FIELDS))
+        if unknown:
+            raise ValueError('未知配置字段: ' + ', '.join(unknown))
+        with self._lock:
+            if (expected_revision is not None
+                    and int(expected_revision) != self.revision):
+                raise ValueError(
+                    f'精停参数版本已变化，当前 revision 为 {self.revision}')
+            config = validate_config({**self.config, **updates})
+            revision = self.revision + 1
+            profile_revision = self.profile_revision
+            if calibration_config_hash(config) != calibration_config_hash(
+                    self.config):
+                profile_revision = revision
+            self._write(config, revision, profile_revision, [])
+            self.config = config
+            self.revision = revision
+            self.profile_revision = profile_revision
+            self.last_request = str(request_id or '')
+            self.error = ''
             self.review = []
             self.migrated = False
 

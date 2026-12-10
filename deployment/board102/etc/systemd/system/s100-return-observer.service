@@ -1,0 +1,15 @@
+[Unit]
+Description=S100 independent return timing observer
+After=network.target
+[Service]
+Type=simple
+User=wheeltec
+Group=wheeltec
+RuntimeDirectory=s100-return-observer
+RuntimeDirectoryMode=0750
+Restart=on-failure
+RestartSec=2
+Environment=OPENBLAS_NUM_THREADS=1
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && source /etc/s100/project-overlay.bash && export PYTHONPATH="/opt/s100/releases/return-executor-59c80e34956cbe5d:${PYTHONPATH:-}" && exec /usr/bin/python3 -m simple_follower_ros2.return_observer'
+[Install]
+WantedBy=multi-user.target

@@ -521,6 +521,17 @@ class SiteService:
         if profile is None:
             raise ApiError(f'码头 {node.id} 绑定的精停配置不存在', 422,
                            'DOCK_PROFILE_MISSING')
+        settings = ({} if self.docking_settings is None else
+                    self.docking_settings.snapshot())
+        params = dict(profile.get('params') or {})
+        if (node.docking.forward_strategy == LINE_STRATEGY
+                and profile.get('params') is not None
+                and 'line_entry_lateral_limit_m' in DOCKING_FIELDS):
+            params['line_entry_lateral_limit_m'] = (
+                settings.get('config') or {}).get(
+                    'line_entry_lateral_limit_m',
+                    DOCKING_DEFAULTS['line_entry_lateral_limit_m'])
+            profile = {**profile, 'params': params}
         active, graph = self._active_graph()
         try:
             return build_dock_snapshot(
@@ -597,7 +608,9 @@ class SiteService:
                     blockers.append({
                         'code': 'DOCK_CONFIG_INVALID',
                         'message': '绑定的精停配置缺少标签 ID／边长，请重新绑定'})
-                missing = sorted(set(DOCKING_FIELDS) - set(params) - {'v2_return_speed'})
+                missing = sorted(
+                    set(DOCKING_FIELDS) - set(params)
+                    - {'v2_return_speed', 'line_entry_lateral_limit_m'})
                 if missing:
                     blockers.append({
                         'code': 'DOCK_CONFIG_INVALID',
@@ -1725,9 +1738,11 @@ class SiteService:
         """Export one mission's frozen route, events and node-stop summary."""
 
         try:
-            return self.store.mission_evidence(str(mission_id))
+            evidence = self.store.mission_evidence(str(mission_id))
         except Exception as error:
             raise ApiError(str(error), 404, 'not_found') from error
+        from simple_follower_ros2.return_timing import attach_windows
+        return attach_windows(evidence, os.environ.get('S100_RETURN_TIMING_DIR'), str(mission_id))
 
     def list_missions(self, limit=50):
         return self.store.list_missions(limit)

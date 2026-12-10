@@ -30,6 +30,8 @@ import json
 import math
 import os
 import re
+import stat
+import tempfile
 from typing import Optional
 
 POLICY_INCOMING_HEADING_V1 = 'incoming_heading_v1'
@@ -1694,6 +1696,153 @@ def line_stop_config_from_dict(data, source_path=''):
                 FAIL_CONFIG_INVALID,
                 '普通节点缺少转动许可: ' + ', '.join(missing))
     return config
+
+
+CAPTURE_CROSS_MIN_M = 0.01
+# Keep the operator control strictly below the terminal lateral boundary, with
+# a fixed ceiling so this interface cannot consume the entire terminal margin.
+CAPTURE_CROSS_MAX_M = 0.04
+
+
+def _capture_cross_status(config, *, editable=True, reason=''):
+    if not isinstance(config, LineStopConfig):
+        return {
+            'configured': config is not None,
+            'editable': False,
+            'value_m': None,
+            'min_m': CAPTURE_CROSS_MIN_M,
+            'max_m': None,
+            'terminal_cross_m': None,
+            'config_id': getattr(config, 'config_id', None),
+            'config_hash': (config.config_hash()
+                            if hasattr(config, 'config_hash') else None),
+            'reason': reason or '当前配置不是路径引导 V2 配置',
+        }
+    terminal_reserve = max(0.005, config.guidance.lateral_reserve_m)
+    max_value = min(CAPTURE_CROSS_MAX_M,
+                    config.guidance.terminal_cross_m - terminal_reserve)
+    ready = bool(editable and config.enabled
+                 and max_value >= CAPTURE_CROSS_MIN_M)
+    return {
+        'configured': True,
+        'editable': ready,
+        'value_m': config.guidance.capture_cross_m,
+        'min_m': CAPTURE_CROSS_MIN_M,
+        'max_m': round(max_value, 9),
+        'terminal_cross_m': config.guidance.terminal_cross_m,
+        'config_id': config.config_id,
+        'config_hash': config.config_hash(),
+        'reason': reason or ('' if ready else
+                             '配置未启用或可调范围无效'),
+    }
+
+
+def capture_cross_threshold_status(path=None):
+    """Return the live coarse-navigation capture threshold and editability."""
+
+    try:
+        config = load_config(path=path)
+    except OrdinaryStopError as error:
+        return _capture_cross_status(None, editable=False,
+                                     reason=error.message)
+    if config is None:
+        return _capture_cross_status(None, editable=False,
+                                     reason='未配置粗导航现场参数文件')
+    if not isinstance(config, LineStopConfig):
+        return _capture_cross_status(
+            config, editable=False,
+            reason='粗导航门限仅适用于路径引导 V2 配置')
+    return _capture_cross_status(
+        config, editable=config.enabled,
+        reason='' if config.enabled else '粗导航配置未启用')
+
+
+def update_capture_cross_threshold(value, path=None, expected_hash=None):
+    """Atomically update the live V2 capture threshold after full validation.
+
+    Replacing the config file changes its canonical hash. The station controller
+    observes that replacement and rejects snapshots frozen against old values.
+    Callers must gate this operation while the vehicle and task queue are idle.
+    """
+
+    if not _finite(value):
+        raise OrdinaryStopError(
+            FAIL_CONFIG_INVALID, 'capture_cross_m 必须是有限数值')
+    requested = float(value)
+    raw_path = path if path is not None else os.environ.get(CONFIG_ENV, '')
+    raw_path = str(raw_path or '').strip()
+    if not raw_path or not os.path.isabs(os.path.expanduser(raw_path)):
+        raise OrdinaryStopError(
+            FAIL_CONFIG_INVALID, f'{CONFIG_ENV} 必须是已配置的绝对路径')
+
+    config = load_config(path=raw_path)
+    if not isinstance(config, LineStopConfig) or not config.enabled:
+        raise OrdinaryStopError(
+            FAIL_CONFIG_INVALID, '粗导航配置缺失、未启用或不是路径引导 V2')
+    if expected_hash is not None and config.config_hash() != str(expected_hash):
+        raise OrdinaryStopError(
+            FAIL_CONFIG_STALE,
+            '粗导航配置已变化，请刷新门限后再保存')
+    terminal_reserve = max(0.005, config.guidance.lateral_reserve_m)
+    upper = min(CAPTURE_CROSS_MAX_M,
+                config.guidance.terminal_cross_m - terminal_reserve)
+    if requested < CAPTURE_CROSS_MIN_M or requested > upper:
+        raise OrdinaryStopError(
+            FAIL_CONFIG_INVALID,
+            f'capture_cross_m 必须在 {CAPTURE_CROSS_MIN_M:.3f} 至 '
+            f'{upper:.3f} m 之间')
+
+    config_path = config.source_path
+    try:
+        with open(config_path, 'rb') as handle:
+            original_bytes = handle.read()
+        data = json.loads(original_bytes.decode('utf-8'))
+        data['guidance_params']['capture_cross_m'] = round(requested, 9)
+        updated = line_stop_config_from_dict(data, source_path=config_path)
+        encoded = (json.dumps(data, ensure_ascii=False, indent=2,
+                              allow_nan=False) + '\n').encode('utf-8')
+        with open(config_path, 'rb') as handle:
+            current_bytes = handle.read()
+        if current_bytes != original_bytes:
+            raise OrdinaryStopError(
+                FAIL_CONFIG_STALE,
+                '粗导航配置已被其他操作修改，请重新读取后再保存')
+        file_mode = stat.S_IMODE(os.stat(config_path).st_mode)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                    mode='wb', dir=os.path.dirname(config_path),
+                    prefix='.capture-cross-', suffix='.tmp',
+                    delete=False) as handle:
+                temp_path = handle.name
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp_path, file_mode)
+            # Re-check immediately before replace to avoid overwriting a newer
+            # operator edit made while the replacement file was being written.
+            with open(config_path, 'rb') as handle:
+                latest_bytes = handle.read()
+            if latest_bytes != original_bytes:
+                raise OrdinaryStopError(
+                    FAIL_CONFIG_STALE,
+                    '粗导航配置已被其他操作修改，请重新读取后再保存')
+            os.replace(temp_path, config_path)
+            temp_path = None
+        finally:
+            if temp_path is not None:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+    except OrdinaryStopError:
+        raise
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError,
+            TypeError, AttributeError) as error:
+        raise OrdinaryStopError(
+            FAIL_CONFIG_INVALID, f'写入粗导航门限失败: {error}') from error
+
+    return _capture_cross_status(updated)
 
 
 def line_stop_software_readiness(implementation_id=None,

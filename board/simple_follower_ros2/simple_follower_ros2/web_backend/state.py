@@ -5,6 +5,7 @@ broadcast.  The revision changes only when a business field changes, so the
 status socket can push on revision and use a separate 1 Hz heartbeat.
 """
 
+import math
 import threading
 import time
 
@@ -60,7 +61,10 @@ DEFAULT_STATUS = {
     'last_message': '服务启动中',
 }
 
-RESERVED_STATUS_KEYS = frozenset(('revision', 'server_time'))
+RESERVED_STATUS_KEYS = frozenset(('revision', 'server_time', 'battery_voltage_v'))
+# The chassis publishes about every 0.6 s. Offline readings expire even if
+# the controller stops updating the rest of the status.
+BATTERY_MAX_AGE_S = 3.0
 
 
 class SharedStatus:
@@ -74,6 +78,8 @@ class SharedStatus:
             data.update(self._business_fields(initial))
         self._data = data
         self._revision = 1
+        self._battery_voltage = None
+        self._battery_received = 0.0
 
     @staticmethod
     def _business_fields(data):
@@ -102,11 +108,24 @@ class SharedStatus:
         """Return a copy with the current revision and a fresh transport time."""
 
         with self._lock:
+            if (self._battery_voltage is not None
+                    and time.monotonic() - self._battery_received > BATTERY_MAX_AGE_S):
+                self._battery_voltage = None
+                self._revision += 1
             snapshot = dict(self._data)
+            snapshot['battery_voltage_v'] = self._battery_voltage
             revision = self._revision
         snapshot['revision'] = revision
         snapshot['server_time'] = self._clock()
         return snapshot
+
+    def update_battery_voltage(self, volts):
+        value = round(volts, 3) if math.isfinite(volts) and volts > 0 else None
+        with self._lock:
+            if self._battery_voltage != value:
+                self._battery_voltage = value
+                self._revision += 1
+            self._battery_received = time.monotonic()
 
     @property
     def revision(self):

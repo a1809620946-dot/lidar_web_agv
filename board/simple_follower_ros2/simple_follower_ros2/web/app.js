@@ -101,6 +101,7 @@ const elements = {
   connectionText: document.querySelector("#connectionText"),
   stateValue: document.querySelector("#stateValue"),
   targetValue: document.querySelector("#targetValue"),
+  batteryVoltage: document.querySelector("#batteryVoltage"),
   distanceValue: document.querySelector("#distanceValue"),
   markerValue: document.querySelector("#markerValue"),
   statusMessage: document.querySelector("#statusMessage"),
@@ -142,6 +143,7 @@ function setConnection(isConnected) {
   elements.connection.classList.toggle("connected", isConnected);
   elements.connection.classList.toggle("disconnected", !isConnected);
   elements.connectionText.textContent = isConnected ? "已连接" : "连接中断";
+  if (!isConnected) elements.batteryVoltage.textContent = "--";
   updateControls();
   renderModules();
   window.dispatchEvent(new CustomEvent("s100:status-connection", {
@@ -421,6 +423,9 @@ function renderStatus(status) {
   elements.stateValue.textContent = stateLabel;
   elements.stateValue.className = `state-value state-${state.toLowerCase()}`;
   elements.targetValue.textContent = target;
+  elements.batteryVoltage.textContent = Number.isFinite(status.battery_voltage_v)
+    ? `${status.battery_voltage_v.toFixed(2)} V`
+    : "--";
   elements.distanceValue.textContent = markerSeen
     ? `${Number(status.marker_distance).toFixed(3)} m`
     : "--";

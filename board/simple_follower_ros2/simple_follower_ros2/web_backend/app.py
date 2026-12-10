@@ -21,6 +21,13 @@ from aiohttp import WSMsgType, web
 import yaml
 
 from simple_follower_ros2.docking_debug import FORWARD_STRATEGY, LINE_STRATEGY, manual_near_entry
+from simple_follower_ros2.ordinary_arrival import (
+    CAPTURE_CROSS_MAX_M,
+    CAPTURE_CROSS_MIN_M,
+    OrdinaryStopError,
+    capture_cross_threshold_status,
+    update_capture_cross_threshold,
+)
 from simple_follower_ros2.teleop import (
     TeleopError,
     TeleopManager,
@@ -152,6 +159,7 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
     clock_busy = False
     clock_retry_at = 0.
     active_mutations = 0
+    threshold_update_active = False
     site_root = getattr(getattr(site_service, 'store', None), 'root', None)
 
     @web.middleware
@@ -174,6 +182,10 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             if not security.origin_allowed(origin, request.host):
                 return _json_error('WebSocket Origin 不受信任', 403)
         if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            if (threshold_update_active
+                    and path not in ('/api/v1/estop', '/api/emergency-stop')):
+                return _json_error('导航门限正在保存，请稍后重试', 409,
+                                   'THRESHOLD_UPDATE_ACTIVE')
             try:
                 security.validate_mutation(
                     session,
@@ -1560,6 +1572,35 @@ a{{color:#244a39}}
             return blocked
         if site_service is None:
             return site_unavailable()
+        status = shared_status.get()
+        dock_config = (docking_settings.snapshot()
+                       if docking_settings is not None else None)
+        dock_runtime = status.get('docking') or {}
+        dock_fresh = 0 <= time.time() - dock_runtime.get('updated_at', 0) < 2.
+        busy_reason = _threshold_busy_reason(
+            status, teleop, arbiter, command_bus, plc_link,
+            docking_runtime_fresh=dock_fresh,
+            docking_runtime=dock_runtime)
+        coarse_threshold = capture_cross_threshold_status(
+            getattr(site_service, 'ordinary_config_path', None))
+        coarse_threshold['editable'] = bool(
+            coarse_threshold.get('editable') and not busy_reason)
+        coarse_value_available = coarse_threshold.get('value_m') is not None
+        if busy_reason and coarse_threshold.get('configured'):
+            coarse_threshold['reason'] = busy_reason
+        docking_threshold = {
+            'configured': dock_config is not None,
+            'editable': bool(dock_config is not None and coarse_value_available
+                             and not busy_reason),
+            'value': ((dock_config or {}).get('config') or {}).get(
+                'line_entry_lateral_limit_m', 0.05),
+            'min': 0.03,
+            'max': 0.10,
+            'correction_limit_deg': 10.0,
+            'revision': (dock_config or {}).get('revision'),
+            'reason': busy_reason or (
+                '' if dock_config is not None else '精停配置不可用'),
+        }
         return web.json_response({
             'resources': await asyncio.to_thread(
                 resource_snapshot, site_service.store.root),
@@ -1578,7 +1619,21 @@ a{{color:#244a39}}
                     visual_feed.snapshot()
                     if visual_feed is not None else None),
             },
-            'status': shared_status.get(),
+            'status': status,
+            'thresholds': {
+                'docking_entry_lateral_m': docking_threshold,
+                'coarse_capture_cross_m': {
+                    'configured': coarse_value_available,
+                    'editable': coarse_threshold.get('editable', False),
+                    'value': coarse_threshold.get('value_m'),
+                    'min': coarse_threshold.get('min_m', CAPTURE_CROSS_MIN_M),
+                    'max': coarse_threshold.get('max_m', CAPTURE_CROSS_MAX_M),
+                    'terminal_cross_m': coarse_threshold.get('terminal_cross_m'),
+                    'config_id': coarse_threshold.get('config_id'),
+                    'config_hash': coarse_threshold.get('config_hash'),
+                    'reason': coarse_threshold.get('reason', ''),
+                },
+            },
             'clock_sync': {'available': clock_helper.is_file()
                                        and clock_password_helper.is_file(),
                            'https_port': request.app.get('clock_https_port')},
@@ -1587,6 +1642,132 @@ a{{color:#244a39}}
             'profiles': await asyncio.to_thread(site_service.profiles),
             'autostart_modules': list(autostart_modules),
             'build': build,
+        })
+
+    def _threshold_busy_reason(status, teleop_manager, control_arbiter,
+                               bus, link, *, docking_runtime_fresh,
+                               docking_runtime):
+        state = status.get('state')
+        if (state not in ('IDLE', 'DOCKED') or status.get('mission_id')
+                or status.get('route_active')):
+            return '车辆或任务运行中，门限暂不可修改'
+        if teleop_manager.snapshot().get('claimed'):
+            return '手动驾驶正在使用控制权，门限暂不可修改'
+        if status.get('estop_active'):
+            return '急停状态下不能修改门限'
+        if control_arbiter.snapshot().get('owner'):
+            return '运动控制权已被占用，门限暂不可修改'
+        if bus.pending():
+            return '控制命令队列非空，门限暂不可修改'
+        if link.vehicle_locked():
+            return 'PLC 联动尚未结束，门限暂不可修改'
+        if docking_runtime_fresh and docking_runtime.get('active'):
+            return '精停任务仍在运行，门限暂不可修改'
+        return ''
+
+    async def update_diagnostic_thresholds(request):
+        nonlocal threshold_update_active
+        blocked = require(request, 'admin')
+        if blocked is not None:
+            return blocked
+        if site_service is None:
+            return site_unavailable()
+        try:
+            if request.content_length and request.content_length > 2048:
+                raise ValueError('请求过大')
+            payload = await request.json()
+            if (not isinstance(payload, dict)
+                    or not {'docking_entry_lateral_m',
+                            'coarse_capture_cross_m'}.issubset(payload)):
+                raise ValueError('必须同时提交精停入口和粗导航捕获门限')
+            docking_value = payload['docking_entry_lateral_m']
+            coarse_value = payload['coarse_capture_cross_m']
+            if any(isinstance(value, bool)
+                   or not isinstance(value, (int, float))
+                   or not math.isfinite(value)
+                   for value in (docking_value, coarse_value)):
+                raise ValueError('门限必须为有限数值')
+            docking_value = float(docking_value)
+            coarse_value = float(coarse_value)
+            if not 0.03 <= docking_value <= 0.10:
+                raise ValueError('精停入口横差门限必须在 0.03–0.10 m')
+            expected_config = capture_cross_threshold_status(
+                getattr(site_service, 'ordinary_config_path', None))
+            if not expected_config.get('configured'):
+                raise OrdinaryStopError(
+                    'ORDINARY_STOP_CONFIG_INVALID',
+                    expected_config.get('reason') or '粗导航配置不可用')
+            if (coarse_value < expected_config['min_m']
+                    or coarse_value > expected_config['max_m']):
+                raise ValueError(
+                    '粗导航捕获横差门限超出当前配置允许范围 '
+                    f'{expected_config["min_m"]:.3f}–'
+                    f'{expected_config["max_m"]:.3f} m')
+        except (ValueError, TypeError, KeyError, OrdinaryStopError) as error:
+            return _json_error(str(error), 400,
+                               getattr(error, 'code', 'INVALID_THRESHOLD'))
+
+        if threshold_update_active or active_mutations != 1:
+            return _json_error('当前有其它控制操作，请稍后重试', 409,
+                               'MUTATION_BUSY')
+        status = shared_status.get()
+        dock_runtime = status.get('docking') or {}
+        dock_fresh = 0 <= time.time() - dock_runtime.get('updated_at', 0) < 2.
+        busy_reason = _threshold_busy_reason(
+            status, teleop, arbiter, command_bus, plc_link,
+            docking_runtime_fresh=dock_fresh,
+            docking_runtime=dock_runtime)
+        if busy_reason:
+            return _json_error(busy_reason, 409, 'VEHICLE_BUSY')
+        if docking_settings is None:
+            return _json_error('精停参数存储不可用', 503)
+        expected_revision = payload.get('docking_revision')
+        expected_coarse_hash = payload.get('coarse_config_hash')
+        if (type(expected_revision) is not int
+                or not isinstance(expected_coarse_hash, str)
+                or not expected_coarse_hash):
+            return _json_error('门限配置已变化，请刷新后再保存', 409,
+                               'THRESHOLD_STALE')
+        if docking_settings.snapshot().get('revision') != expected_revision:
+            return _json_error('精停参数已变化，请刷新门限后再保存', 409,
+                               'THRESHOLD_STALE')
+        request_id = uuid.uuid4().hex
+        threshold_update_active = True
+        try:
+            coarse_result = await asyncio.to_thread(
+                update_capture_cross_threshold, coarse_value,
+                getattr(site_service, 'ordinary_config_path', None),
+                expected_coarse_hash)
+            try:
+                docking_settings.update_fields(
+                    {'line_entry_lateral_limit_m': docking_value},
+                    request_id, expected_revision=expected_revision)
+            except (ValueError, OSError) as error:
+                try:
+                    await asyncio.to_thread(
+                        update_capture_cross_threshold,
+                        expected_config['value_m'],
+                        getattr(site_service, 'ordinary_config_path', None),
+                        coarse_result.get('config_hash'))
+                except (OrdinaryStopError, OSError):
+                    logging.getLogger(__name__).exception(
+                        'Could not roll back coarse navigation threshold')
+                raise error
+        except OrdinaryStopError as error:
+            if error.code == 'ORDINARY_STOP_CONFIG_STALE':
+                return _json_error(str(error), 409, error.code)
+            return _api_error(error)
+        except (ValueError, OSError) as error:
+            return _json_error(str(error), 409, 'THRESHOLD_UPDATE_FAILED')
+        finally:
+            threshold_update_active = False
+        return web.json_response({
+            'ok': True,
+            'message': '门限已保存，新创建的任务将采用更新后的值。',
+            'thresholds': {
+                'docking_entry_lateral_m': docking_value,
+                'coarse_capture_cross_m': coarse_result['value_m'],
+            },
         })
 
     async def sync_clock(request):
@@ -1750,6 +1931,8 @@ a{{color:#244a39}}
         '/api/v1/profiles/{profile}/stop', stop_profile)
     app.router.add_get('/api/v1/events', get_events)
     app.router.add_get('/api/v1/diagnostics', diagnostics)
+    app.router.add_post('/api/v1/diagnostics/thresholds',
+                        update_diagnostic_thresholds)
     app.router.add_post('/api/v1/clock/sync', sync_clock)
     app.router.add_get('/api/v1/export', export_snapshot)
     app.router.add_post('/api/v1/backup', backup_snapshot)

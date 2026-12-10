@@ -1,0 +1,23 @@
+[Unit]
+Description=S100 lidar ROS launch
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wheeltec
+WorkingDirectory=/home/wheeltec/wheeltec_ros2
+Environment=PYTHONUNBUFFERED=1
+Environment=RCUTILS_COLORIZED_OUTPUT=0
+ExecStart=/bin/bash -lc 'source /opt/ros/humble/setup.bash && source /home/wheeltec/wheeltec_ros2/install/setup.bash && source /etc/s100/project-overlay.bash && exec ros2 launch turn_on_wheeltec_robot wheeltec_lidar.launch.py'
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=s100-lidar
+
+[Install]
+WantedBy=multi-user.target

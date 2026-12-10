@@ -104,6 +104,7 @@ DEPARTURE_STATIC_UPDATES = 4
 DEPARTURE_SETTLE_TIMEOUT_S = 8.0
 PAIRED_POSE_WAIT_S = 0.6
 DEPARTURE_MAX_REFINEMENTS = 1
+RECOVERY_TRACK_LIMIT = .015
 CAPTURE_RECOVERY_ENTRIES = 2
 CAPTURE_RECOVERY_TOTAL_S = 15.0
 CAPTURE_RECOVERY_SETTLE_S = 3.0
@@ -718,7 +719,9 @@ class LineCapturePilot:
                 and self._recapture_seconds+now-self._recapture_started >= CAPTURE_RECOVERY_TOTAL_S):
             return self._fail(FAIL_APPROACH_NOT_CAPTURED, '捕获恢复总时限耗尽（含障碍等待）')
         if self.phase == PHASE_RECAPTURE:
+            discarded = self._recapture_path is not None
             self._recapture.update(stage='stopping', settle_started=now)
+            self._clear_capture_proof()
             self._recapture_path = None
         self._limiter.reset()
         self._progress.reset()
@@ -731,6 +734,8 @@ class LineCapturePilot:
         self._invalidate_departure_updates()
         self._turn_response = {}
         self._now = now
+        if self.phase == PHASE_RECAPTURE and discarded:
+            return self._output(event='capture_recovery_discarded')
         return self._output()
 
     def _remember_stamps(self, stamp, motion):
@@ -1463,11 +1468,16 @@ class LineCapturePilot:
                 ('psi_ok', '航向超限'), ('envelope_ok', '投影包络超限'),
                 ('heading_usable', '朝向不可用')) if not checks.get(key)]
 
+    def _clear_capture_proof(self):
+        self._recapture.update(capture_since=None, capture_stamp=None, capture_frames=0)
+
     def _recapture_fail(self, errors, checks, reason):
         self._recapture['failure'] = reason
+        self._recapture['failure_phase'] = self.phase
+        self._recapture['failure_checks'] = dict(checks)
+        details = '；'.join([*self._capture_violations(checks), reason])
         return self._fail(FAIL_APPROACH_NOT_CAPTURED,
-            '末端捕获失败：'+'、'.join(self._capture_violations(checks))+
-            f'；{reason}；横向 {errors["e_cross"]:+.3f} m，'
+            f'末端捕获失败：{details}；主路径横向 {errors["e_cross"]:+.3f} m，'
             f'角差 {math.degrees(errors["e_psi"]):+.2f}°，剩余 {errors["r"]:.3f} m')
 
     def _begin_recapture(self, now, errors, checks):
@@ -1498,6 +1508,40 @@ class LineCapturePilot:
         self._progress.reset()
         return self._output(event='capture_invalidated', message='捕获条件失效，先停稳再检查恢复可达性')
 
+    def _strict_capture(self, checks, errors):
+        return (checks['ok'] and abs(errors['e_cross']) <= self.guidance.capture_cross_m*.9
+                and abs(errors['e_psi']) <= self.guidance.capture_psi_rad*.9)
+
+    def _recovery_proven(self, checks, errors, now, stamp):
+        if self._strict_capture(checks, errors):
+            if self._recapture.get('capture_since') is None:
+                self._recapture.update(capture_since=now, capture_frames=0, capture_stamp=None)
+            if stamp != self._recapture['capture_stamp']:
+                self._recapture['capture_stamp'] = stamp
+                self._recapture['capture_frames'] += 1
+            if (self._recapture['capture_frames'] >= 3
+                    and now-self._recapture['capture_since'] >= .15):
+                return True
+        else:
+            self._clear_capture_proof()
+        return False
+
+    def _complete_recapture(self, now, checks):
+        self._recapture.update(stage='recovered', completed_at=now)
+        self._recapture_seconds += now-self._recapture_started
+        self._recapture_started = None
+        return self._latch_terminal(now, checks)
+
+    def _paired_shift_explains_error(self, path_error, stamp):
+        correction = self._drive_correction
+        if correction.get('status') != 'paired' or correction.get('pose_stamp') != stamp:
+            return False
+        cross = correction['cross_m']
+        return (abs(path_error-cross) <= RECOVERY_TRACK_LIMIT
+                and RECOVERY_TRACK_LIMIT <= abs(cross) <= self.guidance.capture_cross_m
+                and correction['translation_m'] <= self.guidance.terminal_cross_m
+                and abs(correction['yaw_rad']) <= self.guidance.capture_psi_rad)
+
     def _recapture_step(self, pose, now, stamp, errors, v_eff):
         p = self.guidance
         checks = capture_checks(errors['e_cross'], errors['e_psi'], errors['r'], p)
@@ -1510,7 +1554,22 @@ class LineCapturePilot:
                 return self._recapture_fail(errors, checks, '定位稳定或停稳等待超时')
             quiet = self._quiet.update(now, stamp, self._motion)
             spatial = self._spatial.update(pose, now, stamp, .3)
+            if self._recapture.get('recheck'):
+                correction = self._drive_correction
+                if correction.get('status') != 'paired' or correction.get('pose_stamp') != stamp:
+                    return self._fail(FAIL_FEEDBACK_STALE, '停车重评缺少同期配对定位')
+                if (abs(correction['cross_m']) > RECOVERY_TRACK_LIMIT
+                        or correction['translation_m'] > p.terminal_cross_m
+                        or abs(correction['yaw_rad']) > p.capture_psi_rad):
+                    return self._recapture_fail(errors, checks, '停车重评期间定位再次跳变')
+                if errors['r'] <= p.r_pre_m+brake_bound(v_eff, p)+.06:
+                    return self._recapture_fail(errors, checks, '停车重评制动余量不足')
             if not quiet['ok'] or not spatial['ok']:
+                self._clear_capture_proof()
+                return self._output(event='capture_recovery_wait')
+            if self._recapture.get('recheck') and self._strict_capture(checks, errors):
+                if self._recovery_proven(checks, errors, now, stamp):
+                    return self._complete_recapture(now, checks)
                 return self._output(event='capture_recovery_wait')
             reserve = max(.08, p.r_pre_m+brake_bound(min(.04, p.terminal_v_max), p)+.04)
             length = errors['r']-reserve
@@ -1520,33 +1579,37 @@ class LineCapturePilot:
                     heading=p.terminal_psi_rad, lateral=min(p.corridor_m, p.terminal_cross_m)):
                 return self._recapture_fail(errors, checks, '剩余空间内没有满足曲率、航向与走廊的前进路径')
             self._recapture_path = path
+            self._clear_capture_proof()
             self._recapture.update(stage='moving', start_s=errors['s'], length_m=length,
-                                   reserve_m=reserve, end_cross_m=end_cross)
+                                   reserve_m=reserve, end_cross_m=end_cross,
+                                   start_cross_m=errors['e_cross'], start_heading_rad=errors['e_psi'])
             self._progress.reset()
             return self._output(event='capture_recovery_ready')
-        strict = (checks['ok'] and abs(errors['e_cross']) <= p.capture_cross_m*.9
-                  and abs(errors['e_psi']) <= p.capture_psi_rad*.9)
-        if strict:
-            if self._recapture.get('capture_since') is None:
-                self._recapture.update(capture_since=now, capture_frames=0, capture_stamp=None)
-            if stamp != self._recapture['capture_stamp']:
-                self._recapture['capture_stamp'] = stamp
-                self._recapture['capture_frames'] += 1
-            if (self._recapture['capture_frames'] >= 3
-                    and now-self._recapture['capture_since'] >= .15):
-                self._recapture.update(stage='recovered', completed_at=now)
-                self._recapture_seconds += now-self._recapture_started
-                self._recapture_started = None
-                return self._latch_terminal(now, checks)
-        else:
-            self._recapture['capture_since'] = None
         travelled = errors['s']-self._recapture['start_s']
         path = self._recapture_path
         y, heading, curvature = path.at(travelled)
-        if travelled > path.length+.005 or abs(errors['e_cross']-y) > .015:
-            return self._recapture_fail(errors, checks, '恢复路径偏差或可用距离耗尽')
+        if travelled > path.length+.005:
+            self._recapture.update(failure_detail='distance_exhausted', travelled_m=travelled)
+            return self._recapture_fail(errors, checks,
+                f'恢复行程 {travelled:.3f} m 超过可用长度 {path.length+.005:.3f} m')
+        path_error = errors['e_cross'] - y
+        if abs(path_error) > RECOVERY_TRACK_LIMIT:
+            if (self._recapture_count < CAPTURE_RECOVERY_ENTRIES
+                    and self._paired_shift_explains_error(path_error, stamp)):
+                output = self._begin_recapture(now, errors, checks)
+                if output.event == 'capture_invalidated':
+                    self._recapture.update(recheck=True, discarded_path_error_m=path_error)
+                    return replace(output, event='capture_recovery_recheck',
+                                   message='定位修正使恢复曲线失效，停车复核捕获条件')
+                return output
+            self._recapture.update(failure_detail='path_deviation', path_error_m=path_error,
+                                   path_limit_m=RECOVERY_TRACK_LIMIT, travelled_m=travelled)
+            return self._recapture_fail(errors, checks,
+                f'偏离恢复曲线 {path_error*1000:+.2f} mm（限 15 mm）')
         if errors['r'] <= p.r_pre_m+brake_bound(v_eff, p):
             return self._recapture_fail(errors, checks, '恢复未完成已进入制动范围')
+        if self._recovery_proven(checks, errors, now, stamp):
+            return self._complete_recapture(now, checks)
         desired = heading-math.atan(p.k_cross*(errors['e_cross']-y))
         v = min(.04, p.approach_v_max, p.terminal_v_max)
         w = v*curvature+p.k_heading*wrap_angle(desired-errors['e_psi'])
