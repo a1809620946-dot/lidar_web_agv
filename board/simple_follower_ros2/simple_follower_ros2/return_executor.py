@@ -6,9 +6,21 @@ from rclpy.executors import SingleThreadedExecutor
 class TimedExecutor(SingleThreadedExecutor):
     def __init__(self, timing):
         super().__init__()
-        self.timing = timing
         self.selected = None
         self.names = {}
+        self.set_timing(timing)
+
+    def set_timing(self, timing):
+        # Keep the node, wait set and pending ROS futures on the same executor.
+        self.timing = timing
+        self.names.clear()
+        self.selected = None
+        if timing is None:
+            self.spin_once = super().spin_once
+            self.wait_for_ready_callbacks = super().wait_for_ready_callbacks
+        else:
+            self.__dict__.pop('spin_once', None)
+            self.__dict__.pop('wait_for_ready_callbacks', None)
 
     def wait_for_ready_callbacks(self, *args, **kwargs):
         ready = super().wait_for_ready_callbacks(*args, **kwargs)

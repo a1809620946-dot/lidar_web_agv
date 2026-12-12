@@ -272,6 +272,13 @@
         </div>
       </div>
       <div class="workbench-card">
+        <h3>自导航到节点</h3>
+        <div class="mission-form">
+          <label>目标节点<select id="wbAutoGoal"></select></label>
+          <button class="compact-button primary" id="wbAutoNavigate" type="button" disabled>导航到此点</button>
+        </div>
+      </div>
+      <div class="workbench-card">
         <div class="mission-form">
           <label id="wbStartField">起点<select id="wbStartNode"></select></label>
           <label id="wbGoalField">终点<select id="wbGoalNode"></select></label>
@@ -350,11 +357,23 @@
           <p class="hint" id="wbClockSyncStatus" role="status" hidden></p>
         </div>
         <div class="workbench-card">
+          <h3>返航性能监控</h3>
+          <p id="wbMonitorState" class="hint" role="status">读取中</p>
+          <div class="button-row">
+            <button type="button" class="compact-button" id="wbMonitorOn" disabled>开启监控</button>
+            <button type="button" class="compact-button" id="wbMonitorOff" disabled>关闭监控</button>
+          </div>
+          <p class="hint">车辆空闲时切换。每趟任务的验收证据记录站控监控模式。</p>
+        </div>
+        <div class="workbench-card">
           <h3>导航门限</h3>
           <p class="hint">门限只影响新任务。修改后请重新预览并创建任务。</p>
           <form id="wbThresholdForm" class="threshold-form">
             <label>精停视觉入口横向误差（cm）
               <input id="wbDockThreshold" type="number" min="3" max="10" step="0.5" required disabled>
+            </label>
+            <label>所有码头 · 精停视觉入口相对目标姿态偏差（±°）
+              <input id="wbDockYawThreshold" type="number" min="5" max="30" step="0.5" placeholder="沿用码头绑定值" disabled>
             </label>
             <label>粗导航捕获横向误差（cm）
             <input id="wbCoarseThreshold" type="number" min="1" max="4.4" step="0.1" required disabled>
@@ -442,6 +461,7 @@
     },
   };
   let thresholdSaving = false;
+  let monitorSwitching = false;
   let suppressClick = false;
   let dragState = null;
   let connectDrag = null;
@@ -519,8 +539,20 @@
     button.addEventListener("click", () => setTab(button.dataset.wbTab));
   });
 
+  let autoSubmitting = false;
+
+  function updateAutoNavigate() {
+    const s = state.status || {};
+    el("wbAutoNavigate").disabled = autoSubmitting || !el("wbAutoGoal").value
+      || !["IDLE", "DOCKED"].includes(s.state) || s.mode !== "TOPOLOGY"
+      || !s.pose_confirmed || !s.tf_fresh || !s.scan_fresh || !s.base_fresh
+      || s.mission_id || s.estop_active || s.control_owner
+      || !["operator", "admin"].includes(window.S100_AUTH?.role);
+  }
+
   function updateStatusHeader(status) {
     state.status = status;
+    updateAutoNavigate();
     el("wbMode").textContent = status.mode || "IDLE";
     el("wbProfile").textContent = status.profile || "无 profile";
     el("wbRole").textContent = window.S100_AUTH?.role || "viewer";
@@ -2260,7 +2292,8 @@
     // mission kind is offered, never whether the node is routable.
     const stations = (state.graph?.nodes || [])
       .filter((node) => node.enabled);
-    for (const id of ["wbStartNode", "wbGoalNode"]) {
+    const previousAutoGoal = el("wbAutoGoal").value;
+    for (const id of ["wbStartNode", "wbGoalNode", "wbAutoGoal"]) {
       const select = el(id);
       select.replaceChildren();
       for (const node of stations) {
@@ -2272,9 +2305,41 @@
       }
       if (stations.length > 1 && id === "wbGoalNode") select.selectedIndex = 1;
     }
+    if (stations.some(node => node.id === previousAutoGoal)) el("wbAutoGoal").value = previousAutoGoal;
+    updateAutoNavigate();
     if (el("wbCustomRoute").checked) renderOrderedNodes();
     updateMissionKindGate();
   }
+
+  el("wbAutoGoal").addEventListener("change", updateAutoNavigate);
+  el("wbAutoNavigate").addEventListener("click", async () => {
+    const graph = state.graph;
+    if (!graph || autoSubmitting) return;
+    autoSubmitting = true;
+    updateAutoNavigate();
+    try {
+      const request = { auto_entry: true, kind: "NAV_ONLY", goal_node: el("wbAutoGoal").value,
+        execution_profile: el("wbExecutionProfile").value || "legacy_v1",
+        map_id: graph.map_id, map_revision: graph.map_revision, graph_revision: graph.graph_revision };
+      const plan = await api("/api/v1/routes/plan", { method: "POST", body: request });
+      if (!plan.safe) throw new Error((plan.errors || []).join(" · "));
+      const route = plan.route;
+      const onward = route.node_ids.length > 1 ? "\n拓扑路线 " + route.node_ids.join(" → ") : "";
+      if (!window.confirm(`导航到 ${request.goal_node}？\n从当前位置接入 ${route.start_node}${onward}`)) return;
+      const result = await api("/api/v1/missions", { method: "POST", body: {
+        ...request, start_node: route.start_node, origin: route.topology_entry.points[0],
+        preview_route_hash: plan.preview_route_hash,
+        request_id: globalThis.crypto?.randomUUID?.() || `auto-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      }});
+      setMessage(`自导航任务 ${result.mission.id} 已接受 · 接入 ${route.start_node} → 目标 ${request.goal_node}`);
+      await refreshMissions();
+    } catch (error) {
+      setMessage(error.message, true);
+    } finally {
+      autoSubmitting = false;
+      updateAutoNavigate();
+    }
+  });
 
   function nearestNode(px, py, radius = 14) {
     if (!state.graph) return null;
@@ -4623,6 +4688,7 @@
         .catch(error => ({ error }));
       const diagnostics = await api("/api/v1/diagnostics");
       renderThresholds(diagnostics.thresholds);
+      renderMonitor(diagnostics.performance_monitor);
       const resources = diagnostics.resources || {};
       const status = diagnostics.status || {};
       const memory = resources.memory || {};
@@ -4692,9 +4758,46 @@
     }
   }
 
+  function renderMonitor(mode) {
+    const on = el("wbMonitorOn"), off = el("wbMonitorOff");
+    const ready = mode?.configured && mode.editable && window.S100_AUTH?.role === "admin";
+    const active = mode?.station === true && mode.observer === "active" && mode.desired;
+    const inactive = mode?.station === false && mode.observer === "inactive" && !mode.desired;
+    on.disabled = !ready || !!active || monitorSwitching;
+    off.disabled = !ready || !!inactive || monitorSwitching;
+    if (!monitorSwitching) {
+      el("wbMonitorState").textContent = !mode?.configured ? "当前服务未配置性能监控"
+        : active ? "已开启 · 站控执行器计时和独立 ROS 观察进程均在运行"
+        : inactive ? "已关闭 · 原生执行器调度，独立 ROS 观察进程已停止"
+        : `状态不一致 · 站控计时 ${mode.station ? "开" : "关"}，观察进程 ${mode.observer}，请重新选择模式`;
+    }
+  }
+
+  async function switchMonitor(enabled) {
+    monitorSwitching = true;
+    el("wbMonitorOn").disabled = el("wbMonitorOff").disabled = true;
+    el("wbMonitorState").textContent = "正在切换…";
+    let failure = "";
+    try {
+      await api("/api/v1/diagnostics/performance-monitor", {
+        method: "POST", body: { enabled },
+      });
+    } catch (error) {
+      failure = error.message;
+    } finally {
+      monitorSwitching = false;
+      await refreshDiagnostics();
+      if (failure) el("wbMonitorState").textContent += " · " + failure;
+    }
+  }
+  el("wbMonitorOn").addEventListener("click", () => switchMonitor(true));
+  el("wbMonitorOff").addEventListener("click", () => switchMonitor(false));
+
   function renderThresholds(thresholds) {
     const dock = thresholds?.docking_entry_lateral_m;
     const coarse = thresholds?.coarse_capture_cross_m;
+    const yaw = thresholds?.docking_entry_yaw_deg;
+    const yawInput = el("wbDockYawThreshold");
     const dockInput = el("wbDockThreshold");
     const coarseInput = el("wbCoarseThreshold");
     const save = el("wbSaveThresholds");
@@ -4702,6 +4805,7 @@
     if (!dock || !coarse) {
       status.textContent = "当前服务版本未提供门限修改接口。";
       dockInput.disabled = true;
+      yawInput.disabled = true;
       coarseInput.disabled = true;
       save.disabled = true;
       return;
@@ -4712,13 +4816,22 @@
     const dockValue = Number(dock.value);
     const coarseValue = Number(coarse.value);
     const focused = document.activeElement === dockInput
-      || document.activeElement === coarseInput;
+      || document.activeElement === coarseInput || document.activeElement === yawInput;
     if (!focused) {
+      yawInput.value = yaw?.value == null ? "" : String(yaw.value);
       dockInput.value = Number.isFinite(dockValue)
         ? (dockValue * 100).toFixed(1) : "";
       coarseInput.value = Number.isFinite(coarseValue)
         ? (coarseValue * 100).toFixed(1) : "";
     }
+    if (yaw) {
+      yawInput.min = String(yaw.min);
+      yawInput.max = String(yaw.max);
+      yawInput.step = String(yaw.step);
+      yawInput.required = yaw.value != null;
+    }
+    const yawStatus = yaw?.value == null ? "入口姿态沿用各码头绑定值" : `入口姿态 ±${yaw.value}°`;
+    yawInput.disabled = !yaw || !admin || !editable;
     dockInput.min = (Number(dock.min) * 100).toFixed(1);
     dockInput.max = (Number(dock.max) * 100).toFixed(1);
     coarseInput.min = (Number(coarse.min) * 100).toFixed(1);
@@ -4729,11 +4842,11 @@
     coarseInput.disabled = !admin || !editable;
     save.disabled = !admin || !editable || thresholdSaving;
     if (!admin) {
-      status.textContent = `精停入口 ${dockInput.value} cm · 粗导航捕获 ${coarseInput.value} cm · 需要 admin 角色修改`;
+      status.textContent = `精停入口 ${dockInput.value} cm · 粗导航捕获 ${coarseInput.value} cm · ${yawStatus} · 需要 admin 角色修改`;
     } else if (!editable) {
       status.textContent = dock.reason || coarse.reason || "车辆或任务运行中，门限暂不可修改。";
     } else {
-      status.textContent = `当前精停 ${dockInput.value} cm · 粗导航 ${coarseInput.value} cm · 精停修正角仍限制在 ${dock.correction_limit_deg ?? 10}°`;
+      status.textContent = `当前精停 ${dockInput.value} cm · 粗导航 ${coarseInput.value} cm · ${yawStatus} · 建线修正角 ${dock.correction_limit_deg ?? 10}°`;
     }
   }
 
@@ -4755,6 +4868,8 @@
         method: "POST",
         body: {
           docking_entry_lateral_m: dockCm / 100,
+          ...(!el("wbDockYawThreshold").disabled && el("wbDockYawThreshold").value !== ""
+            ? { docking_entry_yaw_deg: Number(el("wbDockYawThreshold").value) } : {}),
           coarse_capture_cross_m: coarseCm / 100,
           docking_revision: Number(el("wbThresholdForm").dataset.dockingRevision),
           coarse_config_hash: el("wbThresholdForm").dataset.coarseConfigHash,
@@ -4767,7 +4882,7 @@
       status.textContent = error.message;
     } finally {
       thresholdSaving = false;
-      save.disabled = false;
+      save.disabled = el("wbDockThreshold").disabled;
     }
   });
 

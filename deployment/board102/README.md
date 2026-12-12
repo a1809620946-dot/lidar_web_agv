@@ -1,5 +1,9 @@
 # 102 板项目快照与新板部署
 
+当前源码基线已更新为 2026-12-12，站控 `impl-933ae67af54fc974`，ArUco 黑框边线拟合 `LINES`。本目录的服务配置、车辆参数和设备规则随此次板端采集更新。有效服务路径和逐文件校验依据见基线记录。 [2026-12-12 基线](../../baselines/2026-12-12/README.md)
+
+下方安装流程、`install.sh`、`board-manifest.json`、`files.json` 与校验工具对应 2026-12-10 离线部署包，板端身份为 `impl-59c80e34956cbe5d`。该离线包恢复 12 月 10 日版本。恢复当前版本时，还需应用 12 月 12 日源码和对应现场数据、构建 ArUco 三个包，并核对基线中的有效 overlay 路径。本次现场数据归档位于 PC 的 `lidar_web/releases/board102-20261212`。
+
 适用于搭载同款底盘、STM32 固件、N10Plus UART 雷达及 Astra 相机的 WHEELTEC RDK X5。使用厂家 Ubuntu 22.04 arm64 / ROS 2 Humble 镜像，保留 `wheeltec` 用户和 `/home/wheeltec/wheeltec_ros2/install`。包内包含项目使用的驱动、两层 ROS overlay、站控、返航观察进程、systemd 单元、udev 规则及现场数据。操作系统、STM32 固件和整套厂家 SDK 由基础镜像和车辆提供。
 
 ## 新板安装

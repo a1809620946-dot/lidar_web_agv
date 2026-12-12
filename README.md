@@ -1,6 +1,6 @@
 # S100 AGV
 
-> **2026-11-16 实测基线已固定**：早期前进精停策略与当前视觉倒车组合已达到用户认可的物理效果，后续采用小补丁维护。源码身份 `impl-6a740c2443d00571`；前进角度容差 10°、保持 0.5 s、总时限 120 s。两端核心文件 182/182 一致。倒车返回仍可能因朝向验收写入 FAILED。最新状态见 [120 号总结](docs/2026-11-16/120_精停与视觉倒车实测基线总结_20261116.md)，程序快照见 [基线归档](baselines/2026-11-16/README.md)。下文较早验收说明按历史保留，以最新总结为准。
+> **当前基线为 2026-12-12 的 102 板正式版本。** 站控身份 `impl-933ae67af54fc974`，ArUco 使用黑框边线拟合 `CORNER_LINES`，包含自导航到点、外部 PLC 接口、诊断门限和性能监控开关。346 项板端源码与配置逐文件归档，性能监控采集时关闭。当前验收结果、已知问题及恢复依据见基线说明。下文早期验收记录保留其对应日期。 [当前基线](baselines/2026-12-12/README.md)
 
 S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web 上位机项目。项目在 RDK X5 板卡上运行，通过 PC 或手机浏览器提供模块管理、A/B/C 到站任务、ArUco 视觉精停、运行状态与日志，以及接近 RViz 使用体验的 3D 地图、车辆模型、激光点和 AMCL 位姿展示。
 
@@ -12,6 +12,8 @@ S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web �
 
 - `simple_follower_ros2`：到站状态机、NAV2 Action 客户端、ArUco 精停、Web 后端、Web 前端和 3D 可视化。
 - `wheeltec_nav2` 源码目录：S100 NAV2 参数、地图、RViz 配置和 `wheeltec_nav2_only.launch.py`。
+- `aruco_ros-humble-devel` 完整源码，包括 `aruco`、`aruco_msgs`、`aruco_ros` 和黑框边线拟合角点版本。
+- `deployment/board102` 保存 102 板底盘配置、udev 规则、systemd 单元及逐层覆盖配置。当前生效路径见基线说明。
 - systemd 与 sudoers 配置：Web、底盘、雷达、相机独立管理。
 - PC 工具：DDS 诊断、板卡校时、备份与部署脚本。
 - 当前 Web 展示所需的 S100 URDF/STL 副本和 WHEELTEC 栅格地图。
@@ -20,9 +22,9 @@ S100 AGV 是面向 WHEELTEC S100 差速车的 ROS 2 到站控制与轻量 Web �
 仓库不包含：
 
 - Ubuntu/RDK X5 系统镜像、ROS 2 Humble/Nav2 系统安装。
-- 厂商完整工作区及 `turn_on_wheeltec_robot`、雷达驱动、`aruco_ros`、`nav2_waypoint_cycle` 等依赖源码。
+- 厂商完整工作区及 `turn_on_wheeltec_robot`、雷达驱动、`nav2_waypoint_cycle` 等依赖的完整源码。
 - 完整 `wheeltec_robot_urdf` ROS 包；Web 目录只保存渲染需要的模型副本。
-- 板卡上的 udev、串口权限、NetworkManager/AP 当前状态和 Windows 计划任务实体。
+- 板卡的完整系统权限状态、NetworkManager/AP 当前状态和 Windows 计划任务实体。
 - 密码、Wi-Fi 密钥、SSH 私钥、运行日志、相机抓帧、ROS 构建产物及未经批准公开的现场地图。
 
 因此，本仓库可以代表当前项目的主要开发工作量和可维护交付物，但不能单独把一块裸板恢复成可运行整车。
@@ -95,6 +97,7 @@ Web 不是通用 ROS 网关，也不引入 rosbridge 或 Foxglove Bridge。地�
 ```text
 S100_AGV/
 |-- board/
+|   |-- aruco_ros-humble-devel/    ArUco 检测库、消息和 ROS 节点，角点采用 LINES
 |   |-- simple_follower_ros2/       到站、精停、Web 与 3D 可视化
 |   `-- wheeltec_robot_nav2/        ROS 包名 wheeltec_nav2，含 NAV2 参数和地图
 |-- config/                         PC/RViz 配置
@@ -127,7 +130,7 @@ S100_AGV/
 PC 需要 Git、PowerShell 5.1 或更高版本、OpenSSH Client，以及可以登录板卡的 SSH 密钥。
 
 ```powershell
-git clone https://gitee.com/JMZZZ1123/jmzzz.git S100_AGV
+git clone --branch release/board102-20261212 https://github.com/a1809620946-dot/lidar_web_agv.git S100_AGV
 cd .\S100_AGV
 git status
 ```

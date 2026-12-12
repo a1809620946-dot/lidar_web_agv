@@ -308,6 +308,25 @@ class DockStack:
             'reference_frame': CAMERA_FRAME, 'camera_frame': CAMERA_FRAME,
             'image_is_rectified': True}
         self.harness.controller.docking = self.runtime
+        # Simulate the paired fused TF input required by the deployed handover.
+        # Keep source timestamps independent so stale-odometry tests still fail.
+        def fused_pose(at=None):
+            harness = self.harness
+            return {
+                'valid': True, 'x': harness.plant.x, 'y': harness.plant.y,
+                'yaw': harness.plant.yaw, 'source_stamp': harness.odom_stamp,
+                'stamp': harness.odom_stamp, 'source': 'tf:odom_combined',
+                'age': harness.clock.now_s - harness.odom_stamp,
+            }
+
+        self.runtime.line_pose_sample = fused_pose
+        lookup_pose = self.harness.controller._lookup_pose
+
+        def lookup_with_stamp(*args, **kwargs):
+            self.harness.controller._map_tf_stamp = self.harness.clock.now()
+            return lookup_pose(*args, **kwargs)
+
+        self.harness.controller._lookup_pose = lookup_with_stamp
         # Ordinary chain tests simulate the detector appearing only once the
         # post-alignment marker wait is reached. Process-boundary tests below
         # replace this graph query with the actual fake-child lifecycle.

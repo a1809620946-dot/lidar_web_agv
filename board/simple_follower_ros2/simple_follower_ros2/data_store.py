@@ -994,6 +994,8 @@ class SiteStore:
                 'stop_confirmed': mission.get('stop_confirmed'),
                 'node_count': len(mission.get('node_ids') or []),
                 'nodes_confirmed': len(node_stops),
+                'performance_monitor': next((event['payload']['performance_monitor']
+                    for event in events if 'performance_monitor' in event['payload']), None),
                 'node_stops': node_stops,
                 'departures': departures,
                 'max_correction_entries': corrections,
@@ -1011,7 +1013,7 @@ class SiteStore:
                              message=None, phase=None, reason_code=None,
                              expected=None, operation_id=None,
                              failure_phase=None, trigger_code=None,
-                             stop_confirmed=None, root_cause=None):
+                             stop_confirmed=None, root_cause=None, performance_monitor=None):
         """Transition one mission with a guarded, transactional write.
 
         ``expected`` implements compare-and-set (a late callback cannot
@@ -1065,6 +1067,8 @@ class SiteStore:
                     'mission_id': mission_id,
                     'state': state,
                     'previous': current,
+                    **({'performance_monitor': performance_monitor}
+                       if performance_monitor is not None else {}),
                     'phase': phase,
                     'reason_code': reason_code,
                     'failure_phase': failure_phase,

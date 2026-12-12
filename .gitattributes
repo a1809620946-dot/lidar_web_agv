@@ -39,3 +39,9 @@ board/simple_follower_ros2/simple_follower_ros2/web_backend/app.py -text
 board/wheeltec_robot_nav2/param/wheeltec_params/wheeltec_mec_mppi_demo.yaml -text
 board/simple_follower_ros2/simple_follower_ros2/web_backend/security.py -text
 deployment/board102/vehicle/launch/wheeltec_ekf.launch.py -text
+# Preserve the deployed ArUco source bytes captured on 2026-12-12.
+board/aruco_ros-humble-devel/aruco/src/aruco/CMakeLists.txt -text
+board/aruco_ros-humble-devel/aruco/src/aruco/markerdetector.cpp -text
+board/aruco_ros-humble-devel/aruco/src/aruco/markerdetector_impl.cpp -text
+board/aruco_ros-humble-devel/aruco_ros/launch/aruco_recognize.launch.py -text
+baselines/2026-12-12/implementation_manifest.json -text

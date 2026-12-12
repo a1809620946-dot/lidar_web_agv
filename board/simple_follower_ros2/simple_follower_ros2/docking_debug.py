@@ -220,6 +220,13 @@ ENTRY_CODES = frozenset((
 ))
 
 
+def validate_entry_yaw_limit(value):
+    spec = FIELDS['entry_max_yaw_deg']
+    if (type(value) not in (float, int) or not math.isfinite(value)
+            or not spec.minimum <= value <= spec.maximum):
+        raise ValueError(f'正式任务入口姿态门限必须在 {spec.minimum:g}–{spec.maximum:g}°')
+
+
 def config_hash(config):
     """Stable identity of the saved parameters used by a run."""
     payload = json.dumps(config, sort_keys=True, separators=(',', ':'),
@@ -421,7 +428,7 @@ def manual_near_entry(evaluation):
 
 def evaluate_docking_entry(config, observation=None, health=None,
                            geometry_info=None, stable=True, revision=0,
-                           now=None, *, require_entry_yaw=True):
+                           now=None, *, require_entry_yaw=True, entry_yaw_limit_deg=None):
     """One verdict shared by the web page, the API and the control thread.
 
     ``health`` supplies equipment blockers the pure geometry cannot see::
@@ -486,6 +493,9 @@ def evaluate_docking_entry(config, observation=None, health=None,
         else:
             checks.append({'code': 'OBSERVATION_FRESH', 'ok': True,
                            'message': f'观测新鲜 {age * 1000:.0f} ms'})
+            # The formal mission override applies only to the relative-yaw entry check.
+            if entry_yaw_limit_deg is not None:
+                normalized['entry_max_yaw_deg'] = entry_yaw_limit_deg
             _entry_checks(normalized, observation, geometry_info,
                           blockers, warnings, checks, require_entry_yaw)
 
@@ -2105,6 +2115,7 @@ class DockingSettings:
         self.path = Path(path or Path.home() / 's100_data/docking_debug.json')
         self._lock = threading.Lock()
         self.config = dict(DEFAULTS)
+        self.mission_entry_yaw_deg = None
         self.revision = 0
         self.profile_revision = 0
         self.error = ''
@@ -2125,6 +2136,9 @@ class DockingSettings:
         try:
             if isinstance(raw, dict) and isinstance(raw.get('config'), dict):
                 config = raw['config']
+                self.mission_entry_yaw_deg = raw.get('mission_entry_yaw_deg')
+                if self.mission_entry_yaw_deg is not None:
+                    validate_entry_yaw_limit(self.mission_entry_yaw_deg)
                 self.revision = int(raw.get('revision') or 1)
                 self.profile_revision = int(raw.get('profile_revision', self.revision))
                 self.review = list(raw.get('review') or ())
@@ -2160,6 +2174,7 @@ class DockingSettings:
     def snapshot(self):
         with self._lock:
             return {'config': dict(self.config), 'revision': self.revision,
+                    'mission_entry_yaw_deg': self.mission_entry_yaw_deg,
                     'error': self.error, 'last_request': self.last_request,
                     'schema_version': SCHEMA_VERSION,
                     'config_hash': config_hash(self.config),
@@ -2194,7 +2209,7 @@ class DockingSettings:
             self.review = []
             self.migrated = False
 
-    def update_fields(self, updates, request_id, expected_revision=None):
+    def update_fields(self, updates, request_id, expected_revision=None, *, mission_entry_yaw_deg=None):
         """Atomically update selected settings against an optional revision."""
 
         if not isinstance(updates, dict) or not updates:
@@ -2213,7 +2228,12 @@ class DockingSettings:
             if calibration_config_hash(config) != calibration_config_hash(
                     self.config):
                 profile_revision = revision
-            self._write(config, revision, profile_revision, [])
+            if mission_entry_yaw_deg is None:
+                mission_entry_yaw_deg = self.mission_entry_yaw_deg
+            else:
+                validate_entry_yaw_limit(mission_entry_yaw_deg)
+            self._write(config, revision, profile_revision, [], mission_entry_yaw_deg)
+            self.mission_entry_yaw_deg = mission_entry_yaw_deg
             self.config = config
             self.revision = revision
             self.profile_revision = profile_revision
@@ -2222,7 +2242,7 @@ class DockingSettings:
             self.review = []
             self.migrated = False
 
-    def _write(self, config, revision, profile_revision, problems):
+    def _write(self, config, revision, profile_revision, problems, mission_entry_yaw_deg=None):
         payload = {
             'schema_version': SCHEMA_VERSION,
             'revision': revision,
@@ -2231,6 +2251,8 @@ class DockingSettings:
             'config_hash': config_hash(config),
             'review': problems,
             'config': config,
+            'mission_entry_yaw_deg': (self.mission_entry_yaw_deg if mission_entry_yaw_deg is None
+                                      else mission_entry_yaw_deg),
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = None

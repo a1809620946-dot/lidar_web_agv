@@ -1,0 +1,120 @@
+{
+  "schema": "s100.baseline-verification/1",
+  "implementation_id": "impl-933ae67af54fc974",
+  "public_source_files": 346,
+  "public_source_sha256_matches": true,
+  "runtime_files": 110,
+  "implementation_manifest_check": {
+    "ok": true,
+    "implementation_id": "impl-933ae67af54fc974",
+    "declared_implementation_id": "impl-933ae67af54fc974",
+    "dirty_files": []
+  },
+  "python_syntax": {
+    "passed": 210,
+    "scope": "captured public Python files and existing station test modules"
+  },
+  "javascript_syntax": {
+    "passed": 8,
+    "files": [
+      "board/simple_follower_ros2/simple_follower_ros2/web/app.js",
+      "board/simple_follower_ros2/simple_follower_ros2/web/auth.js",
+      "board/simple_follower_ros2/simple_follower_ros2/web/docking.js",
+      "board/simple_follower_ros2/simple_follower_ros2/web/geometry.js",
+      "board/simple_follower_ros2/simple_follower_ros2/web/live.js",
+      "board/simple_follower_ros2/simple_follower_ros2/web/teleop.js",
+      "board/simple_follower_ros2/simple_follower_ros2/web/visualization.js",
+      "board/simple_follower_ros2/simple_follower_ros2/web/workbench.js"
+    ]
+  },
+  "pc_regression": {
+    "modules": 37,
+    "passed": 817,
+    "failed": 1,
+    "skipped": 20,
+    "subtests_passed": 57,
+    "failure": {
+      "test": "test_dock_mission_chain.py::test_handover_yaw_is_aligned_without_forward_motion",
+      "strategy": "legacy forward strategy",
+      "handover_yaw_rad": 0.25,
+      "result": "DOCK_FAILED",
+      "root_cause": "ALIGNMENT_REQUIRED",
+      "final_yaw_error_deg": 3.2,
+      "target_tolerance_deg": 3.0
+    }
+  },
+  "test_fixture_adaptation": "Existing DockStack fixture supplies paired fused TF and map TF source time. Odometry source timestamp remains independent for stale-input cases.",
+  "board_static_tests": {
+    "passed": 18,
+    "modules": [
+      "test_monitor_switch.py",
+      "test_clock_sync.py",
+      "test_mission_entry_yaw.py"
+    ],
+    "ros_domain_id": 177
+  },
+  "site_database": {
+    "integrity_check": "ok",
+    "foreign_key_violations": 0
+  },
+  "aruco_deployment_acceptance": {
+    "date": "2026-12-11",
+    "source_sha256": "fdae4f6c4c83ca9bdb4b9c582013944a9da599957a17f0fb204f1a7c73357d8f",
+    "binary_sha256": "eb60d33e6c063af55d16cafb48d384309001ed6350889ea1bb33827c6d7ba810",
+    "live_parameters": {
+      "corner_refinement": "LINES",
+      "marker_id": 582,
+      "marker_size": 0.06,
+      "detection_mode": "DM_FAST",
+      "camera_frame": "camera_color_optical_frame",
+      "reference_frame": "camera_color_optical_frame"
+    },
+    "before": {
+      "n": 1733,
+      "odom_n": 1201,
+      "moving_odom": 0,
+      "rate_hz": 28.88,
+      "min_deg": -34.39,
+      "max_deg": 30.29,
+      "median_deg": 16.51,
+      "large_jumps": 770,
+      "gate_ok": 928,
+      "gate_pct": 53.55,
+      "median_z_m": 0.799,
+      "source_age_p50_ms": 27.32,
+      "source_age_p95_ms": 33.56,
+      "max_source_gap_ms": 132.04
+    },
+    "after": {
+      "n": 1777,
+      "odom_n": 1201,
+      "moving_odom": 0,
+      "rate_hz": 29.62,
+      "min_deg": -13.71,
+      "max_deg": 10.11,
+      "median_deg": 7.01,
+      "large_jumps": 0,
+      "gate_ok": 1777,
+      "gate_pct": 100.0,
+      "median_z_m": 0.846,
+      "source_age_p50_ms": 26.81,
+      "source_age_p95_ms": 35.6,
+      "max_source_gap_ms": 42.26
+    },
+    "replay": {
+      "recorded_total": 285,
+      "recorded_detected": 285,
+      "recorded_gate_pass": 285,
+      "recorded_min_deg": -13.355386213410686,
+      "recorded_max_deg": 9.660177554273572,
+      "known_total": 48,
+      "known_detected": 48,
+      "known_correct_gate": 48,
+      "known_median_error_deg": 0.9702756283201701,
+      "known_max_error_deg": 7.789791660329493
+    },
+    "remaining_max_adjacent_jump_deg": 22.11,
+    "distance_median_shift_m": 0.047
+  },
+  "continuous_vehicle_loop_validation": "pending field validation"
+}

@@ -1,0 +1,1 @@
+wheeltec ALL=(root) NOPASSWD: /usr/bin/systemctl start s100-return-observer.service, /usr/bin/systemctl stop s100-return-observer.service

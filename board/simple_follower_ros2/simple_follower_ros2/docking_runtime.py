@@ -515,9 +515,10 @@ class DockingRuntime:
         observation = self.observation()
         health = self.health(during_run)
         geometry = self.geometry_info()
+        entry_yaw_limit = None if self._mission is None or during_run else self._mission.get('entry_yaw_limit_deg')
         evaluation = evaluate_docking_entry(
             s['config'], observation, health, geometry, stable=stable, revision=s['revision'],
-            require_entry_yaw=self._mission is not None)
+            require_entry_yaw=self._mission is not None, entry_yaw_limit_deg=entry_yaw_limit)
         if capture and self._mission is not None:
             # Freeze the exact inputs checked above. Camera callbacks can
             # replace self.sample before the control thread records its verdict.
@@ -527,6 +528,8 @@ class DockingRuntime:
                 'entry_max_range', 'entry_max_lateral', 'entry_max_yaw_deg',
                 'fov_margin', 'entry_stable_seconds', 'lost_timeout',
                 'target_lateral', 'target_yaw_deg')}
+            if entry_yaw_limit is not None:
+                evaluation['decision_limits']['entry_max_yaw_deg'] = entry_yaw_limit
             evaluation['decision_limits']['target_distance_m'] = geometry.get('target_z')
         return evaluation
 
@@ -1099,6 +1102,7 @@ class DockingRuntime:
         return {
             'forward_strategy': strategy,
             'config': validate_config(dict(context.get('config') or {})),
+            'entry_yaw_limit_deg': context.get('entry_yaw_limit_deg'),
             'revision': int(context.get('revision') or 0),
             'config_hash': str(context.get('config_hash') or ''),
             'target_z': (None if context.get('target_z') is None

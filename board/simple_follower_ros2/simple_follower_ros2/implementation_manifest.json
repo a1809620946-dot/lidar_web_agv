@@ -1,8 +1,8 @@
 {
   "schema": "s100.implementation/1",
-  "built_at": "2026-12-10T15:54:20+08:00",
-  "implementation_id": "impl-99150d47eb6f5e7a",
-  "source_digest": "99150d47eb6f5e7abe81909ac06824d83cb5d4b1b046d2e8fcdba544c6ad0833",
+  "built_at": "2026-12-11T18:26:04+08:00",
+  "implementation_id": "impl-933ae67af54fc974",
+  "source_digest": "933ae67af54fc974bc9ec0cd46ce74c854c32c836feb182bead28d226eea9574",
   "files": [
     {
       "path": "__init__.py",
@@ -66,13 +66,13 @@
     },
     {
       "path": "data_store.py",
-      "sha256": "c1a091ec106f4aa36b371581a705ec6fb40a1cd510668960d4fcf5e413d19990",
-      "bytes": 56455
+      "sha256": "447b65d8f0965cea68b13d37650273a99cb8fd3ac4761294af1dc952c46e7d19",
+      "bytes": 56796
     },
     {
       "path": "dock_mission.py",
-      "sha256": "bef506d700a2dfde04b71091b0bf4ea24e3b202c2251fa7e07fb0ffaaff72490",
-      "bytes": 101766
+      "sha256": "4d3e305a79cb44f9b7777a75008bc80fe384dff1c02f4ac5331d83b825bdcd86",
+      "bytes": 100232
     },
     {
       "path": "docking_controller.py",
@@ -81,8 +81,8 @@
     },
     {
       "path": "docking_debug.py",
-      "sha256": "1b17cddae1755a145d8c15130458bb9234d3ff98707f3833187a89a1afaf1ce4",
-      "bytes": 109426
+      "sha256": "38f8bc79651299f89be17b4d86e3b7a3791be83d8438da5f35c3c96712f3dd92",
+      "bytes": 110800
     },
     {
       "path": "docking_geometry.py",
@@ -101,8 +101,8 @@
     },
     {
       "path": "docking_runtime.py",
-      "sha256": "483db367175238293dde2c06cb1cbcef1271e52db115899c9d2f8504416497d5",
-      "bytes": 90556
+      "sha256": "96f8059805259e595aec5affd343e707e60369111c4f517f93e3eb3419967d88",
+      "bytes": 90909
     },
     {
       "path": "drift_probe.py",
@@ -161,13 +161,18 @@
     },
     {
       "path": "localization_health.py",
-      "sha256": "60c4fe0cacc3718302a12c301443da771a880503311b33326cfde1daf9f6e6d0",
-      "bytes": 18865
+      "sha256": "3142fe77a50d20d20974583f4cabf55bf5cf9674df02476b83d5897f2e76ef91",
+      "bytes": 18995
     },
     {
       "path": "map_data.py",
       "sha256": "914784afc4b109bdb62904b2a1bce17c7588e8e1acd7eecfaf98e0e1607594e8",
       "bytes": 8090
+    },
+    {
+      "path": "monitor_switch.py",
+      "sha256": "b1c04217eaca66e0fc7b07ee790fb584c8a17ec4a8a6529ead99cb716ad02deb",
+      "bytes": 2873
     },
     {
       "path": "motion_policy_node.py",
@@ -236,8 +241,8 @@
     },
     {
       "path": "return_executor.py",
-      "sha256": "6c2c195192b6c279290a59170f001935661cb31151c66d8dc65b1eeee50d260c",
-      "bytes": 1679
+      "sha256": "6c19200f05278336a3484055662bce9ed20f6ff9af367c04b66a2da2faa7752d",
+      "bytes": 2160
     },
     {
       "path": "return_observer.py",
@@ -246,8 +251,8 @@
     },
     {
       "path": "return_timing.py",
-      "sha256": "b02ff88c5950e8d975e3d8d64956bd77e0846180df2ea78a24a51ad95fe3a685",
-      "bytes": 7021
+      "sha256": "3b5b25f237863276945174b4a6f79e9b2622d0d7730a2cca536fcb8941362839",
+      "bytes": 7141
     },
     {
       "path": "route_runner.py",
@@ -266,8 +271,8 @@
     },
     {
       "path": "station_demo.py",
-      "sha256": "bf00655b00c24a5cb0cc6ef0950290cbc2f01d18ecaee2119e9098d5f583600d",
-      "bytes": 304156
+      "sha256": "358bdf3ba2f31c8b07c6c4434ff27bcc6ed7be318aea603918660735a786b521",
+      "bytes": 314467
     },
     {
       "path": "station_teach.py",
@@ -296,8 +301,13 @@
     },
     {
       "path": "topology.py",
-      "sha256": "eea1d8977424d3c5e0279e7fcb17aefcf26c9a400f97cc2a9b1164494822a872",
-      "bytes": 43504
+      "sha256": "98e48462faf9b49168f3044381a45abe2b9298262fe0104edab2815d94ab206d",
+      "bytes": 43651
+    },
+    {
+      "path": "topology_entry.py",
+      "sha256": "de4fe27a4f1f6eef3836561cb6cb27545e998ba51c0ab06fd4ec2a91ebdd1ec3",
+      "bytes": 5393
     },
     {
       "path": "visualFollower.py",
@@ -406,8 +416,8 @@
     },
     {
       "path": "web/index.html",
-      "sha256": "67ee01f2d196909c2f4b916eecbc58a48d750eb7dc062fa887cc5002fd601de7",
-      "bytes": 13078
+      "sha256": "7c80e4406d613278aedb4b1de78a696498d25ac1c5c07f8bfc60b36aed2ef53a",
+      "bytes": 13073
     },
     {
       "path": "web/live.js",
@@ -451,8 +461,8 @@
     },
     {
       "path": "web/workbench.js",
-      "sha256": "3e307af4fe46dc5c80728a4d4bb0ae06be56086b4a82a0fff8f24d5472ab0586",
-      "bytes": 197478
+      "sha256": "d9b3cf72f5f6e2def0af95479733eb88ecebe128cf0d93e2540424a7e7196427",
+      "bytes": 203428
     },
     {
       "path": "web_backend/__init__.py",
@@ -461,8 +471,8 @@
     },
     {
       "path": "web_backend/app.py",
-      "sha256": "4ba3216d70349957f1b4bec5453813582adc6da0cef3e4cb90235dfc696c79e1",
-      "bytes": 83172
+      "sha256": "3f830212104e093984b9c9a27ae5fe31f84c0203ceaac366835b41c916fccd73",
+      "bytes": 87421
     },
     {
       "path": "web_backend/camera.py",
@@ -471,8 +481,8 @@
     },
     {
       "path": "web_backend/commands.py",
-      "sha256": "703a61a28525e005d0b524d6c90289939ccefb442bb70b64989322031a7b6110",
-      "bytes": 10584
+      "sha256": "3a60d7edd04cbae02c1de99340e84b4708c8eb04fce5bae0d037b611700aec4b",
+      "bytes": 10630
     },
     {
       "path": "web_backend/control.py",
@@ -526,8 +536,8 @@
     },
     {
       "path": "web_backend/site_service.py",
-      "sha256": "7e1b7726b01f8ca3baeb8105c8e13b43d8fa6d2246b8b31ac2d6effff9c5445b",
-      "bytes": 93066
+      "sha256": "ca10391cb75b684d736d4d8511bbe6024d7f6b8454fa3291368b144157c1192c",
+      "bytes": 100095
     },
     {
       "path": "web_backend/state.py",
@@ -546,9 +556,7 @@
     }
   ],
   "git": {
-    "head": "07e37fe61e8f22ec8cbaad42422a0bac0783ed7a",
-    "branch": "release/board102-20261210",
-    "available": true
+    "available": false
   },
   "note": "generated from the runtime sources themselves; this manifest is excluded from its own digest"
 }

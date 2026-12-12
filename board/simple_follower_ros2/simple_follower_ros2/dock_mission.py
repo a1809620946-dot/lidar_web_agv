@@ -52,6 +52,7 @@ from simple_follower_ros2.docking_debug import (
     VisualRetreatRun,
     retreat_config_from_policy,
     validate_config,
+    validate_entry_yaw_limit,
 )
 from simple_follower_ros2.navigation_controller import SegmentConfig, track_segment
 from simple_follower_ros2.path_guidance import brake_bound
@@ -356,6 +357,11 @@ def validate_dock_snapshot(snapshot, node_id=None):
     wait = snapshot.get('wait_timeout_s')
     if not _finite(wait) or not 1.0 <= float(wait) <= 120.0:
         raise DockMissionError('码头等标签窗口必须在 1～120 s')
+    if 'entry_yaw_limit_deg' in handover:
+        try:
+            validate_entry_yaw_limit(handover['entry_yaw_limit_deg'])
+        except ValueError as error:
+            raise DockMissionError(str(error)) from error
     _return_policy(snapshot.get('return'))
     for key in ('map_id',):
         if not str(snapshot.get(key) or ''):
@@ -369,7 +375,7 @@ def validate_dock_snapshot(snapshot, node_id=None):
 def build_dock_snapshot(*, node_id, node_x, node_y, map_id, map_revision,
                         graph_revision, profile, handover_yaw, wait_timeout_s,
                         return_policy, implementation_id='', now=None,
-                        forward_strategy=FORWARD_STRATEGY):
+                        forward_strategy=FORWARD_STRATEGY, entry_yaw_limit_deg=None):
     """Assemble the frozen snapshot from the bound profile and node data.
 
     ``profile`` is the stored ``dock_profiles`` record (params + source
@@ -406,6 +412,8 @@ def build_dock_snapshot(*, node_id, node_x, node_y, map_id, map_revision,
         'implementation_id': str(implementation_id or ''),
         'created_at': (float(now) if now is not None else 0.0),
     }
+    if entry_yaw_limit_deg is not None:
+        snapshot['handover']['entry_yaw_limit_deg'] = entry_yaw_limit_deg
     if forward_strategy != FORWARD_STRATEGY:
         snapshot['profile']['forward_strategy'] = forward_strategy
     validate_dock_snapshot(snapshot, node_id=node_id)
@@ -539,6 +547,7 @@ class DockContext:
     marker_size: object = None
     snapshot_hash: str = ''
     forward_strategy: str = FORWARD_STRATEGY
+    entry_yaw_limit_deg: float | None = None
 
     @classmethod
     def from_snapshot(cls, snapshot, mission_id=''):
@@ -560,6 +569,7 @@ class DockContext:
             profile_params=dict(profile.get('params') or {}),
             target_z=float(profile.get('target_z') or 0.0),
             handover_yaw=float(snapshot['handover']['yaw']),
+            entry_yaw_limit_deg=snapshot['handover'].get('entry_yaw_limit_deg'),
             wait_timeout_s=float(snapshot['wait_timeout_s']),
             return_policy=policy,
             marker_id=(snapshot.get('marker') or {}).get('id'),

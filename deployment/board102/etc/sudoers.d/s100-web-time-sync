@@ -1,0 +1,1 @@
+wheeltec ALL=(root) NOPASSWD: /usr/local/sbin/s100-web-set-time ""

@@ -332,6 +332,8 @@ class CompiledRoute:
     legacy_compat: bool = False
     segment_capabilities: Tuple[dict, ...] = ()
 
+    topology_entry: Optional[dict] = None
+
     @property
     def is_line_stop_v2(self):
         return self.arrival_policy == POLICY_INCOMING_HEADING_V2
@@ -395,6 +397,8 @@ class CompiledRoute:
             **({'pilot_version': self.pilot_version}
                if self.pilot_version else {}),
         }
+        if self.topology_entry is not None:
+            payload['topology_entry'] = self.topology_entry
         if self.arrival_policy:
             payload['arrival_policy'] = self.arrival_policy
             payload['arrival_config'] = self.arrival_config

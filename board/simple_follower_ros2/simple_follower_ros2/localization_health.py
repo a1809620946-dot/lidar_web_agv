@@ -487,6 +487,8 @@ class LocalizationTracker:
         result = self._last_result
         edges = {edge.key(): edge.as_dict() for edge in self.edges.values()}
         return {
+            'map_pose': self._combined_pose if self._combined_ok else None,
+            'pose_query_mono': self._last_query_mono,
             'healthy': None if result is None else result.healthy,
             'code': UNKNOWN if result is None else result.code,
             'detail': '' if result is None else result.detail,

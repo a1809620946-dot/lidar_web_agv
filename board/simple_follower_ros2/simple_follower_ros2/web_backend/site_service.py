@@ -66,7 +66,10 @@ from simple_follower_ros2.dock_mission import (
     dock_sequence_hash,
     validate_dock_snapshot,
 )
+from simple_follower_ros2.topology_entry import ENTRY_TOLERANCE, entry_paths
+from simple_follower_ros2.waypoint_pilot import Waypoint
 from simple_follower_ros2.topology import (
+    CompiledRoute, hash_route_payload,
     DEFAULT_CLEARANCE_MARGIN,
     DEFAULT_ROBOT_RADIUS,
     DOCK_RETURN_MODES,
@@ -540,6 +543,7 @@ class SiteService:
                 graph_revision=graph.graph_revision,
                 profile=profile,
                 handover_yaw=node.docking.handover_yaw,
+                entry_yaw_limit_deg=settings.get('mission_entry_yaw_deg'),
                 wait_timeout_s=node.docking.wait_timeout_s,
                 return_policy=node.docking.return_policy.to_dict(),
                 forward_strategy=node.docking.forward_strategy,
@@ -687,6 +691,10 @@ class SiteService:
                 if experimental_return else None),
             'snapshot_hash': snapshot_hash,
             'snapshot_ready': dock_snapshot_value is not None,
+            'entry_yaw_limit_deg': (None if dock_snapshot_value is None else
+                                    dock_snapshot_value['handover'].get(
+                                        'entry_yaw_limit_deg',
+                                        dock_snapshot_value['profile']['params']['entry_max_yaw_deg'])),
             'current_settings': {
                 'revision': snapshot.get('revision'),
                 'config_hash': snapshot.get('config_hash'),
@@ -1108,6 +1116,7 @@ class SiteService:
                 'legacy_compat': name not in LINE_STOP_PROFILES,
                 'default': name == default_profile,
             } for name in EXECUTION_PROFILES],
+            'external_plc_dock': 1,
             'default_profile': default_profile,
             'implementation_id': runtime_identity.implementation_id(),
             'contract_version': (None if not self.line_stop_activated
@@ -1263,7 +1272,94 @@ class SiteService:
         return {**payload, 'goal_node': second, 'ordered_node_ids': nodes,
                 'dock_stop_indices': [len(first_path) - 1, len(nodes) - 1]}
 
-    def _prepare_route(self, payload, kind=None, *, plc_leg=False):
+    def _prepare_auto_route(self, payload):
+        allowed = {'auto_entry', 'kind', 'goal_node', 'execution_profile', 'origin',
+                   'start_node', 'preview_route_hash', 'request_id', 'graph_revision',
+                   'map_id', 'map_revision'}
+        external = payload.get('external_plc') is True
+        kind = 'NAV_DOCK' if external else 'NAV_ONLY'
+        if external:
+            allowed.update(('external_plc', 'preview_dock_hash'))
+        if payload.get('kind') != kind or set(payload) - allowed:
+            raise ApiError('自导航仅支持选择活动拓扑中的一个目标节点', 422, 'AUTO_ENTRY_INVALID')
+        self._require_mode(('TOPOLOGY',))
+        status = self._status()
+        tf = status.get('tf') or {}
+        live = tf.get('map_pose')
+        if (not status.get('pose_confirmed') or not all(status.get(k) for k in
+                ('tf_fresh', 'scan_fresh', 'base_fresh')) or not live
+                or time.monotonic() - (tf.get('pose_query_mono') or 0) > STATUS_MAX_AGE_SECONDS):
+            raise ApiError('自导航需要新鲜的地图位姿、激光和轮速', 409, 'POSE_UNAVAILABLE')
+        origin = payload.get('origin', live[:2])
+        if (not isinstance(origin, (tuple, list)) or len(origin) != 2
+                or not all(type(x) in (float, int) and math.isfinite(x) for x in origin)
+                or math.dist(origin, live[:2]) > ENTRY_TOLERANCE):
+            raise ApiError('车体位置已变化，请重新规划自导航', 409, FAIL_PREVIEW_STALE)
+        active, graph = self._active_graph()
+        if (payload.get('map_id'), payload.get('map_revision'), payload.get('graph_revision')) != (
+                graph.map_id, graph.map_revision, graph.graph_revision):
+            raise ApiError('活动地图或拓扑已变化，请刷新', 409, FAIL_PREVIEW_STALE)
+        target = payload.get('goal_node')
+        if not isinstance(target, str):
+            raise ApiError('请选择目标节点', 422)
+        if external:
+            dock = node_by_id(graph, target)
+            if dock is None or dock.kind != 'dock':
+                raise ApiError('外部 PLC 交接目标须为码头', 422)
+            blockers = self.dock_blockers(dock)
+            if blockers:
+                raise ApiError(blockers[0]['message'], 409, blockers[0]['code'])
+        expanded = self._execution_profile(payload, kind, dock_goal=external)
+        radius = DEFAULT_ROBOT_RADIUS + DEFAULT_CLEARANCE_MARGIN
+        config_for_spin = None
+        if expanded and expanded['arrival_policy']:
+            config = self.ordinary_config()
+            if external and hasattr(config, 'allow_graph_stops'):
+                config_for_spin = config
+            if config:
+                measured = getattr(config, 'measurements', None)
+                if measured:
+                    radius = max(radius, measured['robot_radius_m'] + measured['clearance_margin_m'],
+                                 measured['spin_envelope_radius_m'])
+                else:
+                    radius = max(radius, config.robot_radius_m + config.clearance_margin_m)
+        grid = self.store.read_grid(active['id'], active['revision'])
+        # A browser serializes integral coordinates as integers and -0 as 0.
+        # Keep the route hash stable across that JSON round trip.
+        position = tuple(float(value) if value else 0.0 for value in origin)
+        candidates = entry_paths(graph, grid, position, target, radius)
+        try:
+            for anchor, entry, onward in candidates:
+                if anchor == target:
+                    node = node_by_id(graph, anchor)
+                    compiled = CompiledRoute(graph.map_id, graph.map_revision, graph.graph_revision,
+                        anchor, target, (anchor,), (), (Waypoint(node.x, node.y),), 0.,
+                        'nav', None, '', execution_profile=EXECUTION_PROFILE_LEGACY)
+                    if external and config_for_spin is not None and not config_for_spin.allow_graph_stops and target not in config_for_spin.spin_node_ids:
+                        raise ApiError('码头不在原地转向许可内', 409)
+                    plan = dict(active=active, graph=graph, policy=None, config=None, kind=kind,
+                                profile=None, safe=True, errors=[], dock_sequence=None)
+                else:
+                    plan = self._prepare_route(dict(kind=kind, start_node=anchor,
+                        goal_node=target, execution_profile=payload.get('execution_profile'),
+                        ordered_node_ids=onward), kind, active_graph=(active, graph))
+                    compiled = plan['compiled']
+                    if not plan['safe']:
+                        continue
+                if external:
+                    entry['external_plc'] = True
+                entry['requested_profile'] = expanded['execution_profile'] if expanded else None
+                entry['length'] = round(sum(math.dist(a,b) for a,b in
+                                            zip(entry['points'], entry['points'][1:])), 6)
+                compiled = replace(compiled, topology_entry=entry,
+                                   total_length=round(compiled.total_length + entry['length'], 6))
+                plan['compiled'] = replace(compiled, route_hash=hash_route_payload(compiled.to_payload()))
+                return plan
+        except TopologyError as error:
+            raise ApiError(str(error), 409, 'AUTO_ENTRY_UNREACHABLE') from error
+        raise ApiError('从当前位置没有可安全接入且沿有向边通往目标的路线', 409, 'AUTO_ENTRY_UNREACHABLE')
+
+    def _prepare_route(self, payload, kind=None, *, plc_leg=False, active_graph=None):
         """Validate, load the permission file **once**, compile, verify.
 
         Planning and creation must not compile twice against two different
@@ -1272,7 +1368,11 @@ class SiteService:
         compiled object from this call.
         """
 
-        active, graph = self._active_graph()
+        if 'external_plc' in payload and payload.get('auto_entry') is not True:
+            raise ApiError('外部 PLC 交接必须从自导航入口创建', 422)
+        if payload.get('auto_entry') is True:
+            return self._prepare_auto_route(payload)
+        active, graph = active_graph if active_graph is not None else self._active_graph()
         start = str(payload.get('start_node') or payload.get('start') or '')
         goal = str(payload.get('goal_node') or payload.get('goal') or '')
         if not start or not goal:
@@ -1555,6 +1655,7 @@ class SiteService:
             'preview_route_hash': preview_hash,
             'preview_dock_hash': dock_hash,
             'ordered_node_ids': payload.get('ordered_node_ids'),
+            'auto_entry': payload.get('auto_entry') is True,
             'dock_stop_indices': payload.get('dock_stop_indices'),
         }
 
@@ -1566,8 +1667,9 @@ class SiteService:
         return (mission.get('start_node') == identity['start_node']
                 and mission.get('goal_node') == identity['goal_node']
                 and mission.get('kind') == identity['kind']
-                and route.get('execution_profile')
-                == identity['execution_profile']
+                and (route.get('topology_entry') is not None) == identity['auto_entry']
+                and ((route.get('topology_entry') or {}).get('requested_profile', route.get('execution_profile'))
+                     == identity['execution_profile'])
                 and (identity['ordered_node_ids'] is None
                      or route.get('node_ids') == identity['ordered_node_ids'])
                 and (not identity['preview_route_hash']
@@ -1647,6 +1749,9 @@ class SiteService:
                 + '; '.join(plan['errors']), 409, 'route_unsafe')
         compiled = prepared['compiled']
         is_v2 = compiled.arrival_policy == POLICY_INCOMING_HEADING_V2
+        if compiled.topology_entry is not None and (not preview_hash or
+                payload.get('start_node') != compiled.start_node or 'origin' not in payload):
+            raise ApiError('请先预览当前位姿至目标的自导航路线', 409, FAIL_PREVIEW_STALE)
         if is_v2 or payload.get('ordered_node_ids') is not None:
             # Plan section 3.2: a new-profile mission must be created from a
             # preview the operator actually saw.  "Compile again and hope" is

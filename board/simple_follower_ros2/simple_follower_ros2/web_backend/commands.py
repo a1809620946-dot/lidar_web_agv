@@ -35,6 +35,7 @@ COMMAND_ACTIONS = frozenset((
     'docking_detector',
     'docking_calibration',
     'conveyor_manual',
+    'external_transfer',
     'plc_handoff_belt',
     'plc_handoff_finish',
     'plc_second_pick_ack',
@@ -234,7 +235,7 @@ class CommandBus:
         """
 
         kept = deque(item for item in self._normal
-                     if item.action not in ('conveyor_manual', 'plc_handoff_belt',
+                     if item.action not in ('conveyor_manual', 'external_transfer', 'plc_handoff_belt',
                                             'plc_handoff_finish', 'plc_second_pick_ack'))
         dropped = len(self._normal) - len(kept)
         if dropped:

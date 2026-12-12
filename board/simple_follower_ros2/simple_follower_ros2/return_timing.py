@@ -140,10 +140,13 @@ class ReturnTiming:
                     request = None
                 now = time.monotonic_ns()
                 if request:
-                    wait = (request[0] + 2 * SECOND - now) / SECOND
-                    if wait > 0 and self.stop.wait(wait):
-                        return
-                    self._capture(*request)
+                    try:
+                        wait = (request[0] + 2 * SECOND - now) / SECOND
+                        if wait > 0 and self.stop.wait(wait):
+                            return
+                        self._capture(*request)
+                    finally:
+                        self.requests.task_done()
                 elif now >= health_at:
                     self._capture(now - 2*SECOND, '', '', [], health=True)
                     health_at = now + 5*SECOND

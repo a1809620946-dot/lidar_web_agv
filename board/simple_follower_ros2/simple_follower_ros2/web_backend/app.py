@@ -20,7 +20,10 @@ import uuid
 from aiohttp import WSMsgType, web
 import yaml
 
-from simple_follower_ros2.docking_debug import FORWARD_STRATEGY, LINE_STRATEGY, manual_near_entry
+from simple_follower_ros2.docking_debug import (
+    FIELDS as DOCK_FIELDS, FORWARD_STRATEGY, LINE_STRATEGY, manual_near_entry,
+    validate_entry_yaw_limit,
+)
 from simple_follower_ros2.ordinary_arrival import (
     CAPTURE_CROSS_MAX_M,
     CAPTURE_CROSS_MIN_M,
@@ -53,6 +56,7 @@ from simple_follower_ros2.web_backend.control import (
     ControlError,
 )
 from simple_follower_ros2.web_backend.diagnostics import resource_snapshot
+from simple_follower_ros2.monitor_switch import monitor
 from simple_follower_ros2.web_backend.docking_api import register_docking_api
 from simple_follower_ros2.web_backend.conveyor_api import register_conveyor_api
 from simple_follower_ros2.web_backend.modules import (
@@ -160,6 +164,7 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
     clock_retry_at = 0.
     active_mutations = 0
     threshold_update_active = False
+    monitor_update_active = False
     site_root = getattr(getattr(site_service, 'store', None), 'root', None)
 
     @web.middleware
@@ -182,6 +187,8 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
             if not security.origin_allowed(origin, request.host):
                 return _json_error('WebSocket Origin 不受信任', 403)
         if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            if monitor_update_active and path not in ('/api/v1/estop', '/api/emergency-stop'):
+                return _json_error('性能监控正在切换，请稍后重试', 409, 'MONITOR_SWITCH_BUSY')
             if (threshold_update_active
                     and path not in ('/api/v1/estop', '/api/emergency-stop')):
                 return _json_error('导航门限正在保存，请稍后重试', 409,
@@ -1199,7 +1206,7 @@ a{{color:#244a39}}
 
     async def plan_route(request):
         blocked = require(request, 'operator')
-        if blocked:
+        if blocked is not None:
             return blocked
         if site_service is None:
             return site_unavailable()
@@ -1207,6 +1214,8 @@ a{{color:#244a39}}
             payload = await request.json()
         except (json.JSONDecodeError, web.HTTPBadRequest):
             return _json_error('请求必须是 JSON', 400)
+        if not isinstance(payload, dict):
+            return _json_error('请求体必须是对象', 400)
         try:
             result = await asyncio.to_thread(
                 site_service.plan_route, payload)
@@ -1216,7 +1225,7 @@ a{{color:#244a39}}
 
     async def create_mission(request):
         blocked = require(request, 'operator')
-        if blocked:
+        if blocked is not None:
             return blocked
         if site_service is None:
             return site_unavailable()
@@ -1248,7 +1257,7 @@ a{{color:#244a39}}
             except ApiError as error:
                 return _api_error(error)
         lease, error = claim_owner('topology', linked_mission=linked)
-        if error:
+        if error is not None:
             if linked:
                 plc_link.finish_queue()
             return error
@@ -1270,6 +1279,30 @@ a{{color:#244a39}}
             'operation_id': mission.get('operation_id'),
             'revision': shared_status.revision,
         }, status=202)
+
+    async def external_transfer(request):
+        blocked = require(request, 'operator')
+        if blocked is not None:
+            return blocked
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return _json_error('请求必须是 JSON', 400)
+        command = body.get('action') if isinstance(body, dict) else None
+        if command not in ('forward', 'backward', 'return'):
+            return _json_error('交接动作无效', 400)
+        ident = request.match_info['mission_id']
+        status = shared_status.get()
+        feedback = (status.get('conveyor') or {}).get('external_plc') or {}
+        required = 'SENSOR_STOPPED' if command == 'return' else 'WAIT_DIRECTION'
+        if (status.get('mission_id') != ident or feedback.get('mission_id') != ident
+                or feedback.get('phase') != required or status.get('estop_active')
+                or time.monotonic() - status.get('status_mono', 0) > 2):
+            return _json_error('当前任务未到达对应的外部 PLC 交接阶段', 409)
+        queued = submit('external_transfer', ident + ':' + command)
+        if isinstance(queued, web.Response):
+            return queued
+        return accepted(queued)
 
     async def plc_link_status(request):
         blocked = require(request, 'viewer')
@@ -1602,6 +1635,8 @@ a{{color:#244a39}}
                 '' if dock_config is not None else '精停配置不可用'),
         }
         return web.json_response({
+            'performance_monitor': {**await asyncio.to_thread(monitor.status),
+                                    'editable': not busy_reason and not monitor_update_active},
             'resources': await asyncio.to_thread(
                 resource_snapshot, site_service.store.root),
             'visual': {
@@ -1622,6 +1657,12 @@ a{{color:#244a39}}
             'status': status,
             'thresholds': {
                 'docking_entry_lateral_m': docking_threshold,
+                'docking_entry_yaw_deg': {
+                    'value': (dock_config or {}).get('mission_entry_yaw_deg'),
+                    'min': DOCK_FIELDS['entry_max_yaw_deg'].minimum,
+                    'max': DOCK_FIELDS['entry_max_yaw_deg'].maximum,
+                    'step': DOCK_FIELDS['entry_max_yaw_deg'].step,
+                },
                 'coarse_capture_cross_m': {
                     'configured': coarse_value_available,
                     'editable': coarse_threshold.get('editable', False),
@@ -1665,6 +1706,38 @@ a{{color:#244a39}}
             return '精停任务仍在运行，门限暂不可修改'
         return ''
 
+    async def switch_performance_monitor(request):
+        nonlocal monitor_update_active
+        blocked = require(request, 'admin')
+        if blocked is not None:
+            return blocked
+        try:
+            data = await request.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or type(data.get('enabled')) is not bool:
+            return _json_error('enabled 必须为布尔值', 400)
+        if active_mutations != 1 or monitor_update_active:
+            return _json_error('已有控制操作正在执行', 409)
+        status = shared_status.get()
+        dock = status.get('docking') or {}
+        busy = _threshold_busy_reason(status, teleop, arbiter, command_bus, plc_link,
+                                     docking_runtime_fresh=True, docking_runtime=dock)
+        if busy or time.monotonic() - status.get('status_mono', 0) > 2:
+            return _json_error('车辆未空闲或状态过期，请稍后切换监控', 409)
+        monitor_update_active = True
+        work = asyncio.create_task(asyncio.to_thread(monitor.change, data['enabled']))
+        try:
+            result = await asyncio.shield(work)
+            return web.json_response(result)
+        except asyncio.CancelledError:
+            await work
+            raise
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            return _json_error(f'监控切换失败：{error}', 503)
+        finally:
+            monitor_update_active = False
+
     async def update_diagnostic_thresholds(request):
         nonlocal threshold_update_active
         blocked = require(request, 'admin')
@@ -1680,6 +1753,9 @@ a{{color:#244a39}}
                     or not {'docking_entry_lateral_m',
                             'coarse_capture_cross_m'}.issubset(payload)):
                 raise ValueError('必须同时提交精停入口和粗导航捕获门限')
+            yaw_value = payload.get('docking_entry_yaw_deg')
+            if 'docking_entry_yaw_deg' in payload:
+                validate_entry_yaw_limit(yaw_value)
             docking_value = payload['docking_entry_lateral_m']
             coarse_value = payload['coarse_capture_cross_m']
             if any(isinstance(value, bool)
@@ -1741,7 +1817,7 @@ a{{color:#244a39}}
             try:
                 docking_settings.update_fields(
                     {'line_entry_lateral_limit_m': docking_value},
-                    request_id, expected_revision=expected_revision)
+                    request_id, expected_revision=expected_revision, mission_entry_yaw_deg=yaw_value)
             except (ValueError, OSError) as error:
                 try:
                     await asyncio.to_thread(
@@ -1766,6 +1842,7 @@ a{{color:#244a39}}
             'message': '门限已保存，新创建的任务将采用更新后的值。',
             'thresholds': {
                 'docking_entry_lateral_m': docking_value,
+                'docking_entry_yaw_deg': docking_settings.snapshot()['mission_entry_yaw_deg'],
                 'coarse_capture_cross_m': coarse_result['value_m'],
             },
         })
@@ -1918,6 +1995,7 @@ a{{color:#244a39}}
         '/api/v1/imu/calibration/cancel', imu_calibration_cancel)
     app.router.add_post(
         '/api/v1/imu/residual/{decision}', imu_residual)
+    app.router.add_post('/api/v1/missions/{mission_id}/external-transfer', external_transfer)
     app.router.add_get('/api/v1/missions/{mission_id}', get_mission)
     app.router.add_post(
         '/api/v1/missions/{mission_id}/cancel', cancel_mission)
@@ -1931,6 +2009,7 @@ a{{color:#244a39}}
         '/api/v1/profiles/{profile}/stop', stop_profile)
     app.router.add_get('/api/v1/events', get_events)
     app.router.add_get('/api/v1/diagnostics', diagnostics)
+    app.router.add_post('/api/v1/diagnostics/performance-monitor', switch_performance_monitor)
     app.router.add_post('/api/v1/diagnostics/thresholds',
                         update_diagnostic_thresholds)
     app.router.add_post('/api/v1/clock/sync', sync_clock)
