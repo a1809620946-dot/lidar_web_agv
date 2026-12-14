@@ -157,11 +157,14 @@ class PlcLink:
             return
         if mission['state'] == 'SUCCEEDED':
             return
+        rechecked = (mission.get('reason_code') == 'STOP_NOT_CONFIRMED'
+                     and job['mission_id'] and status.get('stop_rechecked_mission') == job['mission_id'])
         if job['phase'] in WAITING:
             self._set(phase='CANCELED', cancel=True, message='车辆任务已结束，取消 PLC 联动')
         elif ((mission.get('stop_confirmed') in (1, True)
-               or (mission.get('reason_code') == 'PROCESS_RESTARTED'
+               or ((mission.get('reason_code') == 'PROCESS_RESTARTED' or rechecked)
                    and status.get('state') in ('IDLE', 'DOCKED')
+                   and not status.get('estop_active') and not status.get('teleop_claimed')
                    and status.get('base_fresh') and not status.get('mission_id')
                    and not status.get('route_active')))
               and belt_off(status)

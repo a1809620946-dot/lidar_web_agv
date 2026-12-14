@@ -10,6 +10,7 @@ import html
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -149,7 +150,8 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
                route_resolver=resolve_route_file, security=None,
                site_service=None, arbiter=None, map_buffer=None,
                autostart_modules=(), build='', docking_settings=None,
-               camera_preview=None, visual_feed=None, conveyor_store=None):
+               camera_preview=None, visual_feed=None, conveyor_store=None,
+               localization_quality=None):
     security = security or SecurityManager({})
     arbiter = arbiter or ControlArbiter()
     web_root = Path(__file__).resolve().parent.parent / 'web'
@@ -159,9 +161,9 @@ def create_app(command_bus, shared_status, scan_buffer, pose_buffer,
     routes_dir = routes_dir or ''
     visual_clients = {'count': 0}
     clock_helper = Path('/usr/local/sbin/s100-web-set-time')
-    clock_password_helper = Path('/usr/sbin/unix_chkpwd')
+    clock_reader = Path('/usr/local/lib/s100/startup-clock.py')
+    clock_pc = os.environ.get('S100_CLOCK_PC')
     clock_busy = False
-    clock_retry_at = 0.
     active_mutations = 0
     threshold_update_active = False
     monitor_update_active = False
@@ -563,6 +565,23 @@ a{{color:#244a39}}
         if blocked:
             return blocked
         command = submit('reset_estop')
+        if isinstance(command, web.Response):
+            return command
+        return accepted(command)
+
+    async def recheck_stop(request):
+        blocked = require(request, 'admin')
+        if blocked is not None:
+            return blocked
+        status = shared_status.get()
+        fault_mission = (status.get('failure') or {}).get('mission_id')
+        other_plc_job = plc_link.vehicle_locked() and (
+            not fault_mission or plc_link.job.get('mission_id') != fault_mission)
+        if (status.get('state') != 'FAULT' or status.get('estop_active')
+                or status.get('mission_id') or status.get('teleop_claimed')
+                or not status.get('base_fresh') or other_plc_job):
+            return _json_error('请确认底盘在线、急停已复位、任务和 PLC 控制已释放', 409)
+        command = submit('recheck_stop')
         if isinstance(command, web.Response):
             return command
         return accepted(command)
@@ -1497,6 +1516,17 @@ a{{color:#244a39}}
             return _api_error(error)
         return web.json_response({'ok': True, **result}, status=202)
 
+    async def check_localization(request):
+        blocked = require(request, 'operator')
+        if blocked is not None:
+            return blocked
+        if localization_quality is None:
+            return _json_error('定位检查服务未启动', 503)
+        problem = localization_quality.request()
+        if problem:
+            return _json_error(problem, 409)
+        return web.json_response({'accepted': True}, status=202)
+
     async def initial_pose(request):
         blocked = require(request, 'operator')
         if blocked:
@@ -1676,7 +1706,8 @@ a{{color:#244a39}}
                 },
             },
             'clock_sync': {'available': clock_helper.is_file()
-                                       and clock_password_helper.is_file(),
+                                       and clock_reader.is_file() and bool(clock_pc),
+                           'source_pc': clock_pc,
                            'https_port': request.app.get('clock_https_port')},
             'mode': site_service.modes.snapshot(),
             'control': arbiter.snapshot(),
@@ -1848,15 +1879,13 @@ a{{color:#244a39}}
         })
 
     async def sync_clock(request):
-        nonlocal clock_busy, clock_retry_at
+        nonlocal clock_busy
         blocked = require(request, 'admin')
         if blocked is not None:
             return blocked
-        if not request.secure:
-            return _json_error('请通过 HTTPS 打开校时页面', 403)
-        if request.headers.get('Origin') != f'https://{request.host}':
+        if request.headers.get('Origin') != f'{request.scheme}://{request.host}':
             return _json_error('校时请求来源无效', 403)
-        if not clock_helper.is_file() or not clock_password_helper.is_file():
+        if not clock_helper.is_file() or not clock_reader.is_file() or not clock_pc:
             return _json_error('板端校时组件未安装', 503)
         if not request.content_length or request.content_length > 1024:
             return _json_error('校时请求大小无效', 400)
@@ -1864,29 +1893,15 @@ a{{color:#244a39}}
             body = await request.json()
         except (ValueError, TypeError):
             return _json_error('校时请求格式无效', 400)
-        epoch = body.get('epoch') if isinstance(body, dict) else None
-        password = body.get('password') if isinstance(body, dict) else None
-        if type(epoch) is not int or not 1700000000 <= epoch <= 4102444800:
-            return _json_error('电脑时间无效，请先核对日期和时间', 400)
-        if (not isinstance(password, str) or not password or len(password) > 128
-                or '\x00' in password or any(0xD800 <= ord(char) <= 0xDFFF
-                                             for char in password)):
-            return _json_error('请输入板卡管理员密码', 400)
-        if time.monotonic() < clock_retry_at:
-            return _json_error('请稍等几秒再试', 429)
+        if body != {}:
+            return _json_error('校时只使用已配置的站控电脑时间，请刷新页面', 400)
         if clock_busy or active_mutations != 1:
             return _json_error('板卡有操作正在处理，请稍后再试', 409)
         clock_busy = True
 
         async def set_clock():
-            nonlocal clock_busy, clock_retry_at
+            nonlocal clock_busy
             try:
-                verified = await asyncio.to_thread(
-                    subprocess.run, [clock_password_helper.as_posix(), 'wheeltec', 'nonull'],
-                    input=password.encode('utf-8') + b'\0', capture_output=True, timeout=8)
-                if verified.returncode != 0:
-                    clock_retry_at = time.monotonic() + 3.
-                    return None, _json_error('板卡管理员密码错误', 403)
                 status = shared_status.get()
                 if (status.get('state') not in ('IDLE', 'DOCKED')
                         or status.get('mode') != 'IDLE' or status.get('mission_id')
@@ -1895,8 +1910,9 @@ a{{color:#244a39}}
                         or (status.get('docking') or {}).get('active') or command_bus.pending()):
                     return None, _json_error('请先退出运行模式并停止底盘、定位和传感器服务，再校时', 409)
                 result = await asyncio.to_thread(
-                    subprocess.run, ['/usr/bin/sudo', '-n', clock_helper.as_posix()],
-                    input=f'{epoch}\n', text=True, capture_output=True, timeout=20)
+                    subprocess.run, ['/usr/bin/python3', '-I', clock_reader.as_posix(),
+                                     clock_pc, '--manual'],
+                    text=True, capture_output=True, timeout=16)
                 return result, None
             finally:
                 clock_busy = False
@@ -1912,7 +1928,7 @@ a{{color:#244a39}}
         if result.returncode == 5:
             return _json_error('系统时间已处理，但写入 RTC 失败；请检查硬件时钟', 503)
         if result.returncode != 0:
-            return _json_error('校时失败，请检查板端校时组件和授权', 503)
+            return _json_error(f'校时失败，请检查站控电脑 {clock_pc} 的网络和板端校时组件', 503)
         return web.json_response({'ok': True, 'server_time': time.time()})
 
     async def export_snapshot(request):
@@ -2001,6 +2017,7 @@ a{{color:#244a39}}
         '/api/v1/missions/{mission_id}/cancel', cancel_mission)
     app.router.add_post(
         '/api/v1/localization/initial-pose', initial_pose)
+    app.router.add_post('/api/v1/localization/check', check_localization)
     app.router.add_post('/api/v1/mapping/save', save_map)
     app.router.add_get('/api/v1/profiles', get_profiles)
     app.router.add_post(
@@ -2019,6 +2036,7 @@ a{{color:#244a39}}
         '/api/v1/legacy/stations/import', import_legacy_stations)
     app.router.add_post('/api/v1/estop', v1_estop)
     app.router.add_post('/api/v1/estop/reset', v1_reset)
+    app.router.add_post('/api/v1/stop/recheck', recheck_stop)
     app.router.add_get('/api/status', get_status)
     app.router.add_post('/api/tasks', create_task)
     app.router.add_post('/api/v1/tasks', create_task)

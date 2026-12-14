@@ -1,8 +1,8 @@
 {
   "schema": "s100.implementation/1",
-  "built_at": "2026-12-11T18:26:04+08:00",
-  "implementation_id": "impl-933ae67af54fc974",
-  "source_digest": "933ae67af54fc974bc9ec0cd46ce74c854c32c836feb182bead28d226eea9574",
+  "built_at": "2026-12-14T19:45:39+08:00",
+  "implementation_id": "impl-3931516284ae7a2d",
+  "source_digest": "3931516284ae7a2df0dcd1538dd1bd7477294a1c5a524e44121df9658de03d33",
   "files": [
     {
       "path": "__init__.py",
@@ -66,13 +66,18 @@
     },
     {
       "path": "data_store.py",
-      "sha256": "447b65d8f0965cea68b13d37650273a99cb8fd3ac4761294af1dc952c46e7d19",
-      "bytes": 56796
+      "sha256": "eb7f0bdfc55ccc4885172ff4f965b4ea13b7f8f54a7d9b5186b55b09f830a745",
+      "bytes": 57147
     },
     {
       "path": "dock_mission.py",
       "sha256": "4d3e305a79cb44f9b7777a75008bc80fe384dff1c02f4ac5331d83b825bdcd86",
       "bytes": 100232
+    },
+    {
+      "path": "dock_pose_evidence.py",
+      "sha256": "97ff4031c460f97d02c337eac5422dbfc7a46c1711711638c82738d227ab4c1f",
+      "bytes": 7728
     },
     {
       "path": "docking_controller.py",
@@ -146,8 +151,8 @@
     },
     {
       "path": "line_capture_pilot.py",
-      "sha256": "519c0b1dc83148853043d9980bd866da40fe813d6b98661d13b2fc3e659675a2",
-      "bytes": 119637
+      "sha256": "b14e5b146f8c86f82958b96e84781f30c660c6dff984db11959158996c25481a",
+      "bytes": 123894
     },
     {
       "path": "line_follow.py",
@@ -160,9 +165,19 @@
       "bytes": 5157
     },
     {
+      "path": "localization_geometry.py",
+      "sha256": "c9f834156b79328f19f1896d124dcac987cacd28b114d6866131d0f9b6b1af63",
+      "bytes": 9662
+    },
+    {
       "path": "localization_health.py",
       "sha256": "3142fe77a50d20d20974583f4cabf55bf5cf9674df02476b83d5897f2e76ef91",
       "bytes": 18995
+    },
+    {
+      "path": "localization_quality.py",
+      "sha256": "9001f33f7bfb757801e81a6fe6cf6008f0d4f1760ec33168a9d998ebc0f98255",
+      "bytes": 17714
     },
     {
       "path": "map_data.py",
@@ -271,8 +286,8 @@
     },
     {
       "path": "station_demo.py",
-      "sha256": "358bdf3ba2f31c8b07c6c4434ff27bcc6ed7be318aea603918660735a786b521",
-      "bytes": 314467
+      "sha256": "265d516e7db648d438ffa54133f1940cdaa6a3f562c9fe3d4fa493a2ca903583",
+      "bytes": 324589
     },
     {
       "path": "station_teach.py",
@@ -286,8 +301,8 @@
     },
     {
       "path": "station_web.py",
-      "sha256": "810fc4c95291b9c3f8e7e9ee64369824b03c15e15191c696f3f204302a4675d9",
-      "bytes": 19264
+      "sha256": "a372eea784a523a7a0b3c82470b124c9fbdc2e7ee888433353ab28234d6a820e",
+      "bytes": 20203
     },
     {
       "path": "teleop.py",
@@ -301,8 +316,8 @@
     },
     {
       "path": "topology.py",
-      "sha256": "98e48462faf9b49168f3044381a45abe2b9298262fe0104edab2815d94ab206d",
-      "bytes": 43651
+      "sha256": "57d4b2f3ba76fb121ba0a079c7f89fce5f31f20d8b579deb644ad663a43c926e",
+      "bytes": 43782
     },
     {
       "path": "topology_entry.py",
@@ -346,8 +361,8 @@
     },
     {
       "path": "web/app.js",
-      "sha256": "8e8e56929bc741315c92e15b3e6ef21f99679621e5a111b02d9aa69271de07d1",
-      "bytes": 20947
+      "sha256": "7cdaf355658cfb75af712c1874870a6d4a782071d182e5ba6979ffb498646823",
+      "bytes": 21853
     },
     {
       "path": "web/assets/WHEELTEC.pgm",
@@ -416,8 +431,8 @@
     },
     {
       "path": "web/index.html",
-      "sha256": "7c80e4406d613278aedb4b1de78a696498d25ac1c5c07f8bfc60b36aed2ef53a",
-      "bytes": 13073
+      "sha256": "bbbff61984d6b514ca088300c14cd2e6bee7db820e5566cf6a2744b47a9064e3",
+      "bytes": 13100
     },
     {
       "path": "web/live.js",
@@ -456,13 +471,13 @@
     },
     {
       "path": "web/workbench.css",
-      "sha256": "fe680a985b140dac0109b5b75ee6a4cb4f8a553296d59bdc19e77247a0bf61cc",
-      "bytes": 13835
+      "sha256": "f4054ac2d584ba9310b6c19a7afa9dbc1e30782d519f07deb0bb4c58e0a88f5e",
+      "bytes": 15814
     },
     {
       "path": "web/workbench.js",
-      "sha256": "d9b3cf72f5f6e2def0af95479733eb88ecebe128cf0d93e2540424a7e7196427",
-      "bytes": 203428
+      "sha256": "b1b44241ddf15606bec16ba6b928e6859482db36b361fc59bbc392c03e5ac94b",
+      "bytes": 206520
     },
     {
       "path": "web_backend/__init__.py",
@@ -471,8 +486,8 @@
     },
     {
       "path": "web_backend/app.py",
-      "sha256": "3f830212104e093984b9c9a27ae5fe31f84c0203ceaac366835b41c916fccd73",
-      "bytes": 87421
+      "sha256": "659c9b61b699c6c1634c99de49a27a4194f706622a7d31fd9919be2e0246659a",
+      "bytes": 87939
     },
     {
       "path": "web_backend/camera.py",
@@ -481,8 +496,8 @@
     },
     {
       "path": "web_backend/commands.py",
-      "sha256": "3a60d7edd04cbae02c1de99340e84b4708c8eb04fce5bae0d037b611700aec4b",
-      "bytes": 10630
+      "sha256": "46656962250c320d4e4a16504334f8e660622fa1c3ac07b6d6ae6c841ae9a4ae",
+      "bytes": 10650
     },
     {
       "path": "web_backend/control.py",
@@ -521,8 +536,8 @@
     },
     {
       "path": "web_backend/plc_link.py",
-      "sha256": "7bd20de8fb88036a4f7fdfffee5d03a35a6cff01dbed82d97df89c4698342806",
-      "bytes": 22685
+      "sha256": "3523fa4d02a1e81041338a304a87b3a536865437eec403f5df8c8482c653f00c",
+      "bytes": 22969
     },
     {
       "path": "web_backend/pose_gate.py",
@@ -536,8 +551,8 @@
     },
     {
       "path": "web_backend/site_service.py",
-      "sha256": "ca10391cb75b684d736d4d8511bbe6024d7f6b8454fa3291368b144157c1192c",
-      "bytes": 100095
+      "sha256": "45fc45ea828128df006df647a83e3bef66d4219201a37ec5ca0d2f549076f359",
+      "bytes": 100107
     },
     {
       "path": "web_backend/state.py",
@@ -551,12 +566,14 @@
     },
     {
       "path": "web_backend/visual_feed.py",
-      "sha256": "7733169802d7e9e19affb6eeb6dbc322501b760d3e5c75f1913c151e2bb7ef3c",
-      "bytes": 11969
+      "sha256": "0ecfd0e5363c591d8b3971faf3d27474057e387bae6749594137dac1178c1a6f",
+      "bytes": 12100
     }
   ],
   "git": {
-    "available": false
+    "head": "2435ee89259677bc0ae8687b9c7981a67f57b3d2",
+    "branch": "feature/board50-startup-clock-20261212",
+    "available": true
   },
   "note": "generated from the runtime sources themselves; this manifest is excluded from its own digest"
 }

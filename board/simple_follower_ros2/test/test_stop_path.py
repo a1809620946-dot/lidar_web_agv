@@ -74,7 +74,13 @@ class StopHarness:
         if STOP_PATH_AVAILABLE else None
     _tick_stop = station_demo.StationController._tick_stop \
         if STOP_PATH_AVAILABLE else None
+    _stop_final_check = station_demo.StationController._stop_final_check \
+        if STOP_PATH_AVAILABLE else None
+    _stop_manual_conveyor = station_demo.StationController._stop_manual_conveyor \
+        if STOP_PATH_AVAILABLE else None
     _finish_stop = station_demo.StationController._finish_stop \
+        if STOP_PATH_AVAILABLE else None
+    _dock_check_at_stop = station_demo.StationController._dock_check_at_stop \
         if STOP_PATH_AVAILABLE else None
     _write_mission_state = station_demo.StationController._write_mission_state \
         if STOP_PATH_AVAILABLE else None
@@ -100,6 +106,12 @@ class StopHarness:
         self._trace_last_error = None
         self._trace_last_warn = 0.0
         self._stop = None
+        self.dock_mission = None
+        self.conveyor_runner = None
+        self.conveyor_outputs = None
+        self.conveyor_work_permit = station_demo.WorkPermit()
+        self._conveyor_manual_operation = None
+        self._plc_handoff = None
         self._odom_vx = 0.0
         self._odom_vy = 0.0
         self._odom_wz = 0.0

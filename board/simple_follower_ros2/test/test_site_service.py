@@ -7,13 +7,14 @@ import time
 import unittest
 
 from simple_follower_ros2.data_store import SiteStore
-from simple_follower_ros2.docking_debug import DEFAULTS as DOCKING_DEFAULTS
+from simple_follower_ros2.docking_debug import DEFAULTS as DOCKING_DEFAULTS, FORWARD_STRATEGY
 from simple_follower_ros2.topology import (
     DockConfig,
     DockReturn,
     Edge,
     GraphSnapshot,
     Node,
+    graph_to_dict,
 )
 from simple_follower_ros2.web_backend.commands import CommandBus
 from simple_follower_ros2.web_backend.control import (
@@ -833,7 +834,30 @@ class DockBindingServiceTest(unittest.TestCase):
         self.assertTrue(plan['dock']['ready'])
         self.assertEqual(plan['dock']['profile']['id'], 'dock-c')
         self.assertEqual(plan['dock']['handover_yaw'], 0.5)
-        self.assertEqual(plan['dock']['return']['mode'], 'reverse_only')
+        self.assertEqual(plan['dock']['forward_strategy'], 'line_v2')
+        self.assertEqual(plan['dock']['return']['mode'], 'line_v2')
+
+    def test_legacy_dock_round_trip_without_rebinding(self):
+        graph = self.bind(forward_strategy=FORWARD_STRATEGY)['graph']
+        for strategy in (None, FORWARD_STRATEGY, 'line_v2'):
+            payload = graph_to_dict(graph)
+            dock = next(n['docking'] for n in payload['nodes'] if n['id'] == 'c')
+            self.assertEqual(dock.pop('forward_strategy'), 'line_v2')
+            if strategy is not None:
+                dock['forward_strategy'] = strategy
+            dock['plc_ip'] = '192.168.10.10'
+            self.service.save_graph(payload, graph.graph_revision)
+            graph = self.service.get_graph()['graph']
+            node = next(n for n in graph.nodes if n.id == 'c')
+            self.assertEqual(node.docking.plc_ip, '192.168.10.10')
+            self.assertEqual(node.docking.profile_revision, 1)
+            self.assertEqual(node.docking.handover_yaw, 0.5)
+            snapshot = self.service._dock_snapshot(node)
+            self.assertEqual(snapshot['profile']['forward_strategy'], 'line_v2')
+        dock['forward_strategy'] = 'invalid'
+        with self.assertRaises(ApiError) as error:
+            self.service.save_graph(payload, graph.graph_revision)
+        self.assertEqual(error.exception.code, 'graph_invalid')
 
     def test_custom_route_freezes_each_selected_dock(self):
         from test_line_stop_contract import measured_config
@@ -913,25 +937,24 @@ class DockBindingServiceTest(unittest.TestCase):
         )
         self.store.save_graph(graph, 1)
 
-    def test_visual_return_preview_freezes_mode_and_turn(self):
+    def test_old_visual_settings_are_preserved_but_line_return_is_effective(self):
         self.visual_graph()
         self.bind(base_graph_revision=2)
         plan = self.service.plan_route({
             'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK'})
         dock = plan['dock']
         self.assertTrue(dock['ready'], dock['blockers'])
-        self.assertTrue(dock['experimental_return'])
-        self.assertEqual(dock['return']['mode'], 'visual_reverse_experiment')
-        self.assertEqual(dock['return']['scene'], 'lab_clear_corridor')
-        # Plan 79 §7.1: the experiment never reports rear clearance.
-        self.assertIs(dock['rear_observation_available'], False)
-        self.assertEqual(dock['rear_policy'], 'lab_clear_corridor')
-        self.assertAlmostEqual(dock['turn_yaw_deg'], 180.0, places=3)
-        self.assertIn('后方不探测', dock['mode_notice'])
+        self.assertFalse(dock['experimental_return'])
+        self.assertEqual(dock['return']['mode'], 'line_v2')
+        self.assertIsNone(dock['return']['scene'])
+        self.assertIsNone(dock['turn_yaw_deg'])
+        self.assertEqual(dock['rear_policy'], 'lidar')
+        self.assertIn('后方雷达', dock['mode_notice'])
         mission = self.service.create_mission({
             'start_node': 'a', 'goal_node': 'c', 'kind': 'NAV_DOCK',
             'preview_dock_hash': plan['preview_dock_hash']})
         snapshot = self.store.get_mission(mission['id'])['dock_snapshot']
+        self.assertEqual(snapshot['profile']['forward_strategy'], 'line_v2')
         self.assertEqual(snapshot['return']['mode'],
                          'visual_reverse_experiment')
         self.assertAlmostEqual(snapshot['return']['turn_yaw'], math.pi)

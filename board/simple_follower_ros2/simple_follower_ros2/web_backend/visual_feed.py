@@ -105,11 +105,13 @@ def make_pairing_lookup(tf_buffer, time_factory=None):
         yaw = math.atan2(
             math.sin(corr_yaw + body_yaw), math.cos(corr_yaw + body_yaw))
         header = body.header.stamp
+        map_stamp = correction.header.stamp
         return {
             'x': corr_x + cos_yaw * body_x - sin_yaw * body_y,
             'y': corr_y + sin_yaw * body_x + cos_yaw * body_y,
             'yaw': yaw,
             'stamp': float(header.sec) + float(header.nanosec) / 1e9,
+            'correction_stamp': float(map_stamp.sec) + float(map_stamp.nanosec) / 1e9,
         }
 
     #: Recorded in the payload so the page (and the evidence) can tell a plain

@@ -52,32 +52,48 @@ def pc_epoch(host):
     return epoch
 
 
-def check_clock(host, read_only):
-    epoch = pc_epoch(host)
+def check_clock(host, read_only, manual=False):
+    # Wi-Fi may acquire its route after network-online.target.
+    deadline = time.monotonic() + (0 if read_only or manual else 20)
+    while True:
+        try:
+            epoch = pc_epoch(host)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
     offset = epoch - time.time()
     utc = datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="milliseconds")
     print(f"station PC {host} UTC={utc} clock offset={offset:+.3f}s", flush=True)
-    if read_only or abs(offset) <= 2:
-        return
+    if read_only or (not manual and abs(offset) <= 2):
+        return 0
     # The existing root-owned helper rechecks *all* ROS units just before setting
     # CLOCK_REALTIME, refuses a running module, and persists a successful step to RTC.
     result = subprocess.run(["/usr/bin/sudo", "-n", "/usr/local/sbin/s100-web-set-time"],
                             input=f"{round(epoch)}\n", text=True, timeout=8)
     if result.returncode == 3:
         print("ROS modules already running; clock adjustment deferred to next cold start")
+        return 3
+    elif result.returncode == 5:
+        print("RTC update failed", file=sys.stderr)
+        return 5
     elif result.returncode != 0:
         raise RuntimeError(f"clock/RTC helper failed (exit {result.returncode})")
     else:
         print("station PC clock applied before ROS startup; RTC updated")
+    return 0
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("host", type=ipaddress.IPv4Address, help="station PC on the equipment LAN")
-    parser.add_argument("--check", action="store_true", help="read and compare clocks only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="read and compare clocks only")
+    mode.add_argument("--manual", action="store_true", help="sync and persist RTC on operator request")
     args = parser.parse_args()
     try:
-        check_clock(str(args.host), args.check)
-    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        sys.exit(check_clock(str(args.host), args.check, args.manual))
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired, struct.error) as error:
         print(f"station PC clock unavailable: {error}", file=sys.stderr)
         sys.exit(1)

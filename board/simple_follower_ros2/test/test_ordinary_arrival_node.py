@@ -148,6 +148,7 @@ class Harness:
         self.pilot = None
         self.state = 'IDLE'
         self.estop_active = False
+        self._stop_fault = False
         self.last_scan = object()
         self.last_scan_mono = time.monotonic()
         self.pending_start = None

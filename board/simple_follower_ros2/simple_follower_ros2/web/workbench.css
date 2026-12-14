@@ -309,6 +309,124 @@
   margin-top: 10px;
 }
 
+.location-check {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid #d4ddd6;
+  font-size: 13px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+#wbLocationGrade {
+  font-size: 16px;
+  font-weight: 700;
+  color: #53635a;
+}
+
+.location-check[data-level="good"] #wbLocationGrade {
+  color: var(--green);
+}
+
+.location-check[data-level="fair"] #wbLocationGrade,
+.location-check[data-level="fair"] #wbLocationHint {
+  color: #855700;
+}
+
+.location-check[data-level="poor"] #wbLocationGrade,
+.location-check[data-level="poor"] #wbLocationHint {
+  color: var(--red);
+}
+
+#wbLocationCheck {
+  margin-left: auto;
+}
+
+.location-check summary {
+  width: fit-content;
+  margin-top: 4px;
+  cursor: pointer;
+  color: var(--blue);
+}
+
+#wbLocationTime,
+#wbLocationBaseline,
+.location-check dt {
+  color: #53635a;
+}
+
+.location-check dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+  gap: 10px 16px;
+  margin: 10px 0 0;
+}
+
+.location-check dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+@media (max-width: 575px) {
+  #wbLocationBaseline {
+    order: 1;
+    width: 100%;
+  }
+
+  .location-check dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 359px) {
+  .location-check .button-row {
+    gap: 4px;
+  }
+
+  #wbLocationGrade {
+    font-size: 13px;
+  }
+
+  #wbLocationCheck {
+    padding: 5px;
+  }
+
+  .location-check dl {
+    grid-template-columns: 1fr;
+  }
+}
+
+#wbDockCheckDialog {
+  width: min(1040px, calc(100% - 32px));
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+#wbDockCheckRows {
+  padding: 16px 18px;
+  color: #53635a;
+  font-size: 13px;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+
+#wbDockCheckRows p {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  color: var(--ink);
+}
+
+@media (max-width: 575px) {
+  #wbDockCheckRows p {
+    flex-direction: column;
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+  }
+}
+
 .mission-reason,
 .mission-info {
   flex: 1 0 100%;

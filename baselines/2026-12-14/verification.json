@@ -1,0 +1,67 @@
+{
+  "schema": "s100.baseline-verification/1",
+  "implementation_id": "impl-3931516284ae7a2d",
+  "captured_at": "2026-12-14T20:31:36.569247+08:00",
+  "public_source_files": 354,
+  "public_source_sha256_matches": true,
+  "runtime_files": 113,
+  "archive_checks": {
+    "rootfs_files": 3773,
+    "site_private_files": 66,
+    "source_and_private_hashes": "passed",
+    "sqlite_integrity_and_foreign_keys": "passed",
+    "maps": 28,
+    "installed_missions": 0,
+    "installed_events": 0,
+    "installed_activities": 0
+  },
+  "packaging_regression": {
+    "public_python_files": 120,
+    "web_javascript_files": 8,
+    "pc_selected_passed": 252,
+    "pc_subtests_passed": 9,
+    "pc_warnings": 1,
+    "browser_localization_quality": "passed",
+    "board_ros_isolated_passed": 13,
+    "board_pre_switch_drive_pair_and_fault_injection_passed": 18
+  },
+  "deployment": {
+    "file": "S100-board102-20261214.tar.gz",
+    "sha256": "34665bbd61e20a75e2200fdcc728ad05401275e7ffaba894fb6f6ca62c9d1175",
+    "rootfs_sha256": "53ead8b6e92ecebc26f21bc883e5e7de36482844f952e9b6551f23e51f5c8258",
+    "launch_parameters_sha256": "107036c9e6ea2476d4d0bc3cb1f5ec859a4503856158b507a5f45c4414104d45",
+    "102_check": "passed",
+    "102_verify": "passed",
+    "matched_drivers": [
+      "amcl",
+      "astra_camera_node",
+      "ekf_node",
+      "lslidar_driver_node",
+      "robot_state_publisher",
+      "wheeltec_robot_node"
+    ],
+    "new_hardware_install": "pending"
+  },
+  "n1_loops": {
+    "started": 31,
+    "passed": 21,
+    "not_started": 1,
+    "triangle": {
+      "passed": 16,
+      "started": 25
+    },
+    "rectangle": {
+      "passed": 5,
+      "started": 6
+    },
+    "current_runtime": {
+      "passed": 4,
+      "started": 4,
+      "paired_ticks": 5326,
+      "max_abs_skew_ms": 5.314,
+      "wait_events": 0,
+      "recovery_events": 0
+    },
+    "matched_battery_voltage_samples": 0
+  }
+}

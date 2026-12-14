@@ -45,6 +45,7 @@ COMMAND_ACTIONS = frozenset((
     'cancel',
     'estop',
     'reset_estop',
+    'recheck_stop',
     'initial_pose',
     'save_map',
     'mapping_started',

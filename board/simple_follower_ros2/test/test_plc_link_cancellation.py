@@ -90,6 +90,25 @@ def test_return_requires_owned_stopped_handoff_and_stop_readback(monkeypatch):
     assert not link.locked()
 
 
+def test_recheck_proof_must_match_faulted_vehicle_task(monkeypatch):
+    monkeypatch.setattr(plc_link, '_status_age', lambda status: 0)
+    link = plc_link.PlcLink()
+    link._set(phase='STOP_UNCONFIRMED', mission_id='dock', kind='NAV_DOCK')
+    mission = {'id': 'dock', 'state': 'FAILED', 'reason_code': 'STOP_NOT_CONFIRMED'}
+    outputs = {DO_BACKWARD: False, DO_FORWARD: False}
+    status = {'state': 'IDLE', 'base_fresh': True, 'stop_rechecked_mission': 'previous',
+              'conveyor': {'available': True, 'outputs': outputs}}
+    link.reconcile_mission(mission, status)
+    assert link.vehicle_locked()
+    status['stop_rechecked_mission'] = 'dock'
+    outputs[DO_FORWARD] = True
+    link.reconcile_mission(mission, status)
+    assert link.vehicle_locked()
+    outputs[DO_FORWARD] = False
+    link.reconcile_mission(mission, status)
+    assert link.locked() and not link.vehicle_locked()
+
+
 def test_restart_releases_vehicle_after_outputs_are_off(monkeypatch):
     monkeypatch.setattr(plc_link, '_status_age', lambda status: 0)
     link = plc_link.PlcLink()

@@ -41,6 +41,75 @@ def _make_stack(tmp_path, steps, **dock_options):
     return stack, recorder, bus
 
 
+@pytest.mark.parametrize('dwell_timeout', [False, True])
+def test_external_belt_waits_for_dwell_and_fault_requires_a_new_stop(tmp_path, dwell_timeout):
+    stack, recorder, bus = _make_stack(tmp_path, [], forward_strategy=LINE_STRATEGY)
+    controller = stack.harness.controller
+    try:
+        ident = stack.start(plc_handoff=True)['id']
+        assert stack.run_until(lambda: controller._active_plc_handoff(ident))
+        controller._external_plc = True
+        controller._plc_handoff['external'] = {'phase': 'WAIT_DIRECTION'}
+        controller._plc_read = lambda channel: ('0', '')
+        guard = controller.conveyor_guard
+        guard.observe_command(.05, 0, 0)
+        guard.observe_odometry(0, 0, 0)
+        bus.submit('external_transfer', ident + ':forward')
+        stack.step()
+        assert controller._plc_handoff['external']['phase'] == 'STARTING'
+        assert recorder.all_off()
+        if dwell_timeout:
+            # A longer interlock must end the operation with both outputs off.
+            guard.stationary_dwell_s = 3.
+            assert stack.run_until_settled(max_seconds=4)
+            assert not any(enabled for _, enabled in recorder.events)
+            assert controller.state == 'IDLE'
+            row = stack.store.get_mission(ident)
+            assert row['reason_code'] == 'CONVEYOR_TASK_FAILED'
+            assert row['root_cause'] == 'waiting for stationary dwell'
+            return
+        assert stack.run_until(lambda: recorder.states[DO_FORWARD], max_seconds=1.5)
+
+        # Suppress odometry while the timer keeps running.
+        for _ in range(60):
+            stack.harness.clock.advance(.05)
+            controller._control_tick()
+        row = stack.store.get_mission(ident)
+        assert row['reason_code'] == 'STOP_NOT_CONFIRMED'
+        assert row['trigger_code'] == 'CONVEYOR_TASK_FAILED'
+        assert row['root_cause'] == 'stale /odom'
+        assert controller._last_failure['feedback']['odom_age_s'] > 2.
+        assert controller.state == 'FAULT' and recorder.all_off()
+        bus.submit('recheck_stop')
+        controller._control_tick()
+        assert controller.state == 'FAULT'
+        bus.submit('cancel')
+        stack.step()
+        assert controller.state == 'FAULT'
+        bus.submit('recheck_stop')
+        stack.step()
+        assert controller.state == 'STOPPING'
+        bus.submit('estop')
+        stack.step()
+        assert controller.state == 'ESTOP'
+        bus.submit('reset_estop')
+        stack.step()
+        assert controller.state == 'FAULT'
+        bus.submit('recheck_stop')
+        for _ in range(45):
+            stack.harness.plant.v = .03
+            stack.step()
+        assert controller.state == 'FAULT' and recorder.all_off()
+        assert controller._last_failure['root_cause'] == 'stale /odom'
+        bus.submit('recheck_stop')
+        assert stack.run_until(lambda: controller.state == 'IDLE', max_seconds=3)
+        assert recorder.all_off() and controller.mission_id is None
+        assert stack.store.get_mission(ident)['state'] == 'FAILED'
+        assert not any(state == 'RETURN' for state, _, _ in stack.history)
+    finally:
+        stack.close()
+
+
 @pytest.mark.parametrize('finish', [True, False])
 def test_plc_handoff_holds_vehicle_until_confirmed_stop(tmp_path, finish):
     stack, recorder, bus = _make_stack(tmp_path, [{'action': 'forward', 'value': 0.2}])
@@ -77,8 +146,14 @@ def test_plc_handoff_holds_vehicle_until_confirmed_stop(tmp_path, finish):
         row = stack.store.get_mission(mission_id)
         assert row['state'] == ('SUCCEEDED' if finish else 'FAILED'), row
         assert any(state in ('RETURN', 'RETREAT_VISUAL') for state, _, _ in stack.history) == finish
+        check, = stack.store.mission_evidence(mission_id)['summary']['dock_pose_checks']
         if finish:
             assert row['phase'] == 'AT_DOCK'
+            assert check['points']['before_reverse']['transfer'] == 'plc'
+            assert check['transfer']['odom']['distance_m'] == pytest.approx(0.)
+        else:
+            assert set(check['points']) == {'handover', 'docked'}
+            assert check['transfer'] is None and check['reverse'] is None
         assert not any(channel == DO_FORWARD and on for channel, on in recorder.events)
         assert recorder.all_off()
     finally:
@@ -127,6 +202,19 @@ def test_dock_task_finishes_before_reverse_return(
         begin = [item for item in read_trace(stack.root / 'trace')
                  if item['kind'] == 'dock_return_begin']
         assert [item['mode'] for item in begin] == [LINE_STRATEGY]
+        check, = stack.store.mission_evidence(mission['id'])['summary']['dock_pose_checks']
+        assert check['points']['before_reverse']['transfer'] == 'conveyor'
+        assert check['transfer']['marker']['distance_m'] == pytest.approx(0.)
+        entry_marker = check['points']['handover']['marker']
+        returned_marker = check['points']['returned']['marker']
+        assert check['round_trip']['marker']['lateral_m'] == pytest.approx(
+            returned_marker['lateral_m'] - entry_marker['lateral_m'])
+        assert check['return_vs_taught']['distance_m'] != check['round_trip']['map']['distance_m']
+        points = [item for item in read_trace(stack.root / 'trace')
+                  if item['kind'] == 'dock_pose_checkpoint']
+        assert [item['stage'] for item in points] == [
+            'handover', 'docked', 'before_reverse', 'returned']
+        assert all(point['map_stamp_ros'] == point['odom_stamp_ros'] for point in points)
         assert recorder.events[-1] == (DO_FORWARD, False)
         assert recorder.all_off()
         assert controller.task_indicator() == 'off'

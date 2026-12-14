@@ -1,0 +1,8 @@
+{
+  "implementation_id": "impl-3931516284ae7a2d",
+  "runtime_package": "/opt/s100/releases/drive-pair-3931516284ae7a2d/simple_follower_ros2",
+  "map_id": "site_20261214_1305",
+  "map_revision": 1,
+  "graph_revision": 28,
+  "return_monitor_enabled": false
+}

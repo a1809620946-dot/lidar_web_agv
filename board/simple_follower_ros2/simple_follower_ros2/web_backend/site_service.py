@@ -667,7 +667,7 @@ class SiteService:
                 'marker_size': (profile.get('params') or {}).get('marker_size'),
             }),
             'handover_yaw': None if dock is None else dock.handover_yaw,
-            'forward_strategy': FORWARD_STRATEGY if dock is None else dock.forward_strategy,
+            'forward_strategy': LINE_STRATEGY if dock is None else dock.forward_strategy,
             'handover_yaw_deg': (None if dock is None
                                  or dock.handover_yaw is None
                                  else round(math.degrees(dock.handover_yaw), 3)),
@@ -745,9 +745,7 @@ class SiteService:
                     '拒绝修改绑定', 409, 'DOCK_MISSION_ACTIVE')
         snapshot = self.docking_settings.snapshot()
         previous = node.docking
-        strategy = payload.get(
-            'forward_strategy', previous.forward_strategy if previous else FORWARD_STRATEGY)
-        if strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
+        if payload.get('forward_strategy', LINE_STRATEGY) not in (FORWARD_STRATEGY, LINE_STRATEGY):
             raise ApiError('未知精停策略', 422, 'DOCK_CONFIG_INVALID')
         if snapshot.get('error') or snapshot.get('review'):
             raise ApiError(
@@ -785,7 +783,7 @@ class SiteService:
             raise ApiError('base_graph_revision 必须是整数', 422,
                            'invalid_base_revision')
         params = dict(snapshot.get('config') or {})
-        if strategy == LINE_STRATEGY and not LINE_FIELDS.issubset(params):
+        if not LINE_FIELDS.issubset(params):
             raise ApiError('当前精停配置缺少 V2 动力参数', 422, 'DOCK_CONFIG_INVALID')
         profile = self.store.save_dock_profile(
             node.id, params, calibration,
@@ -795,7 +793,7 @@ class SiteService:
         updated = replace(node, docking=replace(previous or DockConfig(),
             profile_id=profile['id'],
             profile_revision=profile['revision'],
-            forward_strategy=strategy))
+            forward_strategy=LINE_STRATEGY))
         new_graph = replace(
             graph,
             nodes=tuple(updated if item.id == node.id else item
@@ -1915,11 +1913,13 @@ class SiteService:
         if not all(math.isfinite(value) for value in (x, y, yaw)):
             raise ApiError('初始位姿必须是有限数值', 400)
         value = f'{x},{y},{yaw}'
+        # The controller can publish between submit() and mark_sent().
+        requested_at = time.monotonic()
         try:
             command = self.command_bus.submit('initial_pose', value)
         except CommandError as error:
             raise ApiError(str(error), 409, error.code) from error
-        self.pose_gate.mark_sent()
+        self.pose_gate.mark_sent(now=requested_at)
         self.shared_status.update({
             **self.pose_gate.snapshot(),
             'pose_required': True,

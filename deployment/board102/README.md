@@ -1,8 +1,8 @@
 # 102 板项目快照与新板部署
 
-当前源码基线已更新为 2026-12-12，站控 `impl-933ae67af54fc974`，ArUco 黑框边线拟合 `LINES`。本目录的服务配置、车辆参数和设备规则随此次板端采集更新。有效服务路径和逐文件校验依据见基线记录。 [2026-12-12 基线](../../baselines/2026-12-12/README.md)
+2026-12-14 基线取自 102 板正式站控 `impl-3931516284ae7a2d`。包含定位健康度、四阶段停靠记录、沿线 TF 与里程计单次错拍处理、ArUco 黑框拟合 `LINES`、直线停靠、校时、外部 PLC 接口和性能监控开关。现场采集时性能监控关闭。
 
-下方安装流程、`install.sh`、`board-manifest.json`、`files.json` 与校验工具对应 2026-12-10 离线部署包，板端身份为 `impl-59c80e34956cbe5d`。该离线包恢复 12 月 10 日版本。恢复当前版本时，还需应用 12 月 12 日源码和对应现场数据、构建 ArUco 三个包，并核对基线中的有效 overlay 路径。本次现场数据归档位于 PC 的 `lidar_web/releases/board102-20261212`。
+使用 PC 的 `lidar_web/releases/board102-20261214/S100-board102-20261214.tar.gz` 部署。旁边的 `source.tar.gz` 和 `site-private.tar.gz` 分别用于源码归档和现场恢复。后者含 102 历史任务、活动和 PLC 握手快照，仅在本机保存。安装包使用清空任务队列的独立数据库。
 
 适用于搭载同款底盘、STM32 固件、N10Plus UART 雷达及 Astra 相机的 WHEELTEC RDK X5。使用厂家 Ubuntu 22.04 arm64 / ROS 2 Humble 镜像，保留 `wheeltec` 用户和 `/home/wheeltec/wheeltec_ros2/install`。包内包含项目使用的驱动、两层 ROS overlay、站控、返航观察进程、systemd 单元、udev 规则及现场数据。操作系统、STM32 固件和整套厂家 SDK 由基础镜像和车辆提供。
 
@@ -15,20 +15,21 @@
 3. 运行以下命令。在新板重启前接好底盘、雷达、相机及 GPIO，使用与 102 一致的 USB 接线。安装脚本在新板生成时钟服务 TLS 密钥。102 的时钟参考主机为 `192.168.1.100`，如现场地址不同，调整 `80-s100-startup-clock.conf` 并执行 `systemctl daemon-reload`。
 
 ```bash
-sha256sum -c S100-board102-20261210.tar.gz.sha256
-tar -xzf S100-board102-20261210.tar.gz
-cd S100-board102-20261210
+sha256sum -c S100-board102-20261214.tar.gz.sha256
+tar -xzf S100-board102-20261214.tar.gz
+cd S100-board102-20261214
 sudo bash install.sh check
 sudo bash install.sh install
 sudo reboot
 ```
 
-4. 重启后在同一解包目录运行 `sudo bash install.sh verify`。它核对站控和观察服务、两个设备别名、真实轮速与激光新鲜度、启用模块的启动参数，以及 Web 当前地图。打开 `http://新板IP:8088`，定位模式确认初始位姿，开启相机后再运行一次 verify，可同时比对 AMCL 和相机参数。保持底盘静止确认 TF、轮速、视觉标签及 PLC 地址/目标车绑定后，再进行首轮现场任务。工位、标签或相机安装位置变化时，需要现场重标定。
+4. 重启后在同一解包目录运行 `sudo bash install.sh verify`。它核对运行版本、监控开关、两个设备别名、轮速与激光新鲜度、启用模块的启动参数和当前地图。打开 `http://新板IP:8088`，切到 TOPOLOGY，按实际车位设置初始位姿，开启相机后再运行一次 verify，比对 AMCL 和相机参数。静止检查 TF、点云贴合、IMU、视觉标签及 PLC 地址和目标车绑定，再预览路线。工位、标签或相机安装位置变化时，需要现场重标定。
 5. 安装面向干净的厂家镜像。中途失败且未启动项目时，可修正缺失依赖后重跑 install。镜像已有项目数据时先独立备份，另用干净镜像部署。项目服务由新板下次启动加载，静态 check 不启动 ROS 节点。
 
 ## 与 102 对照
 
 - 实际底盘节点使用 `mini_mec`，STM32 串口 `/dev/wheeltec_controller`，115200 baud，四项里程计比例为 1.0。雷达服务显式选择 `ls_N10Plus_uart`，相机服务选择 `astra`。启动覆盖项决定实际型号。
-- 地图 `site_20261202_0951` 第 2 版、拓扑第 19 版、停靠标定、视觉入口 6 cm、粗导航捕获 3 cm、返航位姿新鲜度 250 ms，以及输送机动作模板均随离线包交付。PLC 正在执行的握手状态与任务历史不迁移。
+- 当前地图 `site_20261214_1305` 第 1 版，拓扑第 28 版。矩形回环按 N1 → N2 → N3 → N4 → N1 运行，N2、N4 为码头。保留 28 条地图版本记录、全部拓扑、停靠标定、传送带动作模板和现场门限。直线入口横向限值 6 cm、目标姿态限值 25°、粗导航捕获横向限值 3 cm，返航融合位姿有效期 250 ms。
 - `files.json` 对应离线包内逐文件校验值。`launch-parameters.json` 来自 102 上六类进程实际打开的 ROS 参数文件。底层控制器固件和物理轮径、轮距、传感器安装误差需由现场确认。
-- Git 分支包含运行源码、底盘配置、建图、服务设置与安装校验工具。生产清单 `board-manifest.json` 中计入哈希的 6 个历史备份文件仅随本地部署包保留。Git 源码清单重算为 `impl-99150d47eb6f5e7a`，离线包恢复的板端标识为 `impl-59c80e34956cbe5d`。部署时使用离线包，现场地图数据库和标定不从 GitHub 下载。
+- `baseline.json` 给出站控路径、地图、拓扑和监控状态。`board-manifest.json` 记录站控 113 项运行文件的 SHA-256。正式进程的 `/api/v1/capabilities` 应返回 `impl-3931516284ae7a2d`。观察服务随系统启用，监控关闭标记使其保持 inactive。
+- 沿线配对门限为 50 ms。满足条件的单次滞后一帧会先输出零速，最多等 150 ms。记录 `drive_pair_wait` 后，新的 TF 和里程计通过时间与位姿复核才记录 `drive_pair_recovered`。连续失配或超时触发停车。

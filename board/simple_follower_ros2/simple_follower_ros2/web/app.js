@@ -15,6 +15,7 @@ const stateLabels = {
   DOCKED: "已到站",
   CANCELING: "正在取消",
   ESTOP: "急停锁定",
+  FAULT: "停车未确认 · FAULT",
   ERROR: "服务异常",
   MAPPING: "建图中",
   CALIBRATING: "IMU 校准",
@@ -225,7 +226,9 @@ function updateControls() {
 
   elements.cancelButton.disabled =
     !connected || (!hasMission && state !== "DOCKED");
-  elements.resetButton.disabled = !connected || !estop;
+  const fault = state === "FAULT" && !estop;
+  elements.resetButton.textContent = fault ? "复核停车" : "复位急停";
+  elements.resetButton.disabled = !connected || (fault ? !currentStatus.base_fresh : !estop);
   elements.stopButton.disabled = !connected;
 }
 
@@ -437,6 +440,16 @@ function renderStatus(status) {
     elements.markerValue.textContent = status.marker_visible ? "已识别" : "等待标签";
   }
   elements.statusMessage.textContent = status.last_message ?? "";
+  if (state === "FAULT") {
+    const failure = status.failure || {};
+    const age = failure.feedback?.odom_age_s;
+    elements.statusMessage.textContent = [
+      failure.failure_phase, failure.trigger_code, failure.root_cause,
+      Number.isFinite(age) ? `故障时轮速年龄 ${age} s` : "",
+      status.last_message?.includes("复核") ? status.last_message : "",
+      status.base_fresh ? "确认车体和传送带静止后，由管理员复核停车" : "等待底盘里程计恢复",
+    ].filter(Boolean).join(" · ");
+  }
   elements.navStatus.textContent = status.nav_available ? "NAV2 就绪" : "NAV2 未连接";
   elements.navStatus.classList.toggle("ready", Boolean(status.nav_available));
 
@@ -515,6 +528,10 @@ elements.stopButton.addEventListener("click", () => {
 });
 
 elements.resetButton.addEventListener("click", () => {
+  if (currentStatus?.state === "FAULT" && !currentStatus.estop_active) {
+    runCommand("/api/v1/stop/recheck", "正在复核停车，请等待待命状态");
+    return;
+  }
   runCommand("/api/emergency-stop/reset", "正在复位急停");
 });
 

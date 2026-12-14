@@ -575,6 +575,17 @@ class HttpAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 400)
         self.assertEqual(self.command_bus.pending(), 0)
 
+    async def test_recheck_only_queues_for_idle_fault_with_fresh_feedback(self):
+        path = '/api/v1/stop/recheck'
+        for state, fresh, estop in [('IDLE', True, False), ('FAULT', False, False),
+                                    ('FAULT', True, True)]:
+            self.status.update({'state': state, 'base_fresh': fresh, 'estop_active': estop})
+            self.assertEqual((await self.client.post(path)).status, 409)
+        self.assertEqual(self.command_bus.pending(), 0)
+        self.status.update({'state': 'FAULT', 'base_fresh': True, 'estop_active': False})
+        self.assertEqual((await self.client.post(path)).status, 202)
+        self.assertEqual(self.command_bus.drain()[0].action, 'recheck_stop')
+
     async def test_estop_discards_pending_navigation(self):
         await self.client.post('/api/tasks', json={'station': 'a'})
         response = await self.client.post('/api/emergency-stop')

@@ -220,6 +220,11 @@ def test_two_docks_use_distinct_frozen_targets_and_finish_in_one_mission(
         controller._stop_trace()
         trace = read_trace(stack.root / 'trace')
         assert [r['node_id'] for r in trace if r['kind'] == 'dock_mission_success'] == ['c', 'd']
+        evidence = stack.store.mission_evidence(mission['id'])
+        checks = evidence['summary']['dock_pose_checks']
+        assert [leg['node_id'] for leg in checks] == ['c', 'd']
+        assert checks[0]['docking_run_id'] != checks[1]['docking_run_id']
+        assert all(leg['round_trip'] for leg in checks)
         records = [json.loads(line) for line in
                    (stack.root / 'docking_runs.jsonl').read_text(encoding='utf-8').splitlines()]
         assert [r['effective_target_z'] for r in records] == [TARGET_Z, .31]
@@ -238,6 +243,7 @@ class DockStack:
         self.store = SiteStore(self.root / 'data')
         self.closed = False
         self.fixed_marker_normal = fixed_marker_normal
+        self.marker_yaw = 0.0
         self.map = self.store.import_map(write_map(self.root), name='warehouse')
         self.store.activate_map(self.map['id'], self.map['revision'])
         self.params = docking_params(**(docking_overrides or {}))
@@ -359,7 +365,7 @@ class DockStack:
                                self.marker_id,
                                # A wall-mounted tag keeps its world normal, so
                                # the reported yaw is the inverse of the body yaw.
-                               normal_yaw_deg=(-math.degrees(yaw)
+                               normal_yaw_deg=(math.degrees(self.marker_yaw - yaw)
                                                if self.fixed_marker_normal
                                                else None)))
 
@@ -546,15 +552,31 @@ def test_line_dock_returns_and_verifies_the_stop_on_short_and_long_paths(
         verify = next(event for event in trace if event['kind'] == 'dock_return_verify')
         assert verify['ok'] and verify['map_error_m'] < 0.05
         assert verify['odom_error_m'] < 0.05
+        evidence = stack.store.mission_evidence(mission['id'])
+        check, = evidence['summary']['dock_pose_checks']
+        assert check['transfer'] is None
+        assert check['points']['before_reverse']['transfer'] == 'skipped'
+        assert check['round_trip']['map']['distance_m'] == pytest.approx(
+            verify['map_error_m'], abs=.0001)
+        assert check['round_trip']['map']['yaw_deg'] == verify['map_yaw_error_deg']
+        assert check['approach']['odom']['forward_m'] > 0.
+        assert check['reverse']['odom']['forward_m'] < 0.
     finally:
         stack.close()
 
 
-def test_handover_yaw_is_aligned_without_forward_motion(tmp_path):
-    # A fixed wall marker changes its observed normal when the vehicle turns.
-    # The old billboard fixture incorrectly kept the normal facing the camera.
-    stack = DockStack(tmp_path, handover_yaw=0.25, fixed_marker_normal=True)
+@pytest.mark.parametrize('on_axis', [True, False])
+def test_handover_yaw_is_aligned_without_forward_motion(tmp_path, on_axis):
+    yaw = 0.25
+    stack = DockStack(tmp_path, handover_yaw=yaw, fixed_marker_normal=True,
+                      forward_strategy='line_v2')
     try:
+        if on_axis:
+            # A wall perpendicular to the taught axis has both its centre and
+            # its normal rotated around the handover, independently of the car.
+            stack.marker_x = DOCK_X + (MARKER_X - DOCK_X) * math.cos(yaw)
+            stack.marker_y = (MARKER_X - DOCK_X) * math.sin(yaw)
+            stack.marker_yaw = yaw
         mission = stack.start()
         controller = stack.harness.controller
         assert stack.run_until(lambda: controller.state == 'DOCK_ALIGN')
@@ -568,7 +590,13 @@ def test_handover_yaw_is_aligned_without_forward_motion(tmp_path):
         assert any(abs(angular) > 0.0 for _state, _linear, angular in align_rows)
         assert stack.run_until_settled()
         row = stack.store.get_mission(mission['id'])
-        assert row['state'] == 'SUCCEEDED'
+        if on_axis:
+            assert row['state'] == 'SUCCEEDED'
+            assert row['stop_confirmed']
+        else:
+            assert row['state'] == 'FAILED' and row['reason_code'] == 'DOCK_FAILED'
+            assert '直线进站中止' in row['reason_message']
+            assert not any(state == 'RETURN' for state, _, _ in stack.history)
     finally:
         stack.close()
 
@@ -613,6 +641,9 @@ def test_marker_wait_timeout_fails_without_motion(tmp_path):
         assert row['state'] == 'FAILED'
         assert row['reason_code'] == 'WAIT_TIMEOUT'
         assert row['phase'] == 'WAIT_MARKER'
+        check, = stack.store.mission_evidence(mission['id'])['summary']['dock_pose_checks']
+        assert set(check['points']) == {'handover'}
+        assert check['stop_code'] == 'WAIT_TIMEOUT' and check['round_trip'] is None
         assert stack.start_count == 0
         assert stack.harness.controller.dock_mission is None
         # A failed wait never starts the docking motion.
@@ -1245,6 +1276,9 @@ def test_displacement_during_the_final_stop_is_not_success(tmp_path):
                   if item.get('kind') == 'dock_return_verify']
         assert verify and verify[-1]['ok'] is False, verify
         assert verify[-1]['map_error_m'] >= 0.35, verify[-1]
+        check, = stack.store.mission_evidence(mission['id'])['summary']['dock_pose_checks']
+        assert check['stop_code'] == 'RETURN_POSE_INVALID'
+        assert check['round_trip']['map']['left_m'] > .35
     finally:
         stack.close()
 

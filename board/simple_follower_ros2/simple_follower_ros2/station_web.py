@@ -61,6 +61,7 @@ from simple_follower_ros2.web_backend.visual_feed import (
     make_pairing_lookup,
 )
 from simple_follower_ros2.visual_tf import VisualPairer
+from simple_follower_ros2.localization_quality import LocalizationQuality
 
 
 DEFAULT_HOST = '0.0.0.0'
@@ -252,7 +253,7 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
                  map_buffer, teleop_manager, systemd_gateway, security,
                  site_service, arbiter, stop_event, ready_event, host, port,
                  docking_settings, camera_preview, visual_feed,
-                 conveyor_store):
+                 conveyor_store, localization_quality):
     app = create_app(
         command_bus,
         shared_status,
@@ -272,6 +273,7 @@ async def _serve(command_bus, shared_status, scan_buffer, pose_buffer,
         camera_preview=camera_preview,
         visual_feed=visual_feed,
         conveyor_store=conveyor_store,
+        localization_quality=localization_quality,
     )
     tls = None
     tls_dir = Path('/etc/s100/clock-tls')
@@ -308,13 +310,14 @@ def _run_server(command_bus, shared_status, scan_buffer, pose_buffer,
                 map_buffer, teleop_manager, systemd_gateway, security,
                 site_service, arbiter, stop_event, ready_event, host, port,
                 docking_settings, camera_preview, visual_feed,
-                conveyor_store):
+                conveyor_store, localization_quality):
     try:
         asyncio.run(_serve(
             command_bus, shared_status, scan_buffer, pose_buffer,
             map_buffer, teleop_manager, systemd_gateway, security,
             site_service, arbiter, stop_event, ready_event, host, port,
-            docking_settings, camera_preview, visual_feed, conveyor_store))
+            docking_settings, camera_preview, visual_feed, conveyor_store,
+            localization_quality))
     except Exception as error:
         shared_status.update({
             **shared_status.get(),
@@ -409,6 +412,10 @@ def main():
     # V3 S1: read-only scan-stamp pairing.  It owns a thread, reads only the
     # scan slot and never publishes; the control path is untouched.
     visual_feed = _build_visual_feed(controller, scan_buffer, shared_status)
+    controller.localization_quality = LocalizationQuality(
+        map_buffer, make_pairing_lookup(controller.tf_buffer),
+        controller._ros_now, controller._trace_event,
+        map_tolerance=controller.loc_tracker.thresholds.amcl_future_tolerance)
 
     # P0 (2026-11-02): a controller-loop exception used to reach the shutdown
     # path as an anonymous "CANCELED / 控制器关闭", hiding a crashing stop state
@@ -417,13 +424,16 @@ def main():
     # then let the process exit non-zero instead of reporting success.
     fatal = None
     try:
+        quality = getattr(controller, 'localization_quality', None)
+        if quality is not None:
+            quality.start()
         server_thread = threading.Thread(
             target=_run_server,
             args=(command_bus, shared_status, scan_buffer, pose_buffer,
                   map_buffer, teleop_manager, systemd_gateway, security,
                   site_service, arbiter, stop_event, ready_event,
                   host, port, docking_settings, camera_preview, visual_feed,
-                  conveyor_store),
+                  conveyor_store, quality),
             daemon=True,
         )
         server_thread.start()
@@ -446,9 +456,14 @@ def main():
                 except Exception as error:
                     controller.get_logger().error(
                         f'任务指示灯写入失败: {error}', throttle_duration_sec=5.0)
-            shared_status.update(snapshot)
             pose_gate.observe(bool(snapshot.get('amcl_fresh')))
-            shared_status.update(pose_gate.snapshot())
+            snapshot.update(pose_gate.snapshot())
+            quality.observe(
+                snapshot, controller.last_scan, controller.last_amcl_message,
+                controller.last_amcl_mono, controller.initial_pose_stamp,
+                controller.last_motion_at)
+            snapshot['localization_quality'] = quality.snapshot()
+            shared_status.update(snapshot)
             now = time.monotonic()
             if now >= next_system:
                 controller.trace_system()
@@ -476,6 +491,8 @@ def main():
         except Exception as error:
             print(f'[station_web] conveyor shutdown failed: {error}', flush=True)
         controller.docking.close()
+        if quality is not None:
+            quality.stop()
         if visual_feed is not None:
             visual_feed.stop()
         shared_status.update(controller.status_snapshot())

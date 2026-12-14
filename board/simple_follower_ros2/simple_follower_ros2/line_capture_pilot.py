@@ -103,6 +103,10 @@ FAIL_DEPARTURE_LOCALIZATION = 'DEPARTURE_LOCALIZATION_SHIFT'
 DEPARTURE_STATIC_UPDATES = 4
 DEPARTURE_SETTLE_TIMEOUT_S = 8.0
 PAIRED_POSE_WAIT_S = 0.6
+DRIVE_PAIR_LIMIT_S = 0.050
+# One 10 Hz TF period plus a control tick. Skewed pairs can only command zero.
+DRIVE_PAIR_WAIT_S = 0.150
+DRIVE_PAIR_SINGLE_LAG_S = 0.075
 DEPARTURE_MAX_REFINEMENTS = 1
 RECOVERY_TRACK_LIMIT = .015
 CAPTURE_RECOVERY_ENTRIES = 2
@@ -462,6 +466,8 @@ class LineCapturePilot:
         self._recapture_started = None
         self._recapture_seconds = 0.0
         self._drive_pair = None
+        self._drive_wait = None
+        self._drive_wait_used = False
         self._drive_correction = {}
         self._turn_response = {}
         self._stamps = {'pose': None, 'odom': None}
@@ -698,6 +704,8 @@ class LineCapturePilot:
         feedback = self._feedback.update(now, stamp, motion)
         if feedback.get('reason'):
             return self._fail(feedback['reason'], feedback.get('detail', '暂停反馈失效'))
+        if self._drive_wait is not None:
+            return self._fail(FAIL_FEEDBACK_STALE, '沿线同步等待被障碍暂停中断')
         self._motion = motion
         if self._blocked_since is None:
             self._blocked_since = now
@@ -828,6 +836,8 @@ class LineCapturePilot:
         self._recapture_started = None
         self._recapture_seconds = 0.0
         self._drive_pair = None
+        self._drive_wait = None
+        self._drive_wait_used = False
         self._drive_correction = {}
         self._turn_response = {}
         self._correction_entries = 0
@@ -1325,7 +1335,7 @@ class LineCapturePilot:
         target = self.points[self.index]
         node_id = getattr(target, 'node_id', '?')
         errors = self._measure(target)
-        paired_problem = self._observe_drive_pair(pose, now, stamp)
+        paired_problem = self._observe_drive_pair(pose, now, stamp, errors)
         if paired_problem:
             return paired_problem
         if abs(errors['e_cross']) > self.guidance.corridor_m:
@@ -1399,7 +1409,15 @@ class LineCapturePilot:
             phase=('APPROACH_CAPTURE' if self.phase == PHASE_APPROACH
                    and not self.smooth else 'TRACK_LINE'),
             axis_only=self._approach_axis)
-        return self._apply_line_command(command, now, errors, target, pose)
+        output = self._apply_line_command(command, now, errors, target, pose)
+        if self._drive_wait is not None and not output.reason:
+            elapsed = now - self._drive_wait['started']
+            self._drive_correction['wait_s'] = elapsed
+            self._drive_wait = None
+            # The reset limiter makes this first, fully checked cycle zero.
+            return replace(output, event='drive_pair_recovered',
+                           message=f'沿线 TF 与里程计已重新同步，等待 {elapsed*1000:.0f} ms')
+        return output
 
     def _capture_axis_step(self, now, errors, checks):
         # A small heading residual may continue converging to the edge axis
@@ -1417,7 +1435,50 @@ class LineCapturePilot:
         return self._apply_line_command(command, now, errors,
                                         self.points[self.index], None)
 
-    def _observe_drive_pair(self, pose, now, stamp):
+    def _drive_pair_timing(self, now, stamp, errors, skew, age):
+        """One bounded zero-output hold per segment, outside the approach."""
+        wait = self._drive_wait
+        old = self._drive_pair
+        sample = self._local_pose
+        source = sample['source_stamp']
+        detail = f'控制 TF 与里程计时间差 {skew:+.3f}s'
+        speed, bound = self._brake_state(errors)
+        entry = approach_entry_distance(self.guidance, TRACK_LINEAR_ACCEL)
+        reserve = max(entry, self.guidance.r_pre_m + bound) + speed * DRIVE_PAIR_WAIT_S
+        clear = (self.phase == PHASE_TRACK and errors['r'] > reserve
+                 and abs(errors['e_cross']) <= self.guidance.corridor_m)
+        if wait is not None:
+            elapsed = now - wait['started']
+            self._drive_correction['wait_s'] = elapsed
+            if not 0 <= elapsed < DRIVE_PAIR_WAIT_S:
+                detail = f'等待新配对超时（{elapsed*1000:.0f} ms）'
+            elif not clear:
+                detail = '等待新配对期间已离开沿线安全余量范围'
+            elif (stamp == wait['pose_stamp'] and source >= wait['odom_stamp']
+                  and skew <= DRIVE_PAIR_LIMIT_S):
+                # The matching odom may arrive first. Still require TF progress.
+                self._drive_correction['status'] = 'waiting_for_pair'
+                return self._output()
+            elif (stamp > wait['pose_stamp'] and abs(skew) <= DRIVE_PAIR_LIMIT_S
+                  and wait['odom_stamp'] < source <= self._motion.source_stamp
+                  and sample['received_mono'] > wait['started']):
+                return None
+            elif abs(skew) <= DRIVE_PAIR_LIMIT_S:
+                detail = '等待期间未取得时间戳推进的新配对'
+        elif (clear and self._require_local_pose and old and not self._drive_wait_used
+              and -DRIVE_PAIR_SINGLE_LAG_S <= skew < -DRIVE_PAIR_LIMIT_S
+              and age <= DRIVE_PAIR_LIMIT_S and source == self._motion.source_stamp
+              and source > old['wheel_stamp'] and stamp > old['pose_stamp']):
+            self._drive_wait_used = True
+            self._drive_wait = {'started': now, 'pose_stamp': stamp,
+                                'odom_stamp': source, 'speed': speed}
+            self._drive_correction['status'] = 'waiting_for_pair'
+            self._limiter.reset()
+            return self._output(event='drive_pair_wait',
+                                message=f'{detail}，沿线保持零速等待新配对')
+        return self._fail(FAIL_FEEDBACK_STALE, f'沿线运行反馈失效：{detail}')
+
+    def _observe_drive_pair(self, pose, now, stamp, errors):
         """Same-time map minus local-odom change; never mix in latest odom."""
         sample = self._local_pose or {}
         if not self._require_local_pose and not sample:
@@ -1427,26 +1488,29 @@ class LineCapturePilot:
         frame = (sample.get('frame_id'), sample.get('child_frame_id'))
         age = now - vals[4] if _finite(now, vals[4]) else None
         skew = vals[3] - stamp if _finite(vals[3], stamp) else None
-        if (not sample.get('valid') or not _finite(*vals, stamp)
-                or frame[0] not in ('odom', 'odom_combined') or frame[1] != 'base_footprint'
-                or abs(skew) > .05
-                or not 0 <= age <= self.stop.source_stale_s):
-            if sample.get('valid') and age is not None and age > self.stop.source_stale_s:
-                detail = f'控制 TF 对应的里程计样本已 {age:.3f}s 未更新'
-            elif skew is not None and abs(skew) > .05:
-                detail = f'控制 TF 与里程计时间差 {skew:+.3f}s'
-            else:
-                detail = '缺少有效的同期局部里程计或坐标系不符'
+        old = self._drive_pair
+        valid = (sample.get('valid') and _finite(*vals, stamp)
+                 and frame[0] in ('odom', 'odom_combined') and frame[1] == 'base_footprint'
+                 and 0 <= age <= self.stop.source_stale_s)
+        check_timing = self._drive_wait is not None or (valid and abs(skew) > DRIVE_PAIR_LIMIT_S)
+        if not valid or check_timing:
             self._drive_correction = {
                 'status': 'invalid_pair', 'pose_stamp': stamp,
                 'odom_stamp': vals[3], 'paired_age_s': age, 'stamp_delta_s': skew,
                 'pair_reason': sample.get('reason'),
             }
+        if not valid:
+            detail = '缺少有效的同期局部里程计或坐标系不符'
+            if sample.get('valid') and age is not None and age > self.stop.source_stale_s:
+                detail = f'控制 TF 对应的里程计样本已 {age:.3f}s 未更新'
             return self._fail(FAIL_FEEDBACK_STALE, f'沿线运行反馈失效：{detail}')
-        local = self._control_pose(_Pose(*vals[:3]))
-        old = self._drive_pair
         if old and (frame != old['frame'] or vals[3] < old['stamp']):
             return self._fail(FAIL_FEEDBACK_STALE, '沿线运行局部里程计坐标系变化或时间戳回退')
+        if check_timing:
+            result = self._drive_pair_timing(now, stamp, errors, skew, age)
+            if result is not None:
+                return result
+        local = self._control_pose(_Pose(*vals[:3]))
         if old:
             angle = old['map'][2]-old['local'][2]
             dx, dy = local.x-old['local'][0], local.y-old['local'][1]
@@ -1457,7 +1521,10 @@ class LineCapturePilot:
                 'cross_m': -math.sin(self._theta)*shift[0]+math.cos(self._theta)*shift[1],
                 'yaw_rad': wrap_angle(pose.yaw-old['map'][2]-local.yaw+old['local'][2]),
                 'pose_stamp': stamp, 'odom_stamp': vals[3]}
-        self._drive_pair = {'frame': frame, 'stamp': vals[3],
+            if self._drive_wait is not None and not self._correction_within_recheck_bounds():
+                return self._fail(FAIL_FEEDBACK_STALE, '沿线重新同步时地图与局部里程计位姿变化不一致')
+        self._drive_pair = {'frame': frame, 'stamp': vals[3], 'pose_stamp': stamp,
+                            'wheel_stamp': self._motion.source_stamp,
                             'map': (pose.x, pose.y, pose.yaw),
                             'local': (local.x, local.y, local.yaw)}
         return None
@@ -1532,6 +1599,12 @@ class LineCapturePilot:
         self._recapture_started = None
         return self._latch_terminal(now, checks)
 
+    def _correction_within_recheck_bounds(self):
+        correction = self._drive_correction
+        return (abs(correction['cross_m']) <= RECOVERY_TRACK_LIMIT
+                and correction['translation_m'] <= self.guidance.terminal_cross_m
+                and abs(correction['yaw_rad']) <= self.guidance.capture_psi_rad)
+
     def _paired_shift_explains_error(self, path_error, stamp):
         correction = self._drive_correction
         if correction.get('status') != 'paired' or correction.get('pose_stamp') != stamp:
@@ -1558,9 +1631,7 @@ class LineCapturePilot:
                 correction = self._drive_correction
                 if correction.get('status') != 'paired' or correction.get('pose_stamp') != stamp:
                     return self._fail(FAIL_FEEDBACK_STALE, '停车重评缺少同期配对定位')
-                if (abs(correction['cross_m']) > RECOVERY_TRACK_LIMIT
-                        or correction['translation_m'] > p.terminal_cross_m
-                        or abs(correction['yaw_rad']) > p.capture_psi_rad):
+                if not self._correction_within_recheck_bounds():
                     return self._recapture_fail(errors, checks, '停车重评期间定位再次跳变')
                 if errors['r'] <= p.r_pre_m+brake_bound(v_eff, p)+.06:
                     return self._recapture_fail(errors, checks, '停车重评制动余量不足')
@@ -1704,6 +1775,8 @@ class LineCapturePilot:
             measured = max(0.0, abs(float(motion.vx)))
         commanded = max(0.0, float(self._last_cmd[0]),
                         float(self._limiter.linear))
+        if self._drive_wait is not None:
+            commanded = max(commanded, self._drive_wait['speed'])
         v_eff = max(measured, commanded)
         return v_eff, brake_bound(v_eff, self.guidance)
 

@@ -938,6 +938,7 @@ class SiteStore:
         route = mission.get('route') or {}
         node_stops = []
         departures = []
+        dock_pose_checks = []
         corrections = 0
         for event in events:
             payload = event['payload'] or {}
@@ -966,6 +967,10 @@ class SiteStore:
                     'node_id': payload.get('node_id'),
                     'theta': payload.get('theta'),
                 })
+            elif event['kind'] == 'dock_pose_check':
+                dock_pose_checks.append(payload)
+            elif event['kind'] == 'dock_return_pose_summary' and payload.get('dock_pose_check'):
+                dock_pose_checks.append(payload['dock_pose_check'])
             if payload.get('correction_entries'):
                 corrections = max(corrections,
                                   int(payload['correction_entries']))
@@ -998,6 +1003,7 @@ class SiteStore:
                     for event in events if 'performance_monitor' in event['payload']), None),
                 'node_stops': node_stops,
                 'departures': departures,
+                'dock_pose_checks': dock_pose_checks,
                 'max_correction_entries': corrections,
             },
         }

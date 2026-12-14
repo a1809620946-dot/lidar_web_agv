@@ -21,7 +21,8 @@ ros_env python3 -c 'import attr, rclpy, tf2_ros, yaml, Hobot.GPIO'
 for pkg in robot_localization robot_state_publisher xacro nav2_bringup slam_toolbox; do ros_env ros2 pkg prefix "$pkg"; done
 if [[ "$mode" == verify ]]; then
     systemctl is-active --quiet station-web
-    systemctl is-active --quiet s100-return-observer
+    # The observer remains enabled, but its unit is inactive when monitoring is off.
+    systemctl is-enabled --quiet s100-return-observer
     for device in /dev/wheeltec_controller /dev/wheeltec_lidar; do test -c "$device" || fail "Missing $device"; done
     python3 -B verify-live.py
     exit
@@ -37,7 +38,9 @@ ros_env bash -ec '
 ' bash "$work"
 for policy in "$work"/etc/sudoers.d/*; do visudo -cf "$policy"; done
 [[ "$mode" == install ]] || exit 0
-marker=/var/lib/s100-board102/installing-59c80e34956cbe5d
+release=$(python3 -c 'import json; print(json.load(open("baseline.json"))["implementation_id"])')
+[[ $release =~ ^impl-[0-9a-f]{16}$ ]] || fail "Invalid implementation identity."
+marker=/var/lib/s100-board102/installing-${release#impl-}
 if [[ ! -f $marker ]]; then
     [[ ! -e /home/wheeltec/s100_data/state.db && ! -e /etc/s100/project-overlay.bash ]] || fail "Target already contains an S100 site or release. Use a clean vendor image."
 fi
@@ -72,5 +75,5 @@ udevadm control --reload-rules
 python3 -B verify-image.py /
 systemctl disable s100-base s100-lidar s100-camera s100-camera-stream s100-aruco s100-nav2 s100-localization s100-slam
 systemctl enable s100-return-observer station-web
-mv "$marker" /var/lib/s100-board102/installed-59c80e34956cbe5d
+mv "$marker" "/var/lib/s100-board102/installed-${release#impl-}"
 echo "Installed. Reboot the stationary new board, then run sudo bash install.sh verify."

@@ -169,9 +169,9 @@
             <label>类型
               <select id="wbNodeKind"><option value="normal">普通节点</option><option value="dock">码头</option></select>
             </label>
-            <label>X<input id="wbNodeX" type="number" step="0.01" required></label>
-            <label>Y<input id="wbNodeY" type="number" step="0.01" required></label>
-            <label>终点朝向 yaw<input id="wbNodeYaw" type="number" step="0.01"></label>
+            <label>X<input id="wbNodeX" type="number" step="any" required></label>
+            <label>Y<input id="wbNodeY" type="number" step="any" required></label>
+            <label>终点朝向 yaw<input id="wbNodeYaw" type="number" step="any"></label>
             <div id="wbDockFields" class="dock-fields" hidden>
               <label>站台 PLC IP
                 <input id="wbDockPlcIp" type="text" autocomplete="off"
@@ -181,43 +181,23 @@
                 <button class="compact-button" id="wbDockPlcBind" type="button">保存 PLC 绑定</button>
               </div>
               <p id="wbDockPlcStatus" class="hint"></p>
-              <label>绑定时使用的正式精停策略
-                <select id="wbDockForwardStrategy">
-                  <option value="legacy_lateral_servo_20261112">原精停</option>
-                  <option value="line_v2">精停 V2 · 直线进站</option>
-                </select>
-              </label>
+              <p class="hint">停靠策略 · 精停 V2 直线进站</p>
               <p id="wbDockBinding" class="hint">尚未绑定精停配置</p>
               <p id="wbDockReadiness" class="hint dock-readiness">交接朝向与返航准备尚未核对</p>
               <div class="button-row">
                 <button class="compact-button" id="wbDockBind" type="button">绑定当前已保存精停配置</button>
               </div>
-              <label>交接朝向 yaw<input id="wbDockHandover" type="number" step="0.001" placeholder="未示教"></label>
+              <label>交接朝向 yaw<input id="wbDockHandover" type="number" step="any" placeholder="未示教"></label>
               <div class="button-row">
                 <button class="compact-button" id="wbDockTeachYaw" type="button">以当前位姿记录</button>
               </div>
               <label>等标签窗口 s<input id="wbDockWait" type="number" step="0.5" min="1" max="120"></label>
-              <label>返航方式
-                <select id="wbDockReturnMode">
-                  <option value="reverse_only">旧模式：沿入港轨迹倒车（要求后方雷达）</option>
-                  <option value="visual_reverse_experiment">视觉倒退实验（前方标签，后方不探测）</option>
-                </select>
-              </label>
-              <p id="wbDockReturnModeHint" class="hint"></p>
-              <p class="hint">下列为边界参考值，不是实测结论。</p>
-              <label>倒车速度 m/s<input id="wbDockReturnSpeed" type="number" step="0.005" min="0.005" max="0.1"></label>
-              <label>接近终点速度 m/s<input id="wbDockReturnNearSpeed" type="number" step="0.001" min="0.002" max="0.05"><small>本车建议 0.020；过低可能只发指令而车不动。</small></label>
+              <p class="hint">沿交接轴线直线倒车，使用后方雷达保护。倒车速度取自绑定的 V2 精停参数。</p>
               <label>最高角速度 rad/s<input id="wbDockReturnAngular" type="number" step="0.01" min="0.02" max="0.3"></label>
               <label>最大倒车距离 m<input id="wbDockReturnDistance" type="number" step="0.05" min="0.05" max="10"></label>
               <label>到位容差 m<input id="wbDockReturnTolerance" type="number" step="0.01" min="0.01" max="0.3"></label>
               <label>返航超时 s<input id="wbDockReturnTimeout" type="number" step="1" min="5" max="600"></label>
               <label>轨迹横向偏差上限 m<input id="wbDockReturnLateral" type="number" step="0.01" min="0.02" max="0.5"></label>
-              <label>视觉车体纵向容差 m<input id="wbDockReturnVisualDistance" type="number" step="0.005" min="0.005" max="0.15"></label>
-              <label>视觉车体横向容差 m<input id="wbDockReturnVisualLateral" type="number" step="0.005" min="0.005" max="0.15"></label>
-              <label>视觉角度容差 °<input id="wbDockReturnVisualYaw" type="number" step="0.5" min="0.5" max="20"></label>
-              <label>退出转向朝向 yaw（空=不转）<input id="wbDockReturnTurnYaw" type="number" step="0.001" min="-3.1416" max="3.1416" placeholder="不额外转向"></label>
-              <label>转向角速度 rad/s<input id="wbDockReturnTurnRate" type="number" step="0.01" min="0.02" max="0.3"></label>
-              <label>转向超时 s<input id="wbDockReturnTurnTimeout" type="number" step="1" min="5" max="300"></label>
             </div>
             <label class="checkbox-row"><input id="wbNodeEnabled" type="checkbox" checked>启用</label>
             <div class="button-row">
@@ -269,6 +249,20 @@
           <button class="compact-button" id="wbImuCancel" type="button">取消校准</button>
           <button class="compact-button" id="wbResidualAllow" type="button">允许残差收敛</button>
           <button class="compact-button" id="wbResidualRevoke" type="button">撤销残差授权</button>
+        </div>
+        <div class="location-check" role="group" aria-label="定位健康检查">
+          <div class="button-row">
+            <strong>定位健康度</strong>
+            <span id="wbLocationGrade" role="status">待检查</span>
+            <span id="wbLocationBaseline" hidden></span>
+            <button class="compact-button" id="wbLocationCheck" type="button" disabled>重新检查</button>
+          </div>
+          <p id="wbLocationHint"></p>
+          <p id="wbLocationError" class="hint error" role="alert" hidden></p>
+          <details id="wbLocationDetails" hidden>
+            <summary>检查详情 <span id="wbLocationTime"></span></summary>
+            <dl id="wbLocationMetrics"></dl>
+          </details>
         </div>
       </div>
       <div class="workbench-card">
@@ -323,6 +317,16 @@
       <div class="workbench-card">
         <h3>任务历史</h3>
         <div id="wbMissionList" class="mission-list"></div>
+        <dialog id="wbDockCheckDialog" class="log-dialog" aria-label="停靠偏差">
+          <div class="log-dialog-header">
+            <div>
+              <strong>停靠偏差</strong>
+              <p id="wbDockCheckMission" class="hint"></p>
+            </div>
+            <form method="dialog"><button class="icon-button" aria-label="关闭">×</button></form>
+          </div>
+          <div id="wbDockCheckRows" role="status"></div>
+        </dialog>
       </div>
       <div class="workbench-card">
         <h3>初始定位（切图后必须）</h3>
@@ -346,7 +350,6 @@
             <form id="wbClockForm">
               <h3>校准板卡时间</h3>
               <p id="wbClockTarget"></p>
-              <label>板卡管理员密码 <input id="wbClockPassword" type="password" autocomplete="off" required maxlength="128"></label>
               <div class="button-row">
                 <button class="compact-button primary" type="submit">确认校时</button>
                 <button class="compact-button" id="wbClockCancel" type="button">取消</button>
@@ -572,7 +575,16 @@
   }
 
   window.addEventListener("s100:status-update", (event) => {
-    if (event.detail?.status) updateStatusHeader(event.detail.status);
+    const status = event.detail?.status;
+    if (!status) return;
+    updateStatusHeader(status);
+    updateLocationCheck(status.localization_quality, status.server_time);
+    // The status socket sends a heartbeat every second, even while parked.
+    clearTimeout(locationWatchdog);
+    locationWatchdog = setTimeout(() => {
+      updateLocationCheck(null);
+      el("wbLocationHint").textContent = "状态连接超时，等待重新连接。";
+    }, 4000);
   });
   window.addEventListener("s100:auth", (event) => {
     const role = event.detail?.role || "viewer";
@@ -3275,9 +3287,7 @@
     }
   });
 
-  // Plan 72 P1: reference values only.  They make a freshly bound dock
-  // executable; the reverse run itself stays bounded by the P2 controller and
-  // the recorded inbound trajectory.
+  // Preserve historical return settings when editing the V2 limits.
   const DOCK_RETURN_DEFAULTS = {
     mode: "reverse_only",
     scene: "lab_clear_corridor",
@@ -3320,21 +3330,14 @@
     if (!isDock) return;
     syncDockPlcFields(node);
     const binding = el("wbDockBinding");
-    el("wbDockForwardStrategy").value = dock?.forward_strategy || "legacy_lateral_servo_20261112";
     if (dock && dock.profile_id) {
-      const strategy = dock.forward_strategy === "line_v2" ? "精停 V2" : "原精停";
-      binding.textContent = `已绑定 ${dock.profile_id} rev${dock.profile_revision ?? "?"} · ${strategy}`;
+      binding.textContent = `已绑定 ${dock.profile_id} rev${dock.profile_revision ?? "?"}`;
       binding.classList.remove("error");
     } else {
       binding.textContent = "尚未绑定：绑定后才能预览 NAV_DOCK";
       binding.classList.add("error");
     }
     const values = { ...DOCK_RETURN_DEFAULTS, ...(dock?.return || {}) };
-    // Plan 79: the return mode is an explicit operator choice, never inferred.
-    // ``reverse_only`` keeps the plan-70/72 rear-gated behaviour; the
-    // experiment drives the retreat from the front camera and does NOT claim
-    // rear observation.
-    const experimental = values.mode === "visual_reverse_experiment";
     const trained = dock && dock.handover_yaw !== null
       && dock.handover_yaw !== undefined;
     const readiness = el("wbDockReadiness");
@@ -3342,39 +3345,16 @@
       `交接朝向：${trained
         ? `已示教 ${Number(dock.handover_yaw).toFixed(3)} rad`
         : "未示教（NAV_DOCK 预览会被拒绝）"}`
-      + ` · 返航：${experimental ? "视觉倒退实验" : "仅倒车（后方雷达）"}`
-      + `，${values.speed_m_s} m/s`
-      + `，上限 ${values.max_distance_m} m，容差 ${values.tolerance_m} m`
-      + `，超时 ${values.timeout_s} s`
-      + (experimental
-        ? ` · 视觉容差 ${values.visual_distance_tolerance_m} m / `
-          + `${values.visual_yaw_tolerance_deg}°`
-        : "")
-      + ` · 等标签 ${dock?.wait_timeout_s ?? 10} s`;
+      + ` · 直线倒车上限 ${values.max_distance_m} m，容差 ${values.tolerance_m} m`
+      + `，超时 ${values.timeout_s} s · 等标签 ${dock?.wait_timeout_s ?? 10} s`;
     readiness.classList.toggle("error", !(dock && dock.profile_id) || !trained);
-    el("wbDockReturnMode").value = values.mode;
-    el("wbDockReturnModeHint").textContent = experimental
-      ? "视觉倒退实验：精停后按前方标签退回交接区，随后可在交接区原地转向；"
-        + "后方不探测，退出通道须由现场保证空闲。"
-      : "旧模式：沿记录的入港轨迹倒车，入港前要求后方雷达覆盖。";
-    el("wbDockReturnModeHint").classList.toggle("error", experimental);
-    el("wbDockHandover").value = trained ? Number(dock.handover_yaw).toFixed(3) : "";
+    el("wbDockHandover").value = trained ? dock.handover_yaw : "";
     el("wbDockWait").value = dock?.wait_timeout_s ?? 10;
-    el("wbDockReturnSpeed").value = values.speed_m_s;
-    el("wbDockReturnNearSpeed").value = values.near_speed_m_s;
     el("wbDockReturnAngular").value = values.max_angular_rad_s;
     el("wbDockReturnDistance").value = values.max_distance_m;
     el("wbDockReturnTolerance").value = values.tolerance_m;
     el("wbDockReturnTimeout").value = values.timeout_s;
     el("wbDockReturnLateral").value = values.max_lateral_error_m;
-    el("wbDockReturnVisualDistance").value = values.visual_distance_tolerance_m;
-    el("wbDockReturnVisualLateral").value = values.visual_lateral_tolerance_m;
-    el("wbDockReturnVisualYaw").value = values.visual_yaw_tolerance_deg;
-    el("wbDockReturnTurnYaw").value = values.turn_yaw === null
-      || values.turn_yaw === undefined
-      ? "" : Number(values.turn_yaw).toFixed(3);
-    el("wbDockReturnTurnRate").value = values.turn_rate_rad_s;
-    el("wbDockReturnTurnTimeout").value = values.turn_timeout_s;
   }
 
   function readDockConfig(node) {
@@ -3383,25 +3363,17 @@
       const raw = el(id).value;
       return raw === "" ? fallback : Number(raw);
     };
-    const mode = el("wbDockReturnMode").value === "visual_reverse_experiment"
-      ? "visual_reverse_experiment" : "reverse_only";
-    const turnRaw = el("wbDockReturnTurnYaw").value;
     return {
       profile_id: existing.profile_id || null,
       profile_revision: existing.profile_revision || null,
       ...(existing.plc_ip ? { plc_ip: existing.plc_ip } : {}),
-      ...(existing.forward_strategy ? { forward_strategy: existing.forward_strategy } : {}),
+      forward_strategy: "line_v2",
       handover_yaw: el("wbDockHandover").value === ""
         ? null : Number(el("wbDockHandover").value),
       wait_timeout_s: numberOr("wbDockWait", 10),
       return: {
-        mode,
-        scene: "lab_clear_corridor",
-        rotation_policy: "lab_taught_clear_area",
-        speed_m_s: numberOr(
-          "wbDockReturnSpeed", DOCK_RETURN_DEFAULTS.speed_m_s),
-        near_speed_m_s: numberOr(
-          "wbDockReturnNearSpeed", DOCK_RETURN_DEFAULTS.near_speed_m_s),
+        ...DOCK_RETURN_DEFAULTS,
+        ...existing.return,
         max_angular_rad_s: numberOr(
           "wbDockReturnAngular", DOCK_RETURN_DEFAULTS.max_angular_rad_s),
         max_distance_m: numberOr(
@@ -3412,21 +3384,6 @@
           "wbDockReturnTimeout", DOCK_RETURN_DEFAULTS.timeout_s),
         max_lateral_error_m: numberOr(
           "wbDockReturnLateral", DOCK_RETURN_DEFAULTS.max_lateral_error_m),
-        visual_distance_tolerance_m: numberOr(
-          "wbDockReturnVisualDistance",
-          DOCK_RETURN_DEFAULTS.visual_distance_tolerance_m),
-        visual_lateral_tolerance_m: numberOr(
-          "wbDockReturnVisualLateral",
-          DOCK_RETURN_DEFAULTS.visual_lateral_tolerance_m),
-        visual_yaw_tolerance_deg: numberOr(
-          "wbDockReturnVisualYaw",
-          DOCK_RETURN_DEFAULTS.visual_yaw_tolerance_deg),
-        turn_yaw: mode !== "visual_reverse_experiment" || turnRaw === ""
-          ? null : Number(turnRaw),
-        turn_rate_rad_s: numberOr(
-          "wbDockReturnTurnRate", DOCK_RETURN_DEFAULTS.turn_rate_rad_s),
-        turn_timeout_s: numberOr(
-          "wbDockReturnTurnTimeout", DOCK_RETURN_DEFAULTS.turn_timeout_s),
       },
     };
   }
@@ -3500,17 +3457,6 @@
     syncDockFields(state.selected.node);
   });
 
-  el("wbDockReturnMode").addEventListener("change", () => {
-    const experimental =
-      el("wbDockReturnMode").value === "visual_reverse_experiment";
-    const hint = el("wbDockReturnModeHint");
-    hint.textContent = experimental
-      ? "视觉倒退实验：精停后按前方标签退回交接区，随后可在交接区原地转向；"
-        + "后方不探测，退出通道须由现场保证空闲。"
-      : "旧模式：沿记录的入港轨迹倒车，入港前要求后方雷达覆盖。";
-    hint.classList.toggle("error", experimental);
-  });
-
   el("wbDockTeachYaw").addEventListener("click", () => {
     const pose = bodyPose();
     if (!pose) {
@@ -3518,7 +3464,7 @@
         "没有可用的当前位姿：请先确认初始定位并等待激光/位姿新鲜", true);
       return;
     }
-    el("wbDockHandover").value = Number(pose.yaw).toFixed(3);
+    el("wbDockHandover").value = pose.yaw;
     setMessage(
       `已记录当前朝向 ${Number(pose.yaw).toFixed(3)} rad；应用并保存后生效`);
   });
@@ -3587,7 +3533,6 @@
       return;
     }
     const button = el("wbDockBind");
-    const strategy = el("wbDockForwardStrategy").value;
     button.disabled = true;
     try {
       // The browser only names the saved revision/hash it just read; the
@@ -3597,7 +3542,7 @@
         method: "POST",
         body: {
           node_id: node.id,
-          forward_strategy: strategy,
+          forward_strategy: "line_v2",
           expected_source_revision: dock.revision,
           expected_source_hash: dock.config_hash,
           base_graph_revision: state.graph.graph_revision,
@@ -4044,7 +3989,7 @@
           lines.push(`  精停配置: ${dock.profile.id} rev${dock.profile.revision}`
             + `（源 rev${dock.profile.source_revision}`
             + ` / ${dock.profile.source_hash}）`);
-          lines.push(`  精停策略 ${dock.forward_strategy === "line_v2" ? "V2 · 直线进站" : "原精停"}`);
+          lines.push(`  精停策略 ${dock.forward_strategy === "line_v2" ? "V2 · 直线进站" : "策略不匹配，请刷新"}`);
           lines.push(`  标签 ID/边长: ${dock.profile.marker_id}`
             + ` / ${dock.profile.marker_size} m`
             + ` · 目标 z=${dock.profile.target_z} m`);
@@ -4500,6 +4445,49 @@
     row.append(bar);
   }
 
+  async function showDockChecks(missionId) {
+    // Keep this response tied to the selected mission, even after a list refresh.
+    const body = document.createElement("div");
+    body.textContent = "正在读取停靠记录…";
+    el("wbDockCheckRows").replaceChildren(body);
+    el("wbDockCheckMission").textContent = missionId;
+    el("wbDockCheckDialog").showModal();
+    try {
+      const evidence = await api(`/api/v1/missions/${encodeURIComponent(missionId)}/evidence`);
+      const checks = evidence.summary?.dock_pose_checks;
+      if (!checks?.length) {
+        body.textContent = "该任务暂无停靠位姿记录。";
+        return;
+      }
+      const angle = (pose) => Number.isFinite(pose?.yaw_deg)
+        ? `${pose.yaw_deg > 0 ? "+" : ""}${pose.yaw_deg.toFixed(2)}°` : "—";
+      const distance = (pose) => Number.isFinite(pose?.distance_m)
+        ? `${(pose.distance_m * 100).toFixed(2)} cm` : "—";
+      const pair = (stage, format) => stage ? `${format(stage.map)} / ${format(stage.odom)}` : "—";
+      body.textContent = "各项依次为地图 / 里程计。往返偏差以进站前的交接位姿为基准。";
+      for (const check of checks) {
+        const row = document.createElement("p");
+        const node = document.createElement("strong");
+        node.textContent = check.node_id || "码头";
+        row.append(node);
+        for (const field of [
+          `进站转角 ${pair(check.approach, angle)}`,
+          `装卸转角 ${pair(check.transfer, angle)}`,
+          `倒车转角 ${pair(check.reverse, angle)}`,
+          `往返角差 ${pair(check.round_trip, angle)}`,
+          `往返位置偏差 ${pair(check.round_trip, distance)}`,
+        ]) {
+          const value = document.createElement("span");
+          value.textContent = field;
+          row.append(value);
+        }
+        body.append(row);
+      }
+    } catch (error) {
+      body.textContent = `停靠记录读取失败：${error.message}`;
+    }
+  }
+
   async function refreshMissions() {
     try {
       const payload = await api("/api/v1/missions?limit=20");
@@ -4587,6 +4575,14 @@
           }
         });
         row.append(cancel);
+        if (mission.kind === "NAV_DOCK") {
+          const checks = document.createElement("button");
+          checks.className = "compact-button";
+          checks.type = "button";
+          checks.textContent = "查看停靠偏差";
+          checks.addEventListener("click", () => showDockChecks(mission.id));
+          row.append(checks);
+        }
         // Plan 50: per-mission evidence export from the original task page.
         const exportButton = document.createElement("button");
         exportButton.className = "compact-button";
@@ -4660,7 +4656,7 @@
 
   let clockSyncAvailable = false;
   let clockSyncBusy = false;
-  let clockHttpsPort = null;
+  let clockSource = "";
   let clockEntryPending = location.protocol === "https:"
     && new URLSearchParams(location.search).get("view") === "clock";
   const initialTab = clockEntryPending ? "diagnostics" : "mapping";
@@ -4696,9 +4692,8 @@
       const load = resources.load || {};
       const mode = diagnostics.mode || {};
       const profiles = diagnostics.profiles?.profiles || [];
-      clockHttpsPort = diagnostics.clock_sync?.https_port;
-      clockSyncAvailable = diagnostics.clock_sync?.available === true
-        && (location.protocol === "https:" || Number.isInteger(clockHttpsPort));
+      clockSource = diagnostics.clock_sync?.source_pc || "";
+      clockSyncAvailable = diagnostics.clock_sync?.available === true && !!clockSource;
       if (!clockSyncAvailable) el("wbClockSyncStatus").textContent = "板端校时组件尚未就绪。";
       updateClockSyncButton();
       const lines = [
@@ -4890,33 +4885,15 @@
   window.addEventListener("s100:auth", updateClockSyncButton);
   el("wbSyncClock").addEventListener("click", () => {
     if (el("wbSyncClock").disabled) return;
-    if (location.protocol !== "https:") {
-      const securePage = new URL(location.href);
-      securePage.protocol = "https:";
-      securePage.port = String(clockHttpsPort);
-      securePage.searchParams.set("view", "clock");
-      securePage.hash = "map";
-      const link = document.createElement("a");
-      link.href = securePage.href;
-      link.textContent = "打开 HTTPS 校时页";
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      el("wbClockSyncStatus").replaceChildren(link);
-      window.open(securePage.href, "_blank", "noopener,noreferrer");
-      return;
-    }
     const dialog = el("wbClockDialog");
     if (dialog.open) return;
-    el("wbClockPassword").value = "";
-    el("wbClockTarget").textContent = `以电脑当前时间校时并写入 RTC。电脑时间 ${formatClock(Date.now() / 1000)}`;
+    el("wbClockTarget").textContent = `使用站控电脑 ${clockSource} 的当前时间校准板卡并写入 RTC？`;
     dialog.showModal();
   });
   el("wbClockCancel").addEventListener("click", () => el("wbClockDialog").close());
-  el("wbClockDialog").addEventListener("close", () => { el("wbClockPassword").value = ""; });
   el("wbClockForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (clockSyncBusy) return;
-    const password = el("wbClockPassword").value;
     el("wbClockDialog").close();
     const feedback = el("wbClockSyncStatus");
     clockSyncBusy = true;
@@ -4924,7 +4901,7 @@
     feedback.textContent = "正在校时…";
     try {
       const result = await api("/api/v1/clock/sync", {
-        method: "POST", body: { epoch: Math.floor(Date.now() / 1000), password },
+        method: "POST", body: {},
       });
       feedback.textContent = `已校时并写入 RTC：${formatClock(result.server_time)}`;
     } catch (error) {
@@ -4953,6 +4930,126 @@
     if (state.tab === "diagnostics") refreshDiagnostics();
   }
 
+  let locationWatchdog;
+  let locationRequest;
+
+  function renderLocationMetrics(metrics, level, fitScore) {
+    const format = (value, unit, factor = 1, digits = 1) =>
+      Number.isFinite(value) ? `${(value * factor).toFixed(digits)}${unit}` : "—";
+    const cm = (value) => format(value, " cm", 100);
+    const deg = (value) => format(value, "°");
+    let features = metrics.sufficient == null ? "—" : (metrics.sufficient ? "充分" : "不足");
+    if (metrics.ambiguous) features = "匹配多解";
+    const rows = [
+      ["激光地图匹配率", format(metrics.match_ratio, "%", 100)],
+      ["匹配残差中位数", cm(metrics.residual_m)],
+      ["定位特征", features],
+      ["扫描帧数", format(metrics.samples, " 帧", 1, 0)],
+      ["静止位置 / 角度波动", `${cm(metrics.jitter_m)} / ${deg(metrics.jitter_deg)}`],
+      ["AMCL 位置 / 角度标准差", `${cm(metrics.sigma_m)} / ${deg(metrics.sigma_deg)}`],
+      ["AMCL 数据年龄（静止可暂停）", format(metrics.amcl_age_s, " s")],
+      ["采样时 TF 最大年龄", format(metrics.tf_age_ms, " ms", 1, 0)],
+      ["试算平移 X / Y", `${cm(metrics.best_dx_m)} / ${cm(metrics.best_dy_m)}`],
+      ["试算转角", deg(metrics.best_yaw_deg)],
+      ["试算拟合增益", format(metrics.gain, "", 1, 3)],
+    ];
+    if (Number.isFinite(fitScore)) rows.push(["点云贴合分", `${fitScore} 分`]);
+    if (Number.isFinite(metrics.amcl_updates)) {
+      rows.push(["AMCL 更新帧数", `${metrics.amcl_updates} 帧`]);
+    }
+    el("wbLocationMetrics").replaceChildren(...rows.map(([label, value]) => {
+      const row = document.createElement("div");
+      const term = document.createElement("dt");
+      const result = document.createElement("dd");
+      term.textContent = label;
+      result.textContent = value;
+      row.append(term, result);
+      return row;
+    }));
+  }
+
+  function updateLocationCheck(quality, serverTime) {
+    const grade = el("wbLocationGrade");
+    const button = el("wbLocationCheck");
+    const details = el("wbLocationDetails");
+    const labels = { good: "良好", fair: "一般", poor: "异常" };
+    const hasTime = Number.isFinite(quality?.checked_at);
+    const stale = hasTime && (quality.age_s > 15 || serverTime - quality.checked_at > 15);
+    const scored = hasTime && !stale && labels[quality.level] && Number.isFinite(quality.score);
+    const converging = quality?.level === "converging";
+    const ambiguous = quality?.level === "unknown" && quality.metrics?.ambiguous;
+    // Older stations sent only the laser fit in score for ambiguous matches.
+    let fitScore = quality?.metrics?.fit_score;
+    if (ambiguous && !Number.isFinite(fitScore)) fitScore = quality.score;
+    if (!hasTime || !(scored || converging || ambiguous)) fitScore = null;
+    // A previous result can still be in flight when the manual request returns 202.
+    if (locationRequest && (!quality || quality.level === "checking" ||
+        quality.checked_at !== locationRequest.previous || performance.now() > locationRequest.until)) {
+      locationRequest = null;
+    }
+    const checking = Boolean(locationRequest) || quality?.level === "checking";
+    let level = "unknown";
+    let text = hasTime ? "证据不足" : "待检查";
+    if (checking) {
+      level = "checking";
+      text = "检查中…";
+    } else if (stale) {
+      text = "已过期";
+    } else if (converging || ambiguous) {
+      level = quality.level;
+      text = converging ? "待收敛" : "位姿多解";
+      if (Number.isFinite(fitScore)) text += ` · 贴合参考 ${fitScore} 分`;
+    } else if (scored) {
+      level = quality.level;
+      text = `${labels[level]} · 贴合 ${quality.score} 分`;
+    }
+    grade.closest(".location-check").dataset.level = level;
+    if (grade.textContent !== text) grade.textContent = text;
+    const baseline = quality?.baseline_score;
+    const delta = quality?.delta;
+    const comparison = el("wbLocationBaseline");
+    comparison.hidden = checking || !scored || !Number.isFinite(baseline) || !Number.isFinite(delta);
+    if (comparison.hidden) {
+      comparison.textContent = "";
+    } else {
+      const change = delta === 0 ? "持平" : `${delta < 0 ? "下降" : "上升"} ${Math.abs(delta)} 分`;
+      comparison.textContent = `同位基准 ${baseline} 分，${change}`;
+    }
+    let hint = quality?.reason || "";
+    if (stale) hint = "请在车辆停稳后重新检查。";
+    if (locationRequest) hint = "正在请求定位检查…";
+    el("wbLocationHint").textContent = hint;
+    const operator = ["admin", "operator"].includes(window.S100_AUTH?.role);
+    button.disabled = !operator || !quality || checking;
+    button.title = operator ? "车辆停稳后检查定位" : "需要操作员或管理员权限";
+    details.hidden = checking || !hasTime || stale || !quality.metrics || !Object.keys(quality.metrics).length;
+    if (!details.hidden && details.dataset.time !== String(quality.checked_at)) {
+      el("wbLocationError").hidden = true;
+      details.dataset.time = String(quality.checked_at);
+      el("wbLocationTime").textContent = formatClock(quality.checked_at);
+      renderLocationMetrics(quality.metrics, level, fitScore);
+    }
+  }
+
+  el("wbLocationCheck").addEventListener("click", async () => {
+    const errorLine = el("wbLocationError");
+    errorLine.hidden = true;
+    const status = state.status;
+    locationRequest = {
+      previous: status.localization_quality?.checked_at,
+      until: performance.now() + 6000,
+    };
+    updateLocationCheck(status.localization_quality, status.server_time);
+    try {
+      await api("/api/v1/localization/check", { method: "POST", body: {} });
+    } catch (error) {
+      locationRequest = null;
+      updateLocationCheck(state.status.localization_quality, state.status.server_time);
+      errorLine.textContent = `无法重新检查：${error.message}`;
+      errorLine.hidden = false;
+    }
+  });
+
   async function refreshReadiness() {
     const badge = el("wbReadinessBadge");
     const list = el("wbReadinessBlockers");
@@ -4963,7 +5060,7 @@
         `/api/v1/motion/readiness?kind=${encodeURIComponent(kind)}`);
       badge.dataset.ready = payload.can_start ? "ready" : "blocked";
       badge.textContent = payload.can_start
-        ? `可以启动（${payload.motion_state || "IDLE"}）`
+        ? `运动条件已满足（${payload.motion_state || "IDLE"}）`
         : `暂不能启动：${payload.blockers.length} 项未满足`;
       list.replaceChildren();
       if (payload.localization && payload.localization.code

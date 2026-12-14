@@ -155,10 +155,16 @@ class DockConfig:
     handover_yaw: Optional[float] = None
     wait_timeout_s: float = DOCK_WAIT_TIMEOUT_S
     return_policy: DockReturn = field(default_factory=DockReturn)
-    forward_strategy: str = FORWARD_STRATEGY
+    forward_strategy: str = LINE_STRATEGY
     plc_ip: Optional[str] = None
 
     def __post_init__(self):
+        # Upgrade legacy graph nodes at the topology boundary. Previously
+        # frozen task snapshots use their own decoder and keep their hash.
+        if self.forward_strategy == FORWARD_STRATEGY:
+            object.__setattr__(self, 'forward_strategy', LINE_STRATEGY)
+        if self.forward_strategy != LINE_STRATEGY:
+            raise TopologyError('码头精停策略无效')
         if self.plc_ip is not None and not isinstance(self.plc_ip, str):
             raise TopologyError('站台 PLC IP 必须是有效的 IPv4 地址')
         value = self.plc_ip.strip() if isinstance(self.plc_ip, str) else self.plc_ip
@@ -172,10 +178,8 @@ class DockConfig:
         object.__setattr__(self, 'plc_ip', str(address))
 
     def to_dict(self):
-        strategy = ({'forward_strategy': self.forward_strategy}
-                    if self.forward_strategy != FORWARD_STRATEGY else {})
         return {
-            **strategy,
+            'forward_strategy': self.forward_strategy,
             **({'plc_ip': self.plc_ip} if self.plc_ip else {}),
             'profile_id': self.profile_id,
             'profile_revision': self.profile_revision,
@@ -251,7 +255,7 @@ def dock_config_from_dict(data):
         handover_yaw=handover,
         wait_timeout_s=wait,
         return_policy=dock_return_from_dict(data.get('return')),
-        forward_strategy=data.get('forward_strategy', FORWARD_STRATEGY),
+        forward_strategy=data.get('forward_strategy', LINE_STRATEGY),
         plc_ip=data.get('plc_ip'),
     )
 
@@ -439,8 +443,6 @@ def _validate_dock_config(node):
         raise TopologyError(f'普通节点 {node.id} 不能带码头配置')
     if dock.profile_id and dock.profile_revision is None:
         raise TopologyError(f'码头 {node.id} 绑定了 profile 但缺少 revision')
-    if dock.forward_strategy not in (FORWARD_STRATEGY, LINE_STRATEGY):
-        raise TopologyError(f'码头 {node.id} 的精停策略无效')
     if not _finite(dock.wait_timeout_s) or not (
             1.0 <= dock.wait_timeout_s <= 120.0):
         raise TopologyError(f'码头 {node.id} 等标签窗口必须在 1～120 s')

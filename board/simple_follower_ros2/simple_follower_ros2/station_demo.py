@@ -39,6 +39,7 @@ from simple_follower_ros2.imu_bias import BiasHealthMonitor
 from simple_follower_ros2.monitor_switch import monitor, DISABLED
 from simple_follower_ros2 import implementation_id as runtime_identity
 from simple_follower_ros2.docking_debug import LINE_STRATEGY
+from simple_follower_ros2 import dock_pose_evidence
 from simple_follower_ros2.dock_mission import (
     FAILURE_CODES as DOCK_FAILURE_CODES,
     HANDOVER_TOLERANCE_M,
@@ -539,6 +540,9 @@ class StationController(Node):
         self.last_amcl_mono = 0.0
         self.last_amcl_source_stamp = 0.0
         self.last_amcl_pose = None
+        self.last_amcl_message = None
+        self.initial_pose_stamp = 0.0
+        self.last_motion_at = 0.0
         self.initial_pose_sent_at = 0.0
         self.mission_id = None
         self.mission_kind = None
@@ -580,6 +584,8 @@ class StationController(Node):
         self.site_store = None
         self.pending_start = None
         self._stop = None
+        self._stop_fault = False
+        self._stop_rechecked_mission = None
         # Plan 63 A: monotonic time of the stop this controller last *confirmed*.
         # Any new stop, an unconfirmed stop and an emergency stop clear it; the
         # live motion owners (task, route, goal, docking run, teleop) are checked
@@ -915,6 +921,8 @@ class StationController(Node):
                 self.emergency_stop()
             elif action == 'reset_estop':
                 self.reset_emergency_stop()
+            elif action == 'recheck_stop':
+                self.recheck_stop()
             elif action == 'initial_pose':
                 self.set_initial_pose(value)
             elif action == 'save_map':
@@ -923,6 +931,9 @@ class StationController(Node):
                 self.reset_map_session()
 
     def start_nav(self, name):
+        if self._stop_fault:
+            self._warn('停车未确认，请先复核停车')
+            return False
         if name not in self.stations:
             self._warn(f'未知站点: {name}（可用: {"/".join(sorted(self.stations))}）')
             return False
@@ -1623,6 +1634,7 @@ class StationController(Node):
 
     def amcl_cb(self, message):
         self._count_callback('amcl')
+        self.last_amcl_message = message
         self.last_amcl_pose = None
         pose = getattr(getattr(message, 'pose', None), 'pose', None)
         if pose is not None and message.header.frame_id == 'map':
@@ -1654,6 +1666,11 @@ class StationController(Node):
         self._odom_vy = float(twist.linear.y)
         self._odom_wz = float(twist.angular.z)
         now_mono = time.monotonic()
+        if not self._odom_quiet():
+            self.last_motion_at = now_mono
+        if self._stop_fault and self._stop and self._stop['kind'] == 'fault_recheck':
+            if not self._odom_fresh(now_mono) or not self._odom_quiet():
+                self._stop['still_since'] = None
         if self.conveyor_outputs is not None:
             self.conveyor_guard.observe_odometry(
                 self._odom_vx, self._odom_vy, self._odom_wz, now_mono)
@@ -1823,7 +1840,7 @@ class StationController(Node):
         own the task; this method is the last line of defence.
         """
 
-        if self.estop_active:
+        if self.estop_active or self._stop_fault:
             self._publish_zero()
             return False
         if not all(math.isfinite(value) for value in (
@@ -2129,6 +2146,21 @@ class StationController(Node):
             trigger_code=trigger_code, mission_id=ident,
             phase=phase, root_cause=str(root_cause or '') or None)
 
+    def recheck_stop(self):
+        """Re-prove parking without restarting or rewriting the failed task."""
+        if (self.state != 'FAULT' or not self._stop_fault or self.estop_active
+                or self._stop or self.mission_id or self.pending_start or self.pilot
+                or self._plc_handoff or self._web_teleop_claimed()
+                or self._conveyor_manual_deadline is not None
+                or (self.conveyor_runner and self.conveyor_runner.active)
+                or (getattr(self, 'docking', None) and self.docking.run is not None)):
+            self._warn('当前状态不允许复核停车')
+            return
+        if not self._stop_manual_conveyor('复核停车') or not self._odom_fresh(time.monotonic()):
+            self._warn('复核停车需要传送带关闭且底盘里程计在线')
+            return
+        self.begin_stop('fault_recheck', None, 'IDLE', '停车复核通过，已恢复待命')
+
     def _tick_stop(self):
         stop = self._stop
         if stop is None:
@@ -2142,16 +2174,29 @@ class StationController(Node):
             and abs(self._odom_vx) <= STOP_LINEAR_LIMIT
             and abs(self._odom_vy) <= STOP_LINEAR_LIMIT
             and abs(self._odom_wz) <= STOP_ANGULAR_LIMIT)
+        if stop['kind'] == 'fault_recheck':
+            quiet = (quiet and now - stop['started'] <= STOP_TIMEOUT_SECONDS
+                     and self._odom_mono > stop['started']
+                     and (self.conveyor_outputs is None or self.conveyor_guard.permitted()))
         if quiet:
             if stop['still_since'] is None:
                 stop['still_since'] = now
-            if now - stop['still_since'] >= STOP_HOLD_SECONDS:
+            proof_time = self._odom_mono if stop['kind'] == 'fault_recheck' else now
+            if proof_time - stop['still_since'] >= STOP_HOLD_SECONDS:
                 self._stop_final_check(stop)
                 self._finish_stop(confirmed=True)
                 return
         else:
             stop['still_since'] = None
         if now - stop['started'] > STOP_TIMEOUT_SECONDS:
+            stop['feedback'] = {
+                'odom_age_s': round(now - self._odom_mono, 3) if self._odom_mono > 0 else None,
+                'odom_fresh': fresh,
+                'velocity': [round(v, 5) if math.isfinite(v) else None
+                             for v in (self._odom_vx, self._odom_vy, self._odom_wz)],
+                'quiet_s': (round(now - stop['still_since'], 3)
+                            if stop['still_since'] is not None else 0.0),
+            }
             self._finish_stop(confirmed=False)
 
     def _stop_final_check(self, stop):
@@ -2209,19 +2254,46 @@ class StationController(Node):
             self.state = 'ESTOP' if self.estop_active else 'IDLE'
             return
         summary = stop.get('return_pose_summary')
+        check = self._dock_check_at_stop(stop, confirmed)
         if summary and self.site_store:
             try:
                 self.site_store.add_event(
                     'info' if confirmed and not stop.get('reason_code') and not summary['step_code'] else 'warning',
                     'dock_return_pose_summary', operation_id=summary['mission_id'],
                     payload={**summary, 'stop_confirmed': confirmed,
+                             **({'dock_pose_check': check} if check else {}),
                              'stop_code': stop.get('reason_code') or None})
             except Exception as exc:
                 self._warn(f'返航位姿任务事件未写入: {exc}')
+        elif check and self.site_store:
+            # A partial leg can end before the first reverse tick.
+            try:
+                self.site_store.add_event(
+                    'warning' if check['stop_code'] else 'info',
+                    'dock_pose_check', operation_id=check['mission_id'], payload=check)
+            except Exception as exc:
+                self._warn(f'停靠位姿任务事件未写入: {exc}')
         kind = stop['kind']
+        if kind == 'fault_recheck':
+            if confirmed and not self.estop_active:
+                confirmed = self._stop_manual_conveyor('复核停车完成')
+            else:
+                confirmed = False
+            self._stop_fault = not confirmed
+            self.state = 'ESTOP' if self.estop_active else ('IDLE' if confirmed else 'FAULT')
+            if confirmed:
+                self._stop_rechecked_mission = (self._last_failure or {}).get('mission_id')
+                self.target_station = None
+                self._info(stop['message'])
+            else:
+                self._error('停车复核未通过，保持 FAULT')
+            self._trace_event('stop_recheck', confirmed=confirmed, feedback=stop.get('feedback'))
+            return
         mission_ident = (stop['ident'] if kind == 'mission'
                          else self.mission_id)
         if not confirmed:
+            self._stop_fault = True
+            self._stop_rechecked_mission = None
             if kind in ('mission', 'dock_mission') and mission_ident \
                     and self.site_store:
                 self._write_mission_state(
@@ -2232,9 +2304,11 @@ class StationController(Node):
                     or stop.get('phase'),
                     trigger_code=stop.get('trigger_code')
                     or stop.get('reason_code'),
-                    stop_confirmed=False)
+                    stop_confirmed=False, root_cause=stop.get('root_cause'))
             self._last_failure = {
-                'mission_id': stop.get('ident'),
+                'mission_id': mission_ident,
+                'root_cause': stop.get('root_cause') or '',
+                'feedback': stop.get('feedback'),
                 'reason_code': 'STOP_NOT_CONFIRMED',
                 'failure_phase': (stop.get('failure_phase')
                                   or stop.get('phase')),
@@ -2249,8 +2323,9 @@ class StationController(Node):
             self.park_confirmed_at = 0.0
             self._error('停车未确认：保持零速并进入 FAULT')
             self._trace_event(
-                'stop_timeout', mission_id=stop.get('ident'),
-                trigger_code=stop.get('trigger_code'),
+                'stop_timeout', mission_id=mission_ident,
+                trigger_code=self._last_failure['trigger_code'],
+                root_cause=stop.get('root_cause'), feedback=stop.get('feedback'),
                 reason_code='STOP_NOT_CONFIRMED',
                 activity_kind=kind)
             return
@@ -2401,6 +2476,8 @@ class StationController(Node):
         self.last_amcl_mono = 0.0
         self.initial_pose_sent_at = time.monotonic()
         self.initial_pose_pub.publish(message)
+        self.initial_pose_stamp = (message.header.stamp.sec
+                                   + message.header.stamp.nanosec / 1e9)
         self._info(
             f'已发布初始位姿 map ({x:.2f},{y:.2f},{yaw:.3f})，'
             f'等待新的 AMCL 位姿')
@@ -2518,6 +2595,9 @@ class StationController(Node):
         return False, ''
 
     def start_route(self, name):
+        if self._stop_fault:
+            self._warn('停车未确认，请先复核停车')
+            return False
         if self.estop_active:
             self._warn('急停锁定中，请先复位')
             return False
@@ -2554,6 +2634,8 @@ class StationController(Node):
 
     def start_mission(self, mission_id):
         self._dock_conveyor_task = {'schema': 's100.conveyor-task/1', 'steps': []}
+        if self._stop_fault:
+            return self._reject_mission(mission_id, '停车未确认，请先复核停车', 'STOP_NOT_CONFIRMED')
         if self.estop_active:
             return self._reject_mission(
                 mission_id, '急停锁定中，任务未启动', 'ESTOP')
@@ -3034,7 +3116,8 @@ class StationController(Node):
         switch = phase != previous_phase
         self._trace_phase = phase
         recovery_event = output.event in ('capture_recovery_ready', 'capture_recovery_discarded',
-                                          'capture_recovery_recheck')
+                                          'capture_recovery_recheck', 'drive_pair_wait',
+                                          'drive_pair_recovered')
         if not switch and not recovery_event and now_mono < getattr(self, '_trace_sample_at', 0.0):
             return
         self._trace_sample_at = now_mono + getattr(
@@ -3585,6 +3668,67 @@ class StationController(Node):
                 sample.update(valid=False, reason='fused_pose_stamp_mismatch')
         return sample
 
+    def _dock_pose_checkpoint(self, mission, stage, pose, odom, health=None,
+                              *, transfer=None, reason=None):
+        """Read the same pair as the controller, never request another TF."""
+        if mission is None:
+            return
+        try:
+            if health is not None and not health.healthy:
+                reason = health.code or 'localization_unavailable'
+            marker = ({'reason': 'waiting_for_marker'} if stage == 'handover'
+                      else dock_pose_evidence.marker_observation(
+                          self.docking, mission.context, time.monotonic()))
+            quality = dock_pose_evidence.recent_quality(
+                getattr(self, 'localization_quality', None), self.mission_id, pose)
+            point = dock_pose_evidence.checkpoint(
+                stage, pose, odom, self._pose_stamp, reason, marker, quality)
+            if transfer:
+                point['transfer'] = transfer
+            if not hasattr(mission, '_dock_checkpoints'):
+                mission._dock_checkpoints = {}
+            mission._dock_checkpoints[stage] = point
+            self._trace_event('dock_pose_checkpoint', mission_id=self.mission_id,
+                              node_id=mission.context.node_id, **point)
+        except Exception as exc:
+            self._warn(f'停靠位姿采样失败（{stage}）: {exc}')
+
+    def _dock_entry_observation(self, mission, pose):
+        # The detector starts only after freezing the handover. Keep the
+        # original pose pair and the later image's own timestamp.
+        try:
+            handover = mission._dock_checkpoints['handover']
+            marker = dock_pose_evidence.marker_observation(
+                self.docking, mission.context, time.monotonic())
+            marker['localization'] = dock_pose_evidence.recent_quality(
+                getattr(self, 'localization_quality', None), self.mission_id, pose)
+            handover['marker'] = marker
+            self._trace_event('dock_pose_entry_marker', mission_id=self.mission_id,
+                              node_id=mission.context.node_id,
+                              docking_run_id=mission.docking_run_id, marker=marker)
+        except Exception as exc:
+            self._warn(f'停靠入口标签采样失败: {exc}')
+
+    def _dock_check_at_stop(self, stop, confirmed):
+        # A touchdown is an internal stop. Only flush once at leg end, cancel,
+        # or failure, alongside the normal return timing summary.
+        if stop['kind'] not in ('mission', 'dock_mission'):
+            return None
+        if confirmed and stop['kind'] == 'dock_mission' and stop.get('keep_mission'):
+            return None
+        try:
+            mission = stop.get('dock_check_mission') or self.dock_mission
+            check = dock_pose_evidence.dock_check(mission)
+            if check:
+                stop_code = stop.get('reason_code') if confirmed else 'STOP_NOT_CONFIRMED'
+                check.update(stop_confirmed=confirmed, phase=stop.get('phase'),
+                             stop_code=stop_code or None)
+                self._trace_event('dock_pose_check', **check)
+            return check
+        except Exception as exc:
+            self._warn(f'停靠位姿对比失败: {exc}')
+            return None
+
     def _begin_dock_handover(self, station, stop_confirmed=True):
         """Coarse stop proven: capture the handover and start the dock phase."""
 
@@ -3859,6 +4003,7 @@ class StationController(Node):
         health, pose = self._localization_step()
         self._dock_pose = pose
         odom = self._dock_odom_pose()
+        self._dock_pose_checkpoint(mission, 'handover', pose, odom, health)
         if (not health.healthy or pose is None or not odom.get('valid')
                 or not self._odom_fresh(now)):
             self._fail_dock_mission(
@@ -3939,6 +4084,7 @@ class StationController(Node):
             started, evaluation = self.docking.start_for_mission(context)
             if started and self.docking.run is not None:
                 mission.begin_docking(self.docking.run.run_id, now)
+                self._dock_entry_observation(mission, pose)
                 self.state = 'DOCKING'
                 self._write_mission_phase('DOCKING', '视觉精停执行中')
                 self._info(
@@ -4106,6 +4252,7 @@ class StationController(Node):
             self._finish_plc_handoff(ident)
         elif action in ('forward', 'backward') and feedback['phase'] == 'WAIT_DIRECTION':
             feedback.update(direction=action, phase='STARTING')
+            self._plc_handoff['guard_wait_until'] = time.monotonic() + 2.0
             self._tick_external_transfer()
 
     def _tick_external_transfer(self):
@@ -4117,6 +4264,12 @@ class StationController(Node):
         try:
             blocked = self.conveyor_guard.blocked_reason()
             if blocked:
+                # Dock stop proof (0.5 s) can precede belt dwell (0.8 s).
+                # Only wait for dwell before energising, never during transfer.
+                if (feedback['phase'] == 'STARTING'
+                        and blocked == 'waiting for stationary dwell'
+                        and now < handoff['guard_wait_until']):
+                    return
                 raise RuntimeError(blocked)
             # Only the destination sensor participates in this single-direction transfer.
             from simple_follower_ros2.io_control_tui import FRONT_SENSOR, REAR_SENSOR
@@ -4143,7 +4296,8 @@ class StationController(Node):
                 handoff['deadline'] = now + 35.0
                 feedback['phase'] = 'RUNNING'
         except (OSError, ValueError, RuntimeError) as error:
-            self._fail_dock_mission('CONVEYOR_TASK_FAILED', str(error), phase='PLC_HANDOFF')
+            self._fail_dock_mission('CONVEYOR_TASK_FAILED', str(error),
+                                    phase='PLC_HANDOFF', root_cause=str(error))
 
     def _active_plc_handoff(self, mission_id):
         return bool(self._plc_handoff and self.state == 'CONVEYOR_TASK'
@@ -4437,12 +4591,19 @@ class StationController(Node):
                 if mission.context.forward_strategy == LINE_STRATEGY:
                     health, pose = self._localization_step()
                     odom = self._dock_odom_pose()
+                    self._dock_pose_checkpoint(
+                        mission, 'before_reverse', pose, odom, health, transfer='conveyor')
                     if not health.healthy or pose is None or not odom['valid']:
                         self._fail_dock_mission(
                             'RETURN_POSE_INVALID', '传送带任务完成后返航起点位姿不可用',
                             phase='CONVEYOR_TASK')
                         return
                     context = (mission, pose, odom)
+                else:
+                    # Legacy strategy forwards the old touchdown sample.
+                    self._dock_pose_checkpoint(
+                        mission, 'before_reverse', None, {}, transfer='conveyor',
+                        reason='no_new_pose_after_transfer')
                 self._resume_dock_after_conveyor(*context)
 
     def _resume_dock_after_conveyor(self, mission, pose, odom):
@@ -4493,6 +4654,8 @@ class StationController(Node):
         mission = self.dock_mission
         health, pose = self._localization_step()
         odom = self._dock_odom_pose()
+        self._dock_pose_checkpoint(mission, 'before_reverse', pose, odom, health,
+                                   transfer='plc')
         if mission is None or not health.healthy or pose is None or not odom.get('valid'):
             self._fail_dock_mission('RETURN_POSE_INVALID', 'PLC 交接后返航起点位姿不可用',
                                     phase='PLC_HANDOFF')
@@ -4521,6 +4684,7 @@ class StationController(Node):
         health, pose = self._localization_step()
         self._dock_pose = pose
         odom = self._dock_odom_pose()
+        self._dock_pose_checkpoint(mission, 'docked', pose, odom, health)
         if not health.healthy or pose is None or not odom.get('valid'):
             self._fail_dock_mission(
                 'RETURN_POSE_INVALID', '精停完成但返航起点位姿不可用，禁止倒车',
@@ -4577,6 +4741,8 @@ class StationController(Node):
             self._write_mission_phase('CONVEYOR_TASK', '精停完成，执行已应用传送带任务')
             self._info('精停完成，传送带任务运行中；任务完成后才会倒车')
             return
+        self._dock_pose_checkpoint(mission, 'before_reverse', pose, odom, health,
+                                   transfer='skipped')
         self._resume_dock_after_conveyor(mission, pose, odom)
 
     def _on_dock_run_failure(self, result):
@@ -4780,6 +4946,7 @@ class StationController(Node):
         health, pose = self._localization_step()
         self._dock_pose = pose
         odom = self._paired_odom_pose(self._pose_stamp)
+        self._dock_pose_checkpoint(mission, 'returned', pose, odom, health)
         sample = self.docking.retreat_sample() or {}
         observation = {
             'stamp': sample.get('stamp_str'),
@@ -5265,6 +5432,7 @@ class StationController(Node):
         health, pose = self._localization_step()
         self._dock_pose = pose
         odom = self._dock_odom_pose()
+        self._dock_pose_checkpoint(mission, 'returned', pose, odom, health)
         if (not health.healthy or pose is None or not odom.get('valid')
                 or not self._odom_fresh(now)):
             code = 'RETURN_POSE_INVALID'
@@ -5395,6 +5563,8 @@ class StationController(Node):
         self._all_conveyor_off()
         root_cause = str(root_cause or '')
         mission = self.dock_mission
+        if mission is not None and mission.phase == 'WAIT_MARKER':
+            self._dock_entry_observation(mission, self._dock_pose)
         if mission is not None and mission.failure is None:
             mission.fail(code, message, root_cause=root_cause or None)
         self._trace_event(
@@ -5423,6 +5593,8 @@ class StationController(Node):
             reason_code=code, phase=phase or 'DOCK_FAILED',
             failure_phase=phase or 'DOCK_MISSION', trigger_code=code,
             root_cause=root_cause)
+        if self._stop and self._stop.get('ident') == self.mission_id:
+            self._stop['dock_check_mission'] = mission
 
     def _all_conveyor_off(self):
         try:
@@ -5892,6 +6064,9 @@ class StationController(Node):
         mission is ignored instead of silently aborting the running one.
         """
 
+        if self._stop_fault:
+            self._publish_zero()
+            return False
         requested = str(mission_id) if mission_id else ''
         pending = self.pending_start
         if requested and pending is not None:
@@ -5995,10 +6170,10 @@ class StationController(Node):
             return
         self.goal_generations.invalidate()
         self.estop_active = False
-        self.state = 'IDLE'
+        self.state = 'FAULT' if self._stop_fault else 'IDLE'
         self.target_station = None
         self._publish_zero()
-        self._info('急停已复位，可以接收新任务')
+        self._info('急停已复位，请复核停车' if self._stop_fault else '急停已复位，可以接收新任务')
 
     def _reset_fine_tracking(self):
         if getattr(self, 'docking', None):
@@ -6257,6 +6432,7 @@ class StationController(Node):
             'base_age': (None if self._odom_mono <= 0.0
                          else round(now_mono - self._odom_mono, 4)),
             'failure': self._last_failure,
+            'stop_rechecked_mission': self._stop_rechecked_mission,
             'trace': self.trace_health(),
             'status_mono': now_mono,
             'cb_counts': dict(self._cb_counts),
@@ -6420,6 +6596,10 @@ class StationController(Node):
 
         if self.state == 'STOPPING':
             self._tick_stop()
+            return
+
+        if self._stop_fault:
+            self._publish_zero()
             return
 
         self._tick_conveyor()
