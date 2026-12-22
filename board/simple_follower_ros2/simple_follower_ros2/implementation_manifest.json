@@ -1,8 +1,8 @@
 {
   "schema": "s100.implementation/1",
-  "built_at": "2026-12-14T19:45:39+08:00",
-  "implementation_id": "impl-3931516284ae7a2d",
-  "source_digest": "3931516284ae7a2df0dcd1538dd1bd7477294a1c5a524e44121df9658de03d33",
+  "built_at": "2026-12-21T23:14:00+08:00",
+  "implementation_id": "impl-580aba6d3dd99e7e",
+  "source_digest": "580aba6d3dd99e7efcceccf8b857ce571f2695e7c9ebabc463a89c22c3390a8f",
   "files": [
     {
       "path": "__init__.py",
@@ -71,13 +71,13 @@
     },
     {
       "path": "dock_mission.py",
-      "sha256": "4d3e305a79cb44f9b7777a75008bc80fe384dff1c02f4ac5331d83b825bdcd86",
-      "bytes": 100232
+      "sha256": "8687117a4176a2985246d930f2399a169482dced424cedb4f5423877b1fad0a1",
+      "bytes": 105333
     },
     {
       "path": "dock_pose_evidence.py",
-      "sha256": "97ff4031c460f97d02c337eac5422dbfc7a46c1711711638c82738d227ab4c1f",
-      "bytes": 7728
+      "sha256": "275c1d2d086ad03cd7bf81c296c0a2895602d9a271522c00464adb4f81563d43",
+      "bytes": 7929
     },
     {
       "path": "docking_controller.py",
@@ -86,13 +86,13 @@
     },
     {
       "path": "docking_debug.py",
-      "sha256": "38f8bc79651299f89be17b4d86e3b7a3791be83d8438da5f35c3c96712f3dd92",
-      "bytes": 110800
+      "sha256": "6065d6805a60e65d6d33290e79e4dddfe5daae6fd4d50e6109d7c7d4704e9c2b",
+      "bytes": 111918
     },
     {
       "path": "docking_geometry.py",
-      "sha256": "f9daedf7123bc9d7a27ebd79cd43b210fd620e9e887c4940c622caf3426bd1b0",
-      "bytes": 7949
+      "sha256": "02c12472bfa605b2f462f626de4fcc3a6ab1b5ffda487f907e8a8ab634b16a49",
+      "bytes": 9254
     },
     {
       "path": "docking_legacy_servo.py",
@@ -106,8 +106,8 @@
     },
     {
       "path": "docking_runtime.py",
-      "sha256": "96f8059805259e595aec5affd343e707e60369111c4f517f93e3eb3419967d88",
-      "bytes": 90909
+      "sha256": "d474653c2b19a4400a9f85f58c850b6fbb3634ab35d3771d322149588aa1b981",
+      "bytes": 99616
     },
     {
       "path": "drift_probe.py",
@@ -286,8 +286,8 @@
     },
     {
       "path": "station_demo.py",
-      "sha256": "265d516e7db648d438ffa54133f1940cdaa6a3f562c9fe3d4fa493a2ca903583",
-      "bytes": 324589
+      "sha256": "5ce3b349d1fddab6d271716b6eab75cbcaf05ca0212e5f71c3abd4b66e409b0b",
+      "bytes": 332231
     },
     {
       "path": "station_teach.py",
@@ -421,8 +421,8 @@
     },
     {
       "path": "web/docking.js",
-      "sha256": "f0a9453d1a6924ea26a0f469708f378debc8dd7d5dea0ee73ada3ff0536f3f6f",
-      "bytes": 68692
+      "sha256": "37e42991c9f1dd293a8990430a636c8acfc17a0592e6e02a3d3ecd8331d13218",
+      "bytes": 69079
     },
     {
       "path": "web/geometry.js",
@@ -571,9 +571,7 @@
     }
   ],
   "git": {
-    "head": "2435ee89259677bc0ae8687b9c7981a67f57b3d2",
-    "branch": "feature/board50-startup-clock-20261212",
-    "available": true
+    "available": false
   },
   "note": "generated from the runtime sources themselves; this manifest is excluded from its own digest"
 }

@@ -12,6 +12,15 @@ K = {'fx': 600., 'fy': 600., 'cx': 320., 'cy': 240.}
 SIZE = (640, 480)
 
 
+@pytest.mark.parametrize(('raw', 'corrected'), [
+    (.089, .089), (.095, .095), (.112, .112), (.356, .371),
+    (.600, .630), (.670, .700), (1.2, 1.23),
+])
+def test_astra_pro_tape_points_and_bounded_correction(raw, corrected):
+    assert geometry.astra_pro_distance(raw) == pytest.approx(corrected)
+    assert geometry.astra_pro_distance(corrected, inverse=True) == pytest.approx(raw)
+
+
 def test_centred_marker_projects_around_principal_point():
     corners = geometry.project_corners(.5, 0., 0., .1, K)
     assert len(corners) == 4

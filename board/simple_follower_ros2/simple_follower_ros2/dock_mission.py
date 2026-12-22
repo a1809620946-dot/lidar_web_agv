@@ -127,6 +127,11 @@ RETURN_MAX_ANGULAR_RAD_S = 0.15
 #: error at a deliberately pessimistic rate (90 deg -> 46 s, 180 deg -> 78 s).
 ALIGN_BASE_TIMEOUT_S = 15.0
 ALIGN_MIN_EXPECTED_RATE_RAD_S = 0.05
+ALIGN_TOLERANCE_RAD = math.radians(2.)
+ALIGN_TRIM_TRIGGER_RAD = math.radians(1.25)
+ALIGN_TRIM_LIMIT_RAD = math.radians(4.)
+ALIGN_TRIM_STOP_RAD = math.radians(.8)
+ALIGN_TRIM_TIMEOUT_S = 2.5
 RETURN_MIN_SPEED_M_S = 0.005
 LINE_RETURN_NEAR_DISTANCE_M = 0.30
 LINE_RETURN_NEAR_SPEED_M_S = 0.03
@@ -616,6 +621,23 @@ class DockContext:
                                           self.profile_params)
 
 
+@dataclass
+class ReturnPoseRecovery:
+    """One reverse leg's zero-speed holds, independent of the path and its clock."""
+
+    attempts: int = 0
+    recovered: int = 0
+    total_s: float = 0.
+    started: float | None = None
+    zero_stamp: float = 0.
+    last_progress_mono: float = 0.
+    last_progress_stamp: float = 0.
+    first_fresh_stamp: float | None = None
+    quiet_after_stamp: float = 0.
+    quiet_since: float | None = None
+    quiet_stamp: float = 0.
+
+
 class DockMission:
     """One NAV_DOCK mission's orchestration state.
 
@@ -670,6 +692,9 @@ class DockMission:
         #: deadline itself; any real turn step clears it again.
         self._turn_blocked_since = None
         self._align_deadline = None
+        self._align_near_direction = None
+        self.align_trim_error = None
+        self._align_trim_odom_target = None
         #: The same wait bookkeeping for the handover gate rotation, which has
         #: the same "blocked branch skips the bound" failure mode.
         self._align_blocked_since = None
@@ -745,6 +770,9 @@ class DockMission:
         self._align_deadline = (float(now) + ALIGN_BASE_TIMEOUT_S
                                 + turn / ALIGN_MIN_EXPECTED_RATE_RAD_S)
         self._align_blocked_since = None
+        self._align_near_direction = None
+        self.align_trim_error = None
+        self._align_trim_odom_target = None
         return self.phase
 
     def refreeze_handover(self, map_pose, odom_pose, now=None):
@@ -788,7 +816,41 @@ class DockMission:
             self._align_deadline = max(float(now), self._align_deadline or 0.0)
         return True, '', ''
 
-    def align_step(self, now, yaw, max_rate=RETURN_MAX_ANGULAR_RAD_S):
+    def check_stopped_alignment(self, map_pose, odom_pose, now):
+        """Decide on one short turn before freezing a line-dock handover."""
+
+        if (self.phase != 'DOCK_GATE_ALIGN' or not _pose(map_pose)
+                or not _pose(odom_pose) or not _pose(self.handover_map)
+                or not _pose(self.handover_odom)):
+            self.fail('RETURN_POSE_INVALID', '交接停稳复核缺少可靠的地图和融合位姿')
+            return {'action': 'reject'}
+        error = wrap_angle(self.context.handover_yaw - map_pose[2])
+        # Compare increments: the map and odom frames can have different origins.
+        correction = wrap_angle(map_pose[2] - self.handover_map[2]
+                                - odom_pose[2] + self.handover_odom[2])
+        result = {'error_deg': round(math.degrees(error), 3),
+                  'map_odom_delta_deg': round(math.degrees(correction), 3),
+                  'after_trim': self.align_trim_error is not None}
+        distance = math.hypot(map_pose[0] - self.context.node_x,
+                              map_pose[1] - self.context.node_y)
+        if distance > HANDOVER_TOLERANCE_M:
+            self.fail('RETURN_POSE_INVALID', f'交接停稳偏离示教码头 {distance:.3f} m')
+        elif (self.align_trim_error is None
+              and ALIGN_TRIM_TRIGGER_RAD < abs(error) <= ALIGN_TRIM_LIMIT_RAD
+              and abs(correction) <= ALIGN_TOLERANCE_RAD
+              and now < self._align_deadline):
+            self.align_trim_error = error
+            self._align_trim_odom_target = wrap_angle(odom_pose[2] + error)
+            self._align_deadline = min(self._align_deadline, now + ALIGN_TRIM_TIMEOUT_S)
+            return dict(result, action='trim')
+        elif abs(error) > ALIGN_TOLERANCE_RAD:
+            self.fail('DOCK_ENTRY_NOT_MET',
+                      f'交接停稳后朝向偏差 {math.degrees(error):.2f}° 超过 2°，'
+                      f'地图与融合转角差 {math.degrees(correction):.2f}°')
+        return dict(result, action='reject' if self.failure else 'accept')
+
+    def align_step(self, now, yaw, max_rate=RETURN_MAX_ANGULAR_RAD_S,
+                   *, odom_yaw=None, wheel_wz=0.):
         """``(w, done, code)`` for the handover yaw alignment.
 
         This is the only place the mission may rotate at standstill: it happens
@@ -797,11 +859,38 @@ class DockMission:
 
         self._align_blocked_since = None
         error = wrap_angle(self.context.handover_yaw - float(yaw))
-        if abs(error) <= math.radians(2.0):
-            return 0.0, True, ''
+        if not math.isfinite(error):
+            return 0., False, 'RETURN_POSE_INVALID'
+        if self.align_trim_error is not None:
+            if not _finite(odom_yaw):
+                return 0., False, 'RETURN_POSE_INVALID'
+            local_error = wrap_angle(self._align_trim_odom_target - odom_yaw)
+            if (abs(wrap_angle(error - local_error)) > ALIGN_TOLERANCE_RAD
+                    or max(abs(error), abs(local_error)) > ALIGN_TRIM_LIMIT_RAD):
+                return 0., False, 'DOCK_ENTRY_NOT_MET'
+            # Stop at the first frame reaching the band or crossing the target
+            # in either frame. Never chase a sign reversal on the trim.
+            direction = math.copysign(1., self.align_trim_error)
+            if min(error * direction, local_error * direction) <= ALIGN_TRIM_STOP_RAD:
+                return 0., True, ''
+        elif abs(error) <= ALIGN_TOLERANCE_RAD:
+            return 0., True, ''
         if now >= (self._align_deadline or 0.0):
             return 0.0, False, 'DOCK_ALIGN_TIMEOUT'
         rate = max_rate if abs(error) > math.radians(10.0) else max_rate * 0.4
+        if self.context.forward_strategy == LINE_STRATEGY:
+            # Keep breakaway torque for the casters, then slow near the goal.
+            if self.align_trim_error is not None:
+                rate = min(rate, .07 if abs(wheel_wz) > .03 else .085)
+            elif abs(error) <= math.radians(10.):
+                # A late TF update can skip the entire stop band. Stop and
+                # recheck instead of reversing while the wheels are moving.
+                if self._align_near_direction is None:
+                    self._align_near_direction = math.copysign(1., error)
+                elif error * self._align_near_direction < 0.:
+                    return 0., True, ''
+                if abs(wheel_wz) > .03:
+                    rate = min(rate, .07 + .03 * abs(error) / math.radians(6.))
         return (rate if error > 0 else -rate), False, ''
 
     def align_wait(self, now, reason=''):
@@ -1439,6 +1528,7 @@ class DockMission:
         self._line_return_braking = False
         self.return_distance = 0.0
         self.return_started_at = float(now)
+        self.return_pose_recovery = ReturnPoseRecovery()
         self._return_close_check = None
         self.return_run_id = 'return-' + uuid.uuid4().hex[:12]
         self.return_starts += 1
@@ -1447,7 +1537,8 @@ class DockMission:
 
     def return_step(self, now, map_pose, odom_pose, *, odom_fresh=True,
                     rear_clear=True, rear_reason='',
-                    rear_code='RETURN_BLOCKED', measured_vx=None):
+                    rear_code='RETURN_BLOCKED', measured_vx=None,
+                    hold_for_pose=False):
         """One reverse-return control step.
 
         The returned dict always contains ``code`` ('' while healthy), ``v`` and
@@ -1485,21 +1576,32 @@ class DockMission:
             result.update(code=self.failure['code'],
                           message=self.failure['message'])
             return result
-        if not odom_fresh or not _pose(odom_pose):
-            self.fail('RETURN_POSE_INVALID', '里程计位姿无效或过期，已停止返航')
-            result.update(code=self.failure['code'],
-                          message=self.failure['message'])
-            return result
-        if not _pose(map_pose):
+        if now - self.return_started_at > policy['timeout_s']:
+            self.fail('RETURN_TIMEOUT',
+                      f'返航超过 {policy["timeout_s"]:.0f} s 未回到交接点')
+        elif not rear_clear:
+            code = str(rear_code or 'RETURN_BLOCKED')
+            if code not in FAILURE_CODES:
+                code = 'RETURN_BLOCKED'
+            self.fail(code, rear_reason or '后方保护范围内有障碍或后方观测无效')
+        elif not _pose(map_pose):
             self.fail('RETURN_POSE_INVALID', '地图位姿无效，已停止返航')
+        elif not odom_fresh or not _pose(odom_pose):
+            if hold_for_pose and self.return_mode == LINE_STRATEGY and not odom_fresh:
+                result['return_stage'] = 'pose_wait'
+                return result
+            self.fail('RETURN_POSE_INVALID', '里程计位姿无效或过期，已停止返航')
+        if self.failure is not None:
             result.update(code=self.failure['code'],
                           message=self.failure['message'])
             return result
         odom = (float(odom_pose[0]), float(odom_pose[1]), float(odom_pose[2]))
-        if self._return_last is not None:
-            step = math.hypot(odom[0] - self._return_last[0],
-                              odom[1] - self._return_last[1])
-            yaw_step = abs(wrap_angle(odom[2] - self._return_last[2]))
+        previous = self._return_last
+        if previous is None and hold_for_pose:
+            previous = self.final_odom
+        if previous is not None:
+            step = math.hypot(odom[0] - previous[0], odom[1] - previous[1])
+            yaw_step = abs(wrap_angle(odom[2] - previous[2]))
             if step > RETURN_ODOM_JUMP_M or yaw_step > RETURN_ODOM_JUMP_RAD:
                 self.fail('RETURN_ODOM_JUMP',
                           f'里程计跳变 {step:.3f} m / {yaw_step:.2f} rad，'
@@ -1507,20 +1609,10 @@ class DockMission:
             else:
                 self.return_distance += step
         self._return_last = odom
-        if self.failure is None:
-            if self.return_distance > policy['max_distance_m'] + 1e-9:
-                self.fail('RETURN_DISTANCE_LIMIT',
-                          f'已倒车 {self.return_distance:.3f} m，超过上限 '
-                          f'{policy["max_distance_m"]:.3f} m')
-            elif now - self.return_started_at > policy['timeout_s']:
-                self.fail('RETURN_TIMEOUT',
-                          f'返航超过 {policy["timeout_s"]:.0f} s 未回到交接点')
-            elif not rear_clear:
-                code = str(rear_code or 'RETURN_BLOCKED')
-                if code not in FAILURE_CODES:
-                    code = 'RETURN_BLOCKED'
-                self.fail(code,
-                          rear_reason or '后方保护范围内有障碍或后方观测无效')
+        if self.failure is None and self.return_distance > policy['max_distance_m'] + 1e-9:
+            self.fail('RETURN_DISTANCE_LIMIT',
+                      f'已倒车 {self.return_distance:.3f} m，超过上限 '
+                      f'{policy["max_distance_m"]:.3f} m')
         if self.failure is not None:
             result.update(code=self.failure['code'],
                           message=self.failure['message'],
@@ -1545,6 +1637,11 @@ class DockMission:
             return result
 
         if self.return_mode == LINE_STRATEGY:
+            # Account for braking travel and check every fresh pose, including
+            # the first recovered sample, before allowing another command.
+            if hold_for_pose:
+                result['return_stage'] = 'pose_wait'
+                return result
             return self._return_line_step(result, odom, now, measured_vx)
 
         if remaining <= tolerance:

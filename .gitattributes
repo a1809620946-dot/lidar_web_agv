@@ -45,3 +45,5 @@ board/aruco_ros-humble-devel/aruco/src/aruco/markerdetector.cpp -text
 board/aruco_ros-humble-devel/aruco/src/aruco/markerdetector_impl.cpp -text
 board/aruco_ros-humble-devel/aruco_ros/launch/aruco_recognize.launch.py -text
 baselines/2026-12-12/implementation_manifest.json -text
+# Keep the original ZSY11 service override identical to its board digest.
+deployment/zsy11/station-web.service.d/86-return-tf-wait.conf -text

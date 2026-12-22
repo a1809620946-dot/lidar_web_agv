@@ -174,6 +174,27 @@ def test_line_v2_requires_stillness_and_tracks_the_frozen_line():
     assert run.step({**first, 'stamp': 3}, .2) == ('waiting', 0., 0.)
 
 
+def test_corrected_line_keeps_original_braking_and_travel_bounds():
+    from simple_follower_ros2.docking_debug import LINE_STRATEGY
+    from simple_follower_ros2.docking_geometry import astra_pro_distance
+
+    config = {**DEFAULTS, 'target_distance': .095, 'distance_tolerance': .005,
+              'target_lateral': 0., 'v2_near_distance': .15, 'v2_near_speed': .02}
+    run = DockingRun(config, 0., strategy=LINE_STRATEGY, require_entry_yaw=False)
+    first = dict(sample(1, distance=.630), raw_distance=.600, lateral=.03)
+    run._drive_line(first, (0., 0., 0.), .1)
+    assert run.control['line_entry']['correction_rad'] == pytest.approx(
+        math.atan2(-.03, .630 - .095))
+    run = DockingRun(config, 0., strategy=LINE_STRATEGY, require_entry_yaw=False)
+    run._drive_line({**first, 'lateral': 0.}, (0., 0., 0.), .1)
+    run.last['command'] = (.12, 0.)
+    near = dict(sample(2, distance=astra_pro_distance(.240)), raw_distance=.240)
+    assert run._drive_line(near, (.36, 0., 0.), .1)[1] == pytest.approx(.02)
+    assert run.control['line_phase'] == 'near'
+    assert run._drive_line(near, (.536, 0., 0.), .1) == ('outside_entry', 0., 0.)
+    assert run.control['line_reason'] == 'past_expected_stop'
+
+
 def test_line_v2_slows_before_target_and_stops_outside_corridor():
     from simple_follower_ros2.docking_debug import LINE_STRATEGY
 

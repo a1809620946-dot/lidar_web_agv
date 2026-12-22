@@ -9,7 +9,8 @@ Frames and signs (plan 5.2):
 * camera optical: x right, y down, z forward;
 * a positive yaw is a marker normal pointing right of the camera axis;
 * ``lateral`` is the marker centre x offset in the camera frame, right
-  positive, and ``distance`` is its optical z (not the true range);
+  positive, and ``distance`` is its axial z. With a distance profile,
+  ``raw_distance`` retains the detector z for pixel projection;
 * the base/AGV frame adds the measured camera mounting offset and yaw.
 """
 
@@ -17,6 +18,34 @@ import math
 
 CAMERA_OFFSET_LIMIT = 0.30
 YAW_OFFSET_LIMIT = 15.0
+
+ASTRA_PRO_PROFILE = 'astra_pro_zsy11_v1'
+
+
+def astra_pro_distance(z, *, inverse=False):
+    """ZSY11, 60 mm tag. Tape origin is the front surface of the lens.
+
+    The measured pairs (detector, tape) in metres are (.112, .112) and
+    (.600, .630). Hold the endpoint corrections outside this interval.
+    Use the inverse only to project a corrected target back into pixels.
+    """
+    near = .112
+    raw_far, measured_far = .600, .630
+    start, end = (measured_far, raw_far) if inverse else (raw_far, measured_far)
+    fraction = min(1., max(0., (z - near) / (start - near)))
+    return z + fraction * (end - start)
+
+
+def matches_astra_pro_projection(camera, projection):
+    """The deployed ArUco node uses CameraInfo.P on the rectified path."""
+    expected = (570.342205, 570.342205, 319.5, 239.5)
+    if (camera.get('width') != 640 or camera.get('height') != 480
+            or camera.get('distortion_nonzero') or len(projection) != 12):
+        return False
+    k = (camera['fx'], camera['fy'], camera['cx'], camera['cy'])
+    p = (projection[0], projection[5], projection[2], projection[6])
+    return all(math.isclose(value, target, abs_tol=1e-3)
+               for matrix in (k, p) for value, target in zip(matrix, expected))
 
 
 def _finite(*values):

@@ -212,6 +212,77 @@ def test_idle_observation_projection_and_optical_normal_angle(runtime):
     assert r.snapshot()['detector']['marker_id'] == 582
 
 
+@pytest.fixture
+def astra_runtime(runtime, monkeypatch):
+    original, node, _, _, _, clock, _, mod = runtime
+    monkeypatch.setenv('S100_DOCK_Z_PROFILE', 'astra_pro_zsy11_v1')
+    r = mod.DockingRuntime(node, original.settings, CameraPreview())
+    config = {**DEFAULTS, 'marker_size': .06, 'target_distance': .371,
+              'target_lateral': .006, 'entry_max_range': .61}
+    r.settings.save(config, 'astra')
+    r.detector = {**original.detector, 'marker_size': .06}
+    r.detector_time = clock[0]
+    f = 570.3422047415297
+    camera = NS(header=marker().header, width=640, height=480, d=[0.] * 5,
+                k=[f, 0., 319.5, 0., f, 239.5, 0., 0., 1.],
+                p=[f, 0., 319.5, 0., 0., f, 239.5, 0., 0., 0., 1., 0.])
+    r.camera_cb(camera)
+    return r, camera
+
+
+def test_astra_direct_distance_entry_overlay_and_raw_gap_points(astra_runtime, runtime):
+    r, camera = astra_runtime
+    other = runtime[0]
+    other.camera_cb(camera)
+    other.settings.save(r.settings.config, 'same-intrinsics')
+    msg = marker(distance=.600, lateral=.01, size=.06)
+    r.observe(msg)
+    other.observe(msg)
+    raw = other.observation()
+    assert raw['distance'] == .600 and 'raw_distance' not in raw
+    sample = r.observation()
+    assert sample['distance'] == pytest.approx(.630)
+    assert sample['raw_distance'] == .600
+    assert sample['range'] == pytest.approx((.630 ** 2 + .01 ** 2) ** .5)
+    for key in ('corners', 'margin', 'lateral', 'yaw_deg'):
+        assert sample[key] == raw[key]
+    assert r.reference()['u'] == round(319.5 + camera.k[0] * .006 / .356, 2)
+    assert r._sample_summary()['raw_distance'] == .600
+    r.preview.latest()
+    r.preview.update(b'\xff\xd8frame', 0., sample['stamp_str'])
+    assert r.preview.latest_detail()['overlay']['distance'] == .630
+    r.command('docking_calibration', json.dumps(
+        {'action': 'point', 'gap_m': .10, 'request_id': 'point'}))
+    assert r.settings.calibration_snapshot()['points'][0]['z_m'] == .600
+    r.set_mission_context({'config': r.settings.config})
+    evaluation = r.evaluate(capture=True)
+    assert 'ENTRY_RANGE_EXCEEDED' in {b['code'] for b in evaluation['blockers']}
+    assert evaluation['decision_frame']['raw_distance'] == .600
+    assert evaluation['decision_frame']['distance'] == pytest.approx(.630)
+    r.set_mission_context({'config': {**r.settings.config, 'target_gap': .02}})
+    assert r.observation() is None
+    r.observe(marker(stamp=100., distance=.600, size=.06))
+    assert r.observation() is None  # same stamp cannot be reused
+    runtime[5][0] += .01
+    r.observe(marker(stamp=100.01, distance=.600, size=.06))
+    assert r.observation()['distance'] == .600
+
+
+def test_astra_changed_projection_blocks_frozen_mission(astra_runtime):
+    r, camera = astra_runtime
+    r.set_mission_context({'config': r.settings.config})
+    r.observe(marker(distance=.6, size=.06))
+    assert r.observation()
+    camera.p[0] = 600.
+    r.camera_cb(camera)
+    assert r.observation() is None
+    assert r.camera_readiness()[:2] == (False, 'SETTINGS_ERROR')
+    assert 'SETTINGS_ERROR' in {b['code'] for b in r.health(True)['blockers']}
+    camera.p[0] = camera.k[0]
+    r.camera_cb(camera)
+    assert r.camera_readiness()[0]
+
+
 def test_stale_future_duplicate_invalid_marker_handling(runtime):
     r, *_ = runtime
     r.observe(marker(stamp=98.))

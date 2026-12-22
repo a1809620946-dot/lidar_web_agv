@@ -45,7 +45,7 @@ def marker_observation(runtime, context, now):
             return {'reason': 'detector_mismatch'}
         if not all(math.isfinite(sample[key]) for key in ('distance', 'lateral', 'yaw_deg')):
             return {'reason': 'observation_invalid'}
-        return {
+        result = {
             'marker_id': context.marker_id, 'stamp_ns': str(int(sample['stamp'])),
             'age_s': round(age, 4), 'distance_m': round(sample['distance'], 5),
             'lateral_m': round(sample['lateral'], 5),
@@ -55,6 +55,10 @@ def marker_observation(runtime, context, now):
             'normal_error_deg': round(math.remainder(
                 sample['yaw_deg'] - params['target_yaw_deg'], 360.), 3),
         }
+        if 'raw_distance' in sample:
+            result['raw_distance_m'] = round(sample['raw_distance'], 5)
+            result['distance_profile'] = sample['distance_profile']
+        return result
     except Exception:  # A marker reader fault must not discard the pose pair.
         return {'reason': 'observation_invalid'}
 

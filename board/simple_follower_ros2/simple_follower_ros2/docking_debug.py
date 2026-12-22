@@ -68,6 +68,11 @@ LINE_OVERRUN_M = .03
 LINE_BRAKE = GuidanceParams()
 
 
+def _guard_distance(sample):
+    """A positive tape correction must never extend braking or travel limits."""
+    return min(sample['distance'], sample.get('raw_distance', sample['distance']))
+
+
 def line_entry_metrics(sample, config):
     """The two checks for creating a V2 approach line from this observation."""
     lateral = sample['lateral'] - config['target_lateral']
@@ -939,9 +944,10 @@ class DockingRun:
                 for k in ('vx', 'wz', 'age')) and 0 <= motion['age'] <= .1
             and abs(motion['vx']) <= .001 and abs(motion['wz']) <= .003))
         stable = pending['frames'] >= 3 and now-pending['since'] >= .2 and stationary
+        near_limit = self.config['target_distance'] + self.config['v2_near_distance']
         if (not check_orientation and self.strategy == LINE_STRATEGY
-                and sample['distance'] > self.config['target_distance'] + self.config['v2_near_distance']
-                and ref[0]['distance'] > self.config['target_distance'] + self.config['v2_near_distance']):
+                and _guard_distance(sample) > near_limit
+                and _guard_distance(ref[0]) > near_limit):
             stable = self._line_position_reacquired(sample, now, motion)
         else:
             self._line_reacquire_samples.clear()
@@ -1177,9 +1183,26 @@ class DockingRun:
             'complete': self.last['phase'] == 'docked',
         }
 
+    def latch_fov_stop(self, sample, now):
+        """Permit only zero-speed verification on an aligned, near-border frame."""
+        spec = FIELDS['fov_margin']
+        margin = sample.get('margin')
+        if (self.strategy != LINE_STRATEGY or not self.moved
+                or self.config['fov_margin'] != spec.default
+                or margin is None or not spec.minimum <= margin < spec.default
+                or len(sample.get('corners') or ()) != 4
+                or not self.arrival(sample, now)['geometry_accepted']):
+            return False
+        # Latch before quality and odometry checks. A temporary wait or range
+        # rebound must never restart forward travel or renew the hold budget.
+        if self._endpoint_since is None:
+            self._endpoint_since = now
+        return True
+
     def _drive_line(self, sample, pose, dt):
         c = self.config
         remaining = sample['distance'] - c['target_distance']
+        guard_remaining = max(0., _guard_distance(sample) - c['target_distance'])
         lateral = sample['lateral'] - c['target_lateral']
         if self._line_segment is None:
             x, y, yaw = pose
@@ -1198,7 +1221,7 @@ class DockingRun:
                                     line_detail='，'.join(exceeded))
                 return 'outside_entry', 0., 0.
             heading = yaw + correction
-            length = math.hypot(remaining, lateral)
+            length = math.hypot(guard_remaining, lateral)
             # Leave pursuit lookahead beyond the stop point. Tag range controls
             # the stop, with a separate bound on travel beyond the first estimate.
             end = (x + (length + .08) * math.cos(heading),
@@ -1207,13 +1230,13 @@ class DockingRun:
         start, end, length = self._line_segment
         near = c['v2_near_speed']
         near_distance = c['v2_near_distance']
-        if remaining <= near_distance:
+        if guard_remaining <= near_distance:
             speed = near
         else:
             # Invert the coarse navigator's braking envelope, budgeting only
             # the excess stopping distance over the commissioned near speed.
             a, delay = LINE_BRAKE.a_brake_min, LINE_BRAKE.tau_bound_s
-            cap = math.sqrt((near+a*delay)**2 + 2*a*(remaining-near_distance)) - a*delay
+            cap = math.sqrt((near+a*delay)**2 + 2*a*(guard_remaining-near_distance)) - a*delay
             speed = min(c['v2_far_speed'], cap)
         previous_speed = self.last.get('command', (0., 0.))[0]
         speed = min(speed, max(near, previous_speed + LINE_BRAKE.a_brake_min * dt))
@@ -1226,7 +1249,7 @@ class DockingRun:
             line_heading_error_deg=math.degrees(segment.heading_error_rad),
             line_remaining_m=length-segment.along_m, visual_remaining_m=remaining,
             line_speed_limit_m_s=speed,
-            line_phase='near' if remaining <= near_distance else 'far')
+            line_phase='near' if guard_remaining <= near_distance else 'far')
         if segment.failed or segment.along_m > length + LINE_OVERRUN_M:
             reason = segment.reason or 'past_expected_stop'
             if reason == FAIL_CORRIDOR:
@@ -1241,7 +1264,7 @@ class DockingRun:
             self.control.update(line_reason=reason, line_detail=detail)
             return 'outside_entry', 0., 0.
         # Near the dock, add a bounded visual trim to the odometry heading.
-        trim = (1. - min(1., remaining / near_distance)) * (
+        trim = (1. - min(1., guard_remaining / near_distance)) * (
             -c['angular_gain'] * lateral)
         bound = min(c['max_angular'], segment.linear * 4.)
         return 'approaching', segment.linear, max(-bound, min(bound, segment.angular + trim))
@@ -1292,7 +1315,7 @@ class DockingRun:
             if result == 'approaching' and line_mode and self._endpoint_since is None:
                 result, v, w = self._drive_line(sample, line_pose, command_dt)
             elif result == 'approaching' and not line_mode:
-                transition = (sample['distance'] - c['target_distance'] - c['final_zone'])
+                transition = (_guard_distance(sample) - c['target_distance'] - c['final_zone'])
                 blend = max(0., min(1., transition / APPROACH_DECELERATION_ZONE))
                 speed_cap = (c['final_max_linear'] + (c['max_linear'] - c['final_max_linear'])
                              * blend * blend * (3. - 2. * blend))
@@ -1325,7 +1348,7 @@ class DockingRun:
         may_hold = (self.strategy == FORWARD_STRATEGY and result == 'approaching'
                     and self.last['phase'] == 'approaching'
                     and self._endpoint_since is None
-                    and sample['distance'] > (
+                    and _guard_distance(sample) > (
                         c['target_distance'] + c['final_zone']
                         + c['max_linear'] * ORIENTATION_HOLD_SECONDS))
         check_orientation = (self.require_entry_yaw or self.strategy not in

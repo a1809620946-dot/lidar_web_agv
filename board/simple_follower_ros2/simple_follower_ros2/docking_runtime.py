@@ -22,6 +22,7 @@ Plan 33 (D1/D2/D3):
   outside the live control loop.
 """
 
+from collections import deque
 import json
 import math
 import os
@@ -38,7 +39,8 @@ from sensor_msgs.msg import CameraInfo, CompressedImage
 
 from simple_follower_ros2 import docking_controller, docking_geometry
 from simple_follower_ros2.docking_debug import (
-    DockingRun, EntryTracker, FORWARD_STRATEGY, LINE_BRAKE, LINE_STRATEGY,
+    DockingRun, EntryTracker, FIELDS, FORWARD_STRATEGY, LINE_BRAKE, LINE_STRATEGY,
+    ORIENTATION_HOLD_MAX_POSITION_SHIFT,
     MIN_STABLE_FRAMES, SCHEMA_VERSION, calibration_config_hash, camera_readiness,
     evaluate_docking_entry, line_entry_metrics, manual_near_entry, migrate_config,
     retreat_config_from_policy, validate_config)
@@ -85,6 +87,7 @@ TERMINAL_PHASES = frozenset((
 
 ENTRY_CONFIRM_SECONDS = 2.0
 PREPARE_TIMEOUT_SECONDS = 5.0
+FOV_RECHECK_SECONDS = 1.2
 SHADOW_PERIOD_SECONDS = 0.5
 SHADOW_BUDGET_SECONDS = 0.05
 RUN_RECORD_LIMIT_BYTES = 512 * 1024
@@ -104,6 +107,12 @@ def _wall():
 class DockingRuntime:
     def __init__(self, node, settings, preview):
         self.node, self.settings, self.preview = node, settings, preview
+        # Astra S and Astra Pro report the same default CameraInfo. Only an
+        # explicit per-vehicle selection may enable a tape correction.
+        self.distance_profile = os.environ.get('S100_DOCK_Z_PROFILE', '').strip()
+        self.distance_error = ''
+        if self.distance_profile not in ('', docking_geometry.ASTRA_PRO_PROFILE):
+            self.distance_error = '未知的精停测距配置，请检查 S100_DOCK_Z_PROFILE'
         self.sample = None
         self.camera = {}
         self.camera_time = 0.
@@ -115,6 +124,8 @@ class DockingRuntime:
         self.stopping = 0.
         self.child_config = None
         self.run = None
+        self._approach_frames = deque(maxlen=2)
+        self._fov_recheck = None
         self.phase = 'idle'
         self.message = MESSAGES['idle']
         self.result = None
@@ -230,7 +241,21 @@ class DockingRuntime:
             'fx': float(k[0]), 'fy': float(k[4]), 'cx': float(k[2]),
             'cy': float(k[5]),
             'distortion_nonzero': any(abs(v) > 1e-8 for v in msg.d)}
+        if self.distance_profile == docking_geometry.ASTRA_PRO_PROFILE:
+            matches = docking_geometry.matches_astra_pro_projection(
+                self.camera, getattr(msg, 'p', ()))
+            self.distance_error = '' if matches else 'Astra Pro 测距配置与当前分辨率或内参不符'
+            if not matches:
+                self.sample = None
+                self.entry.reset()
         self.camera_time = time.monotonic()
+
+    def _corrects_distance(self, config):
+        # Mechanical gap models and their frozen targets use detector z.
+        return (self.distance_profile == docking_geometry.ASTRA_PRO_PROFILE
+                and not self.distance_error and self.camera.get('calibrated', False)
+                and config['target_gap'] == 0
+                and math.isclose(config['marker_size'], .06, abs_tol=1e-6))
 
     def image_cb(self, msg):
         stamp = msg.header.stamp.sec * 1000000000 + msg.header.stamp.nanosec
@@ -238,6 +263,8 @@ class DockingRuntime:
                             str(stamp))
 
     def observe(self, msg):
+        if self.distance_error:
+            return
         age = self.source_age(msg.header.stamp)
         stamp = msg.header.stamp.sec * 1000000000 + msg.header.stamp.nanosec
         # Reject replay/future/invalid observations, including while stationary.
@@ -277,16 +304,22 @@ class DockingRuntime:
                   'lateral': p.x,
                   'yaw_deg': math.degrees(math.atan2(nx, -nz)),
                   'frame': msg.header.frame_id, 'size': msg.scale.x}
-        sample['range'] = docking_geometry.range_of(p.z, p.x)
+        # Compute image geometry with the actual detector pose. The tape
+        # correction changes the axial distance, never the observed pixels.
         corners, margin = self._project(sample, config)
         sample['corners'], sample['margin'] = corners, margin
+        if self._corrects_distance(config) and math.isclose(msg.scale.x, .06, abs_tol=1e-6):
+            sample['raw_distance'] = p.z
+            sample['distance'] = docking_geometry.astra_pro_distance(p.z)
+            sample['distance_profile'] = self.distance_profile
+        sample['range'] = docking_geometry.range_of(sample['distance'], p.x)
         self.sample = sample
         if corners:
             self.preview.remember(sample['stamp_str'], {
                 'stamp': sample['stamp_str'],
                 'corners': [[round(x, 1), round(y, 1)] for x, y in corners],
                 'margin': None if margin is None else round(margin, 4),
-                'distance': round(p.z, 4), 'lateral': round(p.x, 4),
+                'distance': round(sample['distance'], 4), 'lateral': round(p.x, 4),
                 'yaw_deg': round(sample['yaw_deg'], 2),
                 'width': self.camera.get('width'),
                 'height': self.camera.get('height'),
@@ -309,6 +342,13 @@ class DockingRuntime:
     def observation(self):
         if self.sample is None:
             return None
+        if self.distance_profile:
+            # A frozen dock can switch between direct and gap targets while
+            # the detector is running. Wait for a frame in the new units.
+            context = self._mission or self._debug_dock
+            config = context['config'] if context else self.settings.config
+            if self._corrects_distance(config) != ('raw_distance' in self.sample):
+                return None
         return {**self.sample,
                 'age': max(0., time.monotonic() - self.sample['received'])}
 
@@ -373,6 +413,8 @@ class DockingRuntime:
         c, d = s['config'], self.detector
         if s.get('error'):
             block('SETTINGS_ERROR', s['error'], 'config')
+        if self.distance_error:
+            block('SETTINGS_ERROR', self.distance_error, 'camera')
         if getattr(n, 'estop_active', False):
             block('ESTOP', '急停锁定中')
         claimed = getattr(n, '_web_teleop_claimed', lambda: False)()
@@ -537,9 +579,10 @@ class DockingRuntime:
     def _decision_frame(observation):
         if not observation:
             return None
-        return {key: observation.get(key) for key in (
+        return {key: observation[key] for key in (
             'stamp_str', 'stamp', 'frame', 'received', 'age', 'distance',
-            'lateral', 'yaw_deg', 'range', 'margin')}
+            'raw_distance', 'distance_profile', 'lateral', 'yaw_deg', 'range',
+            'margin') if key in observation}
 
     def record_entry_decision(self, evaluation, gate, run_id=None):
         mission = self._mission or {}
@@ -563,8 +606,10 @@ class DockingRuntime:
         if not intrinsics or not target_z:
             return None
         config = self._settings_view()['config']
+        projection_z = (docking_geometry.astra_pro_distance(target_z, inverse=True)
+                        if self._corrects_distance(config) else target_z)
         u = (intrinsics['cx']
-             + intrinsics['fx'] * config['target_lateral'] / target_z)
+             + intrinsics['fx'] * config['target_lateral'] / projection_z)
         return {'u': round(u, 2), 'v': round(intrinsics['cy'], 2),
                 'band': config['centering_band'],
                 'target_z': round(float(target_z), 4),
@@ -669,6 +714,8 @@ class DockingRuntime:
         c = s['config']
         if s.get('error'):
             block('SETTINGS_ERROR', s['error'])
+        if self.distance_error:
+            block('SETTINGS_ERROR', self.distance_error)
         if getattr(n, 'estop_active', False):
             block('ESTOP', '急停锁定中')
         if getattr(n, '_web_teleop_claimed', lambda: False)():
@@ -814,6 +861,7 @@ class DockingRuntime:
         return {
             **settings_snapshot,
             'sample': sample,
+            'distance_profile': self.distance_profile if self._corrects_distance(config) else '',
             'line_entry': line_entry,
             'updated_at': int(time.time()),
             'camera': self.camera,
@@ -1170,6 +1218,8 @@ class DockingRuntime:
         the camera automatically.
         """
 
+        if self.distance_error:
+            return False, 'SETTINGS_ERROR', self.distance_error
         return camera_readiness(
             self.camera, self.camera_time, time.monotonic())
 
@@ -1376,6 +1426,64 @@ class DockingRuntime:
         # abort_timeout. Failing here bypassed that bounded recovery entirely.
         return blockers
 
+    def _terminal_yaw_spike(self, sample, now, line_sample, motion):
+        """A projected border violation may be one bad pose fit at contact."""
+        run = self.run
+        cfg = run.config
+        if (run.strategy != LINE_STRATEGY or run._endpoint_since is not None
+                or cfg['fov_margin'] != FIELDS['fov_margin'].default
+                or len(self._approach_frames) < 2 or len(sample.get('corners') or ()) != 4
+                or not line_sample or not line_sample.get('valid')
+                or run._stationary_feedback(motion) is None
+                or max(abs(motion['wz']), abs(run.last['command'][1])) > .05):
+            return False
+        arrival = run.arrival(sample, now)
+        if (not arrival['observation_fresh'] or not all(
+                arrival['axes'][k]['within_tolerance'] for k in ('distance', 'lateral'))):
+            return False
+        (older, _), (previous, heading) = self._approach_frames
+        dt = (sample['stamp'] - previous['stamp']) * 1e-9
+        step = (previous['stamp'] - older['stamp']) * 1e-9
+        if not (0 < dt <= cfg['lost_timeout'] and 0 < step <= 2 * cfg['lost_timeout']):
+            return False
+        turn = math.remainder(line_sample['yaw'] - heading, 2 * math.pi)
+        jump = math.remainder(sample['yaw_deg'] - previous['yaw_deg'], 360.)
+        shift = math.hypot(sample['distance'] - previous['distance'],
+                           sample['lateral'] - previous['lateral'])
+        return (abs(older['yaw_deg'] - previous['yaw_deg']) <= 3.
+                and abs(math.degrees(turn)) <= 2.
+                and shift <= ORIENTATION_HOLD_MAX_POSITION_SHIFT
+                and abs(jump) > 6. + math.degrees(cfg['max_angular']) * dt)
+
+    def _hold_fov_recheck(self, sample, now, matched, line_sample):
+        """Discard the trigger and hold zero until a new in-band pose arrives."""
+        run, review = self.run, self._fov_recheck
+        projected = (sample and len(sample.get('corners') or ()) == 4
+                     and sample.get('margin') is not None
+                     and sample['margin'] >= FIELDS['fov_margin'].minimum)
+        if review.get('recovered'):
+            # Normal entry warns on missing corners. Once this stricter
+            # review has started every counted frame must carry FOV evidence.
+            if sample and not (matched and projected and sample['stamp'] > review['stamp']):
+                self._finish('stopped', 'ENTRY_FOV_MARGIN', '停车复核期间标签视野证据失效')
+                return True
+            return False
+        if now >= review['deadline']:
+            self._record_event('fov_recheck_timeout', frame=self._decision_frame(sample))
+            self._finish('stopped', 'ENTRY_FOV_MARGIN', review['message'] + '；停车复核超时')
+            return True
+        if (matched and projected and sample['stamp'] > review['stamp']
+                and line_sample and line_sample.get('valid')
+                and run.arrival(sample, now)['geometry_accepted']):
+            self._record_event('fov_recheck_recovered', frame=self._decision_frame(sample))
+            review['recovered'] = True
+            return False
+        detail = '末端标签法线突变，已锁定零速，等待新帧复核'
+        run._set('waiting', detail)
+        self._publish_stop()
+        self._set_phase('waiting', detail)
+        return True
+
     def tick(self, *, line_sample=None):
         run = self.run
         if run is None:
@@ -1408,6 +1516,10 @@ class DockingRuntime:
             evaluation = manual_near_entry(evaluation)
         health_codes = {b.get('code') for b in
                         self.health(during_run=True)['blockers']}
+        odom_at = getattr(self.node, '_odom_mono', None)
+        motion = dict(vx=getattr(self.node, '_odom_vx', None),
+                      wz=getattr(self.node, '_odom_wz', None),
+                      age=(now-odom_at if odom_at is not None else float('inf')))
         if not run.moved:
             blockers = evaluation['blockers']
             if blockers:
@@ -1421,19 +1533,39 @@ class DockingRuntime:
                 return True
         else:
             blockers = self._run_gate(evaluation)
-            if blockers:
+            matched = sample and evaluation.get('observation_stamp') == str(sample['stamp'])
+            fov_only = (self._mission is not None and len(blockers) == 1
+                        and blockers[0]['code'] == 'ENTRY_FOV_MARGIN')
+            if fov_only and matched and run.latch_fov_stop(sample, now):
+                if self._record is not None and 'fov_stop' not in self._record:
+                    self._record['fov_stop'] = self._decision_frame(sample)
+            elif (fov_only and matched and not health_codes
+                  and self._terminal_yaw_spike(sample, now, line_sample, motion)):
+                # One-way stop. Never feed the suspect frame to the controller
+                # or extend the deadline on a repeated or second bad frame.
+                run._endpoint_since = now
+                run._reset_stability()
+                self._fov_recheck = dict(
+                    stamp=sample['stamp'], message=blockers[0]['message'],
+                    deadline=min(now + FOV_RECHECK_SECONDS,
+                                 run.started + run.config['max_duration'],
+                                 run.last_valid + run.config['abort_timeout']))
+                self._record_event('fov_recheck_started', frame=self._decision_frame(sample),
+                                   previous=self._decision_frame(self._approach_frames[-1][0]),
+                                   wheel_wz=motion['wz'])
+            elif blockers and not (fov_only and self._fov_recheck
+                                   and not self._fov_recheck.get('recovered')):
                 blocker = blockers[0]
                 self._finish('stopped', blocker.get('code', 'RUN_BLOCKED'),
                              blocker.get('message', '运行条件失效，已停车'))
+                return True
+            if self._fov_recheck and self._hold_fov_recheck(
+                    sample, now, matched and not health_codes, line_sample):
                 return True
         intrinsics = self.intrinsics()
         view = (dict(intrinsics=intrinsics, width=self.camera.get('width'),
                      height=self.camera.get('height'))
                 if intrinsics and self.camera.get('width') and self.camera.get('height') else None)
-        odom_at = getattr(self.node, '_odom_mono', None)
-        motion = dict(vx=getattr(self.node, '_odom_vx', None),
-                      wz=getattr(self.node, '_odom_wz', None),
-                      age=(now-odom_at if odom_at is not None else float('inf')))
         line_pose = None
         if run.strategy == LINE_STRATEGY:
             if line_sample is None:
@@ -1442,6 +1574,11 @@ class DockingRuntime:
                 line_pose = (line_sample['x'], line_sample['y'], line_sample['yaw'])
         phase, v, w = run.step(sample, now, ready=not health_codes, view=view,
                                motion=motion, line_pose=line_pose)
+        if (phase == 'approaching' and self._mission is not None and line_pose
+                and sample['stamp'] == run.last_stamp
+                and (not self._approach_frames
+                     or sample['stamp'] > self._approach_frames[-1][0]['stamp'])):
+            self._approach_frames.append((sample, line_pose[2]))
         entry = run.control.get('line_entry')
         if entry is not None and run.run_id != getattr(self, '_traced_line_entry_run', None):
             self._traced_line_entry_run = run.run_id
@@ -1507,8 +1644,9 @@ class DockingRuntime:
         self._record_event(
             'progress', phase=run.last['phase'],
             elapsed=round(now - run.started, 3),
-            observation={key: sample.get(key) for key in (
-                'distance', 'lateral', 'yaw_deg', 'age', 'stamp_str')}
+            observation={key: sample[key] for key in (
+                'distance', 'raw_distance', 'lateral', 'yaw_deg', 'age', 'stamp_str')
+                if key in sample}
             if sample else None,
             requested_command={'linear_m_s': command[0], 'angular_rad_s': command[1]},
             odom={'linear_m_s': getattr(self.node, '_odom_vx', None),
@@ -1675,9 +1813,9 @@ class DockingRuntime:
         sample = self.observation()
         if not sample:
             return None
-        keys = ('distance', 'lateral', 'yaw_deg', 'range', 'margin', 'age',
-                'stamp_str', 'corners')
-        return {key: sample.get(key) for key in keys}
+        keys = ('distance', 'raw_distance', 'distance_profile', 'lateral',
+                'yaw_deg', 'range', 'margin', 'age', 'stamp_str', 'corners')
+        return {key: sample[key] for key in keys if key in sample}
 
     # ------------------------------------------------------------------
     # Runs records
@@ -1687,6 +1825,8 @@ class DockingRuntime:
 
     def _start_record(self, run_id, settings_snapshot, evaluation, info,
                       request_id):
+        self._approach_frames.clear()
+        self._fov_recheck = None
         self._progress_record_at = -1e9
         config = settings_snapshot['config']
         self._record = {
@@ -1713,6 +1853,8 @@ class DockingRuntime:
             },
             'events': [],
         }
+        if self._corrects_distance(config):
+            self._record['distance_profile'] = self.distance_profile
 
     def _record_event(self, kind, **fields):
         record = self._record
@@ -1779,9 +1921,10 @@ class DockingRuntime:
             if sample.get('margin') is not None and sample['margin'] < .03:
                 self.calibration_message = '标签距画面边缘过近，未记录标定点'
                 raise ValueError(self.calibration_message)
+            raw_z = sample.get('raw_distance', sample['distance'])
             try:
                 count = self.settings.calibration.add_point(
-                    request.get('gap_m'), sample['distance'],
+                    request.get('gap_m'), raw_z,
                     sample['yaw_deg'], sample.get('margin'))
             except ValueError as error:
                 self.calibration_message = str(error)
@@ -1789,7 +1932,7 @@ class DockingRuntime:
             self.calibration_message = (
                 f'已记录第 {count} 个标定点（间隙 '
                 f'{float(request["gap_m"]) * 1000:.0f} mm，z='
-                f'{sample["distance"]:.3f} m），至少 3 个不同间隙后保存')
+                f'{raw_z:.3f} m），至少 3 个不同间隙后保存')
             self._note_operation(request_id, 'applied', self.calibration_message)
         elif action == 'fit':
             model = self.settings.calibration.fit(

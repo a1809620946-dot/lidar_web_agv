@@ -71,6 +71,7 @@
           <div class="dock-metrics">
             <div><span>启动距离 ρ / 上限</span><strong id="dockRange">—</strong></div>
             <div><span>轴向距离 z / 误差</span><strong id="dockDistance">—</strong></div>
+            <div id="dockRawRow" hidden><span>Astra Pro 原始 z / 补偿</span><strong id="dockRawDistance">—</strong></div>
             <div><span>横向 / 目标</span><strong id="dockLateral">—</strong></div>
             <div><span>法线角度 / 目标</span><strong id="dockYaw">—</strong></div>
             <div id="dockLineLateralRow" hidden><span>V2 入口横向偏差 / 上限</span><strong id="dockLineLateral">—</strong></div>
@@ -377,6 +378,9 @@
     const targetZ = r.reference?.target_z ?? c.target_distance;
     $("dockRange").textContent = fresh ? `${fmt(s.range, 3, " m")} / ≤ ${fmt(c.entry_max_range, 2, " m")}` : "—";
     $("dockDistance").textContent = fresh ? `${fmt(s.distance, 3, " m")} / ${(s.distance - targetZ >= 0 ? "+" : "")}${fmt(s.distance - targetZ, 3)}` : "—";
+    $("dockRawRow").hidden = !r.distance_profile;
+    $("dockRawDistance").textContent = fresh && Number.isFinite(s.raw_distance)
+      ? `${fmt(s.raw_distance, 3, " m")} / +${fmt((s.distance - s.raw_distance) * 1000, 1, " mm")}` : "—";
     $("dockLateral").textContent = fresh ? `${fmt(s.lateral, 3, " m")} / ${fmt(c.target_lateral, 3)}` : "—";
     $("dockYaw").textContent = fresh ? `${fmt(s.yaw_deg, 1, "°")} / ${fmt(c.target_yaw_deg, 1)}` : "—";
     const lineMode = (r.run?.forward_strategy ?? $("dockStrategy").value) === "line_v2";
@@ -389,7 +393,7 @@
     $("dockMargin").textContent = fresh && typeof s.margin === "number" ? `${(s.margin * 100).toFixed(1)}%` : (fresh ? "无角点" : "—");
     const calibration = r.calibration || {}, model = calibration.model || {};
     const statusLabel = { valid: "有效", stale: "需重标", invalid: "无效", none: "未标定" }[calibration.status] || "未标定";
-    const gap = (calibration.status === "valid" && fresh && typeof model.offset_m === "number") ? (s.distance - model.offset_m) : null;
+    const gap = (calibration.status === "valid" && fresh && typeof model.offset_m === "number") ? ((s.raw_distance ?? s.distance) - model.offset_m) : null;
     $("dockGapState").textContent = `${gap === null ? "—" : `${gap.toFixed(3)} m`} / ${statusLabel}`;
     $("dockAge").textContent = !online ? "状态失联" : s ? `${Math.round(s.age * 1000)} ms${fresh ? " · 有效" : " · 已失效"}` : "未识别";
     const command = r.run?.command;

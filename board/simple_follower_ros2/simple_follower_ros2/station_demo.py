@@ -267,6 +267,33 @@ STOP_TIMEOUT_SECONDS = 2.0
 STOP_LINEAR_LIMIT = 0.01
 STOP_ANGULAR_LIMIT = 0.01
 ODOM_STALE_SECONDS = 0.5
+# Each zero-speed hold needs room for TF recovery, then 0.5 s of fresh
+# wheel evidence on both clocks, plus the sampling delay at either end.
+RETURN_RECOVERY_SECONDS = 1.6
+RETURN_MAX_RECOVERIES = 2
+RETURN_TF_WAIT_DEFAULT_SECONDS = 0.75
+RETURN_TF_WAIT_MAX_SECONDS = 1.2
+RETURN_TF_WAIT_ENV = 'S100_RETURN_TF_WAIT_SECONDS'
+
+
+def _configured_return_tf_wait_seconds(value):
+    try:
+        seconds = float(value) if value is not None else RETURN_TF_WAIT_DEFAULT_SECONDS
+    except (TypeError, ValueError):
+        return RETURN_TF_WAIT_DEFAULT_SECONDS
+    if not math.isfinite(seconds) or seconds <= 0. or seconds > RETURN_TF_WAIT_MAX_SECONDS:
+        return RETURN_TF_WAIT_DEFAULT_SECONDS
+    return seconds
+
+
+RETURN_TF_WAIT_SECONDS = _configured_return_tf_wait_seconds(
+    os.environ.get(RETURN_TF_WAIT_ENV))
+RETURN_WAIT_ERRORS = {
+    'fused_pose_recovery_timeout': (
+        f'零速等待 {RETURN_RECOVERY_SECONDS:g} 秒后仍未同时满足位姿与停稳条件，已停止返航'),
+    'fused_pose_retry_limit': (
+        f'本段倒车已恢复 {RETURN_MAX_RECOVERIES} 次，融合位姿再次过期，已停止返航'),
+}
 ACTIVE_MOTION_STATES = ('PREPARING', 'COARSE', 'FINE', 'CANCELING',
                         'STOPPING',
                         # Plan 72 P2: the dock mission owns the slot from the
@@ -3959,8 +3986,22 @@ class StationController(Node):
                 return
             mission.message = f'等待转动净空: {reason}'
             return
+        odom_yaw = None
+        if mission.align_trim_error is not None:
+            odom = self._dock_odom_pose()
+            distance = math.hypot(pose.x - mission.context.node_x,
+                                  pose.y - mission.context.node_y)
+            if (not odom.get('valid') or not math.isfinite(distance)
+                    or distance > HANDOVER_TOLERANCE_M):
+                self._publish_zero()
+                self._fail_dock_mission(
+                    'RETURN_POSE_INVALID', '交接微调中配对位姿失效或超出交接区域',
+                    phase='DOCK_GATE_ALIGN')
+                return
+            odom_yaw = odom['yaw']
         w, done, code = mission.align_step(
-            now, pose.yaw, max_rate=DOCK_ALIGN_MAX_RATE)
+            now, pose.yaw, max_rate=DOCK_ALIGN_MAX_RATE,
+            odom_yaw=odom_yaw, wheel_wz=self._odom_wz)
         if code:
             self._publish_zero()
             self._fail_dock_mission(
@@ -3970,7 +4011,7 @@ class StationController(Node):
             self._publish_zero()
             self.begin_stop(
                 'dock_mission', self.mission_id, 'RUNNING',
-                '交接朝向已对齐，等待目标标签', phase='WAIT_MARKER',
+                '交接对齐已停车，复核交接朝向', phase='DOCK_GATE_ALIGN',
                 keep_mission=True, callback=self._begin_wait_marker)
             return
         twist = Twist()
@@ -4003,18 +4044,33 @@ class StationController(Node):
         health, pose = self._localization_step()
         self._dock_pose = pose
         odom = self._dock_odom_pose()
-        self._dock_pose_checkpoint(mission, 'handover', pose, odom, health)
         if (not health.healthy or pose is None or not odom.get('valid')
                 or not self._odom_fresh(now)):
+            self._dock_pose_checkpoint(mission, 'handover', pose, odom, health)
             self._fail_dock_mission(
                 'RETURN_POSE_INVALID',
                 '交接朝向对齐后位姿不可用（定位或配对里程计缺失），'
                 '缺少可靠返航基准，未进入等标签阶段',
                 phase='DOCK_GATE_ALIGN')
             return
-        ok, code, message = mission.refreeze_handover(
-            (pose.x, pose.y, pose.yaw),
-            (odom['x'], odom['y'], odom['yaw']), now)
+        map_pose = pose.x, pose.y, pose.yaw
+        odom_pose = odom['x'], odom['y'], odom['yaw']
+        if mission.context.forward_strategy == LINE_STRATEGY:
+            check = mission.check_stopped_alignment(map_pose, odom_pose, now)
+            self._trace_event(
+                'dock_align_recheck', mission_id=self.mission_id,
+                node_id=mission.context.node_id, **check)
+            if check['action'] == 'trim':
+                self.state = 'DOCK_ALIGN'
+                self.target_station = mission.context.node_id
+                self._write_mission_phase('DOCK_GATE_ALIGN', '交接停稳复核，单次原地微调')
+                return
+        self._dock_pose_checkpoint(mission, 'handover', pose, odom, health)
+        if mission.failure:
+            self._fail_dock_mission(mission.failure['code'], mission.message,
+                                    phase='DOCK_GATE_ALIGN')
+            return
+        ok, code, message = mission.refreeze_handover(map_pose, odom_pose, now)
         if not ok:
             self._fail_dock_mission(code, message, phase='DOCK_GATE_ALIGN')
             return
@@ -5296,9 +5352,19 @@ class StationController(Node):
                     'mission_id': self.mission_id, 'node_id': mission.context.node_id,
                     'return_run_id': mission.return_run_id, 'ticks': 0,
                     'max_fused_age_s': None, 'max_tick_interval_ms': None,
+                    'tf_no_progress_limit_s': RETURN_TF_WAIT_SECONDS,
+                    'recovery_budget_s': RETURN_RECOVERY_SECONDS,
+                    'max_recoveries_per_leg': RETURN_MAX_RECOVERIES,
                 }
                 mission._return_pose_summary = summary
             summary['ticks'] += 1
+            recovery = getattr(mission, 'return_pose_recovery', None)
+            if recovery and recovery.attempts:
+                elapsed = (0. if recovery.started is None
+                           else time.monotonic() - recovery.started)
+                summary['pose_wait_count'] = recovery.attempts
+                summary['pose_recovered_count'] = recovery.recovered
+                summary['pose_wait_total_s'] = round(recovery.total_s + elapsed, 4)
             interval = getattr(self, '_return_tick_interval_ms', None)
             if interval is not None:
                 previous = summary['max_tick_interval_ms']
@@ -5355,29 +5421,113 @@ class StationController(Node):
             self._warn(f'返航位姿取证失败: {exc}')
         return None
 
+    def _hold_return_pose(self, mission, odom, now):
+        """Only a positive, time-paired fused TF overrun can start a hold."""
+        recovery = mission.return_pose_recovery
+        stale = odom.get('reason') == 'fused_pose_stale'
+        if not stale and recovery.started is None:
+            return False
+        stamp = odom.get('source_stamp')
+        if stale:
+            age = odom.get('age_s')
+            limit = odom.get('age_limit_s')
+            if (odom.get('source') != 'tf:odom_combined'
+                    or not all(isinstance(v, (int, float)) and math.isfinite(v)
+                               for v in (age, limit, stamp, self._pose_stamp))
+                    or limit <= 0. or age <= limit or stamp <= 0.
+                    or abs(stamp - self._pose_stamp) > ODOM_PAIR_TOLERANCE_S):
+                return False
+            if recovery.started is None:
+                if recovery.attempts >= RETURN_MAX_RECOVERIES:
+                    odom['rejection'] = 'fused_pose_retry_limit'
+                    return False
+                recovery.started = now
+                recovery.attempts += 1
+                recovery.last_progress_mono = now
+                recovery.last_progress_stamp = 0.
+            recovery.first_fresh_stamp = None
+            recovery.quiet_since = None
+            recovery.quiet_after_stamp = self._ros_now()
+        elif not odom.get('valid'):
+            return False
+
+        elapsed = now - recovery.started
+        if elapsed >= RETURN_RECOVERY_SECONDS:
+            odom.update(valid=False, rejection='fused_pose_recovery_timeout')
+            return False
+        # One stop can span several short TF gaps. Only a newer post-zero
+        # sample renews the TF deadline. The stop deadline never moves.
+        if now - recovery.last_progress_mono >= RETURN_TF_WAIT_SECONDS:
+            odom.update(valid=False, rejection='fused_pose_wait_timeout')
+            return False
+        if stale or stamp <= recovery.zero_stamp or stamp < recovery.last_progress_stamp:
+            return True
+        if stamp > recovery.last_progress_stamp:
+            recovery.last_progress_mono = now
+            recovery.last_progress_stamp = stamp
+            if recovery.first_fresh_stamp is None:
+                recovery.first_fresh_stamp = stamp
+        if recovery.first_fresh_stamp is None:
+            return True
+
+        # Only post-zero wheel messages can prove quiet. A repeated TF or
+        # multiple control ticks reading one wheel message cannot release it.
+        if (self.odom_stamp <= max(recovery.zero_stamp, recovery.quiet_after_stamp)
+                or self._odom_mono <= recovery.started
+                or not self._odom_quiet()):
+            recovery.quiet_since = None
+            return True
+        if recovery.quiet_since is None or self.last_motion_at > recovery.quiet_since:
+            recovery.quiet_since = self._odom_mono
+            recovery.quiet_stamp = self.odom_stamp
+        if (self._odom_mono - recovery.quiet_since < STOP_HOLD_SECONDS
+                or self.odom_stamp - recovery.quiet_stamp < STOP_HOLD_SECONDS
+                or stamp <= recovery.first_fresh_stamp):
+            return True
+        recovery.total_s += elapsed
+        recovery.recovered += 1
+        recovery.started = None
+        recovery.zero_stamp = 0.
+        recovery.first_fresh_stamp = None
+        recovery.quiet_since = None
+        return False
+
     def _dock_return_step(self, mission, pose):
-        now = time.monotonic()
         if self._web_teleop_claimed():
             self._publish_zero()
             self._fail_dock_mission(
                 'RETURN_ABORTED', '手动驾驶占用控制权，倒车返航已停止',
                 phase='RETURN_REVERSE')
             return
-        odom = self._dock_odom_pose()
         rear_clear, rear_code, rear_reason = self._rear_clear(
             self._rear_return_distance(mission.context))
+        odom = self._dock_odom_pose()
+        now = time.monotonic()
+        wheel_fresh = self._odom_fresh(now)
+        hold = (mission.return_mode == LINE_STRATEGY and rear_clear and wheel_fresh
+                and self._hold_return_pose(mission, odom, now))
         result = mission.return_step(
             now, (pose.x, pose.y, pose.yaw),
             ((odom['x'], odom['y'], odom['yaw'])
              if odom.get('valid') else None),
-            odom_fresh=bool(odom.get('valid') and self._odom_fresh(now)),
+            odom_fresh=bool(odom.get('valid') and wheel_fresh),
+            hold_for_pose=hold,
             rear_clear=rear_clear, rear_reason=rear_reason,
             rear_code=rear_code, measured_vx=self._odom_vx)
         if result.get('code'):
             self._publish_zero()
             summary = self._record_return_pose(mission, odom, code=result['code'])
+            message = result.get('message') or result['code']
+            if result['code'] == 'RETURN_POSE_INVALID':
+                rejection = odom.get('rejection')
+                if rejection == 'fused_pose_wait_timeout':
+                    message = (
+                        f'连续 {RETURN_TF_WAIT_SECONDS * 1000:.0f} ms '
+                        '未收到时间戳推进的新鲜融合位姿，已停止返航')
+                else:
+                    message = RETURN_WAIT_ERRORS.get(rejection, message)
             self._fail_dock_mission(
-                result['code'], result.get('message') or result['code'],
+                result['code'], message,
                 phase='RETURN_REVERSE', root_cause=(summary or {}).get('rejection') or '')
             if summary and self._stop and self._stop.get('ident') == summary['mission_id']:
                 self._stop['return_pose_summary'] = summary
@@ -5387,8 +5537,10 @@ class StationController(Node):
         twist = Twist()
         twist.linear.x = min(0.0, float(result.get('v') or 0.0))
         twist.angular.z = float(result.get('w') or 0.0)
-        if done:
+        if done or hold:
             self._publish_zero()
+            if hold and not mission.return_pose_recovery.zero_stamp:
+                mission.return_pose_recovery.zero_stamp = self._ros_now()
         else:
             self.publish_motion(twist)
         summary = self._record_return_pose(mission, odom, done=done)
